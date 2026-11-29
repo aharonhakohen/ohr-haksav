@@ -6,24 +6,54 @@ with full Right-to-Left (RTL) typography, David font, and proper margins.
 """
 
 import os
-from typing import List, Dict, Any, Optional
+import re
+from typing import List, Dict, Any, Optional, Tuple
 import docx
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt, Inches, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 
-def set_rtl_paragraph(p):
-    """Sets paragraph direction to Right-to-Left (Bidi)."""
+_HEBREW_RE = re.compile(r"[\u0590-\u05FF]")
+_LATIN_RE = re.compile(r"[A-Za-z]")
+# Matches contiguous English/Latin phrases (including internal spaces, digits, and common English punctuation)
+_LATIN_SPAN_RE = re.compile(r"[A-Za-z][A-Za-z0-9\s.,:;!?()'\"/\-]*[A-Za-z0-9]|[A-Za-z]")
+
+
+def set_rtl_paragraph(p, is_rtl: bool = True):
+    """Sets paragraph direction to Right-to-Left or Left-to-Right (Bidi)."""
     pPr = p._p.get_or_add_pPr()
     bidi = pPr.find(qn('w:bidi'))
     if bidi is None:
         bidi = OxmlElement('w:bidi')
         pPr.append(bidi)
-    bidi.set(qn('w:val'), '1')
+    bidi.set(qn('w:val'), '1' if is_rtl else '0')
 
-def add_hebrew_run(p, text, font_name="David", font_size=12, bold=False, italic=False, color=None):
-    """Adds a run with explicit Hebrew RTL font mappings."""
+
+def _split_bidi_runs(text: str) -> List[Tuple[str, bool]]:
+    """Splits mixed Hebrew/English text into [(segment, is_rtl), ...] runs."""
+    has_heb = bool(_HEBREW_RE.search(text))
+    has_lat = bool(_LATIN_RE.search(text))
+    if not has_lat:
+        return [(text, True)]
+    if not has_heb:
+        return [(text, False)]
+
+    runs: List[Tuple[str, bool]] = []
+    pos = 0
+    for m in _LATIN_SPAN_RE.finditer(text):
+        start, end = m.span()
+        if start > pos:
+            runs.append((text[pos:start], True))
+        runs.append((text[start:end], False))
+        pos = end
+    if pos < len(text):
+        runs.append((text[pos:], True))
+    return runs
+
+
+def add_hebrew_run(p, text, font_name="David", font_size=12, bold=False, italic=False, color=None, is_rtl: bool = True):
+    """Adds a run with explicit RTL (Hebrew) or LTR (English) font & direction mappings."""
     run = p.add_run(text)
     run.font.name = font_name
     run.font.size = Pt(font_size)
@@ -37,7 +67,7 @@ def add_hebrew_run(p, text, font_name="David", font_size=12, bold=False, italic=
     if rtl is None:
         rtl = OxmlElement('w:rtl')
         rPr.append(rtl)
-    rtl.set(qn('w:val'), '1')
+    rtl.set(qn('w:val'), '1' if is_rtl else '0')
     
     rFonts = rPr.find(qn('w:rFonts'))
     if rFonts is None:
@@ -48,16 +78,33 @@ def add_hebrew_run(p, text, font_name="David", font_size=12, bold=False, italic=
     rFonts.set(qn('w:cs'), font_name)
     return run
 
+
 def add_hebrew_paragraph(doc, text="", align=WD_ALIGN_PARAGRAPH.RIGHT, font_size=12, bold=False, italic=False, space_after=6, space_before=0, font_name="David"):
-    """Adds a paragraph configured for Hebrew text."""
+    """Adds a BiDi-aware paragraph supporting pure Hebrew, pure English, and mixed Hebrew+English text."""
+    has_heb = bool(_HEBREW_RE.search(text)) if text else True
+    has_lat = bool(_LATIN_RE.search(text)) if text else False
+    para_is_rtl = has_heb or not has_lat
+
     p = doc.add_paragraph()
-    set_rtl_paragraph(p)
-    p.alignment = align
+    set_rtl_paragraph(p, is_rtl=para_is_rtl)
+    if not para_is_rtl and align == WD_ALIGN_PARAGRAPH.RIGHT:
+        p.alignment = WD_ALIGN_PARAGRAPH.LEFT
+    else:
+        p.alignment = align
     p.paragraph_format.space_after = Pt(space_after)
     p.paragraph_format.space_before = Pt(space_before)
     p.paragraph_format.line_spacing = 1.2
     if text:
-        add_hebrew_run(p, text, font_name=font_name, font_size=font_size, bold=bold, italic=italic)
+        for seg_text, seg_is_rtl in _split_bidi_runs(text):
+            add_hebrew_run(
+                p,
+                seg_text,
+                font_name=font_name,
+                font_size=font_size,
+                bold=bold,
+                italic=italic,
+                is_rtl=seg_is_rtl,
+            )
     return p
 
 def export_notes_to_docx(

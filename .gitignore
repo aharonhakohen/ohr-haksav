@@ -24,3 +24,4 @@ scratch/
 
 # Large Model weights (downloaded via scripts/download_model.py or bundled in releases)
 model_assets/*.pt
+model_assets/trocr-small-handwritten/
