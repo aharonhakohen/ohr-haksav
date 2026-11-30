@@ -935,6 +935,7 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(4, 4, 4, 4)
         layout.setSpacing(4)
 
+        # Clean 2-row viewer header so labels and buttons never clip even at 960px width
         v_bar = QHBoxLayout()
         v_bar.setSpacing(4)
 
@@ -943,38 +944,6 @@ class MainWindow(QMainWindow):
         self.lbl_viewer.setStyleSheet("font-weight: bold; font-size: 12px;")
         v_bar.addWidget(self.lbl_viewer)
         v_bar.addStretch()
-
-        self.btn_cw = QPushButton("↻ 90°")
-        self.btn_cw.setStyleSheet("padding: 3px 6px; font-size: 11.5px;")
-        self.btn_cw.setToolTip(t("btn_cw_tooltip"))
-        self.btn_cw.clicked.connect(self.rotate_image_cw)
-        v_bar.addWidget(self.btn_cw)
-
-        self.btn_ccw = QPushButton("↺ 90°")
-        self.btn_ccw.setStyleSheet("padding: 3px 6px; font-size: 11.5px;")
-        self.btn_ccw.setToolTip(t("btn_ccw_tooltip"))
-        self.btn_ccw.clicked.connect(self.rotate_image_ccw)
-        v_bar.addWidget(self.btn_ccw)
-
-        self.btn_scan_region = QPushButton(t("btn_region"))
-        self.btn_scan_region.setCheckable(True)
-        self.btn_scan_region.setStyleSheet("padding: 3px 7px; font-size: 11.5px;")
-        self.btn_scan_region.setToolTip(t("btn_region_tooltip"))
-        self.btn_scan_region.clicked.connect(self._toggle_region_selection)
-        v_bar.addWidget(self.btn_scan_region)
-
-        self.btn_split_spread = QPushButton(t("btn_split"))
-        self.btn_split_spread.setStyleSheet("padding: 3px 7px; font-size: 11.5px;")
-        self.btn_split_spread.setToolTip(t("btn_split_tooltip"))
-        self.btn_split_spread.clicked.connect(self.split_current_two_page_spread)
-        v_bar.addWidget(self.btn_split_spread)
-
-        self.btn_contrast = QPushButton(t("btn_contrast"))
-        self.btn_contrast.setCheckable(True)
-        self.btn_contrast.setStyleSheet("padding: 3px 7px; font-size: 11.5px;")
-        self.btn_contrast.setToolTip(t("btn_contrast_tooltip"))
-        self.btn_contrast.clicked.connect(self.toggle_image_contrast)
-        v_bar.addWidget(self.btn_contrast)
 
         self.btn_fit = QPushButton(t("btn_fit"))
         self.btn_fit.setStyleSheet("padding: 3px 7px; font-size: 11.5px;")
@@ -1007,6 +976,44 @@ class MainWindow(QMainWindow):
         v_bar.addWidget(self.btn_zoom_in)
 
         layout.addLayout(v_bar)
+
+        v_tools = QHBoxLayout()
+        v_tools.setSpacing(4)
+
+        self.btn_cw = QPushButton("↻ 90°")
+        self.btn_cw.setStyleSheet("padding: 3px 7px; font-size: 11.5px;")
+        self.btn_cw.setToolTip(t("btn_cw_tooltip"))
+        self.btn_cw.clicked.connect(self.rotate_image_cw)
+        v_tools.addWidget(self.btn_cw)
+
+        self.btn_ccw = QPushButton("↺ 90°")
+        self.btn_ccw.setStyleSheet("padding: 3px 7px; font-size: 11.5px;")
+        self.btn_ccw.setToolTip(t("btn_ccw_tooltip"))
+        self.btn_ccw.clicked.connect(self.rotate_image_ccw)
+        v_tools.addWidget(self.btn_ccw)
+
+        self.btn_scan_region = QPushButton(t("btn_region"))
+        self.btn_scan_region.setCheckable(True)
+        self.btn_scan_region.setStyleSheet("padding: 3px 8px; font-size: 11.5px;")
+        self.btn_scan_region.setToolTip(t("btn_region_tooltip"))
+        self.btn_scan_region.clicked.connect(self._toggle_region_selection)
+        v_tools.addWidget(self.btn_scan_region)
+
+        self.btn_split_spread = QPushButton(t("btn_split"))
+        self.btn_split_spread.setStyleSheet("padding: 3px 8px; font-size: 11.5px;")
+        self.btn_split_spread.setToolTip(t("btn_split_tooltip"))
+        self.btn_split_spread.clicked.connect(self.split_current_two_page_spread)
+        v_tools.addWidget(self.btn_split_spread)
+
+        self.btn_contrast = QPushButton(t("btn_contrast"))
+        self.btn_contrast.setCheckable(True)
+        self.btn_contrast.setStyleSheet("padding: 3px 8px; font-size: 11.5px;")
+        self.btn_contrast.setToolTip(t("btn_contrast_tooltip"))
+        self.btn_contrast.clicked.connect(self.toggle_image_contrast)
+        v_tools.addWidget(self.btn_contrast)
+
+        v_tools.addStretch()
+        layout.addLayout(v_tools)
 
         self.viewer = DocumentViewer()
         layout.addWidget(self.viewer)

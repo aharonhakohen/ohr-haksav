@@ -1,5 +1,15 @@
 # Release Notes — Ohr HaKsav (אור הכתב)
 
+## [v1.6.1] — 2026-11-29
+
+### Explanatory Title:
+**Fix Frozen PyTorch/Transformers Bundle (`torchgen`) & Clean 2-Row Page Viewer Toolbar**
+
+### Summary in Plain English:
+Version `v1.6.1` fixes a packaging regression in the `v1.6.0` Windows standalone executable where PyInstaller excluded PyTorch's internal `torchgen` module (causing `ModuleNotFoundError: No module named 'torchgen'` when switching OCR language or scanning). All required PyTorch and Transformers runtime modules have been restored, an automatic `--self-test` verification gate now runs against the compiled `OhrHaKsav.exe` during every build, and the Page Image viewer toolbar has been organized into a crisp 2-row layout so buttons never clip.
+
+---
+
 ## [v1.6.0] — 2026-11-29
 
 ### Explanatory Title:

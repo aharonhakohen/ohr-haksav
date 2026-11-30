@@ -235,12 +235,11 @@ def build(force_rebuild: bool = False):
         if os.path.exists(app_output):
             shutil.rmtree(app_output, ignore_errors=True)
         excluded_modules = [
-            "scipy", "matplotlib", "pandas", "onnx", "onnxruntime", "av",
+            "matplotlib", "pandas", "onnx", "onnxruntime", "av",
             "jedi", "IPython", "notebook", "pytest", "_pytest", "redis",
-            "sympy", "mpmath", "torchaudio", "torchvision", "tkinter", "_tkinter",
-            "cryptography", "hf_xet", "tokenizers", "pygments", "networkx",
-            "fontTools", "setuptools", "rich", "aiohttp", "zmq",
-            "torch.testing", "torch.onnx", "torch._inductor", "torchgen",
+            "torchvision", "tkinter", "_tkinter",
+            "cryptography", "hf_xet", "networkx",
+            "fontTools", "setuptools", "aiohttp", "zmq",
             "transformers.trainer", "transformers.training_args",
         ]
         cmd = [
@@ -257,6 +256,8 @@ def build(force_rebuild: bool = False):
             "--add-data", f"{assets_dir};assets",
             "--hidden-import", "PyQt6",
             "--hidden-import", "torch",
+            "--hidden-import", "torchgen",
+            "--hidden-import", "sympy",
             "--hidden-import", "PIL",
             "--hidden-import", "fitz",
             "--hidden-import", "docx",
@@ -266,6 +267,7 @@ def build(force_rebuild: bool = False):
             "--hidden-import", "core.hebocr.recognize",
             "--hidden-import", "core.hebocr.wordlm",
             "--hidden-import", "transformers",
+            "--hidden-import", "tokenizers",
             "--hidden-import", "sentencepiece",
             "--hidden-import", "safetensors",
         ]
@@ -273,6 +275,10 @@ def build(force_rebuild: bool = False):
             cmd.extend(["--exclude-module", mod])
         cmd.append(os.path.join(BASE_DIR, "main.py"))
         subprocess.check_call(cmd, cwd=BASE_DIR)
+
+        print("\n[1.5/4] Running frozen binary self-test (verifying Mishkefet + TrOCR inside EXE)...")
+        subprocess.check_call([app_exe, "--self-test"], cwd=app_output)
+        print(" -> Frozen binary self-test PASSED!")
 
         sign_executable(app_exe)
         versioned_app_exe = os.path.join(app_output, f"OhrHaKsav_v{version}.exe")
