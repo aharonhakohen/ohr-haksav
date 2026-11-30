@@ -1,4 +1,23 @@
-# Release Notes — Ksav Kooker (כתב קוקער)
+# Release Notes — Ohr HaKsav (אור הכתב)
+
+## [v1.5.0] — 2026-11-29
+
+### Explanatory Title:
+**Offline Simultaneous Hebrew + English OCR (Handwritten & Printed Mixed-Language Notes) and BiDi Word Export**
+
+### Summary in Plain English:
+Version `v1.5.0` adds **100% offline simultaneous Hebrew and English OCR** across both the Windows Desktop App and the Online Web Studio. Previously, Ohr HaKsav used only the Hebrew handwriting model (Mishkefet-v1), which turned English words into gibberish Hebrew letters. With v1.5.0, you can select **Hebrew Only (Fast)**, **Hebrew + English (Mixed)**, or **English Only** right from the toolbar or **Scan > OCR Language** menu. In Mixed mode, Ohr HaKsav reads both handwritten and printed English alongside Hebrew handwriting — even when Hebrew and English appear on the exact same line — and exports Microsoft Word (`.docx`) documents with proper Right-to-Left and Left-to-Right formatting.
+
+### What Changed & How to Use It:
+1. **Offline Hybrid Bilingual OCR Engine (`core/bilingual_ocr.py`, `core/ocr_engine.py`)**:
+   - Combines Mishkefet-v1 (Hebrew handwriting) with Microsoft TrOCR-small-handwritten (handwritten & printed English), bundled locally for 100% offline use.
+   - Uses two-stage routing: fast whole-line scoring with neural confidence + Hebrew/English word validation, plus horizontal word-valley splitting and Unicode BiDi reassembly for mixed-script lines.
+2. **One-Click OCR Language Selector (`ui/main_window.py`, `web/templates/index.html`)**:
+   - Choose **Hebrew Only (Fast)**, **Hebrew + English (Mixed)**, or **English Only** in the Desktop toolbar / `Scan > OCR Language` menu or the Web Studio scan options panel.
+3. **BiDi-Aware Microsoft Word (`.docx`) Export (`core/docx_exporter.py`)**:
+   - Pure English paragraphs export Left-to-Right, pure Hebrew paragraphs stay Right-to-Left, and mixed lines split into RTL Hebrew runs and LTR English runs so punctuation stays properly ordered in Word.
+
+---
 
 ## [v1.2.1] — 2026-11-05
 
