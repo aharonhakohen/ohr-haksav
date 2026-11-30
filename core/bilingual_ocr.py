@@ -143,17 +143,17 @@ _ENGLISH_VOWELS = frozenset("aeiouyAEIOUY")
 
 
 def normalize_language_mode(mode: Optional[str]) -> str:
-    """Normalizes user/API language mode strings into 'he', 'he+en', or 'en'."""
+    """Normalizes user/API language mode strings into 'he+en' (auto default), 'he', or 'en'."""
     if not mode:
-        return "he"
+        return "he+en"
     val = str(mode).strip().lower().replace(" ", "")
     if val in ("he", "heb", "hebrew"):
         return "he"
     if val in ("en", "eng", "english"):
         return "en"
-    if val in ("he+en", "en+he", "heb+eng", "eng+heb", "both", "mixed", "bilingual", "hebrew+english"):
+    if val in ("auto", "he+en", "en+he", "heb+eng", "eng+heb", "both", "mixed", "bilingual", "hebrew+english"):
         return "he+en"
-    return "he"
+    return "he+en"
 
 
 def _is_strict_offline() -> bool:

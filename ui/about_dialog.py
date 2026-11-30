@@ -104,10 +104,14 @@ class AboutDialog(QDialog):
             <ul style="margin-top: 4px; padding-left: 20px; padding-right: 20px;">
                 {features_html}
             </ul>
-            <p style="margin-bottom: 0;">
+            <p style="margin-bottom: 8px;">
                 <b style="color: {pal['success']}; font-size: 14px;">{html.escape(t('about_privacy_title'))}</b><br>
                 {html.escape(t('about_privacy_text'))}
             </p>
+            <div style="margin-top: 8px; padding: 10px 12px; border-radius: 8px; border: 1px solid {pal['card_border']}; background: {pal['card_bg']};">
+                <b style="color: {pal['heading']}; font-size: 13.5px;">{html.escape(t('about_terms_title'))}</b><br>
+                <span>{html.escape(t('about_terms_text'))}</span>
+            </div>
         </div>
         """)
         layout.addWidget(browser, 1)

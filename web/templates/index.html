@@ -1340,12 +1340,12 @@
         <div id="queueGrid" class="queue-grid hidden"></div>
 
         <div class="options-grid">
-          <label class="opt-check" style="gap:8px;" title="Choose whether to scan Hebrew only, simultaneous Hebrew + English (mixed lines or pages), or English only">
-            <span data-i18n="opt_lang">🌐 OCR Language:</span>
+          <label class="opt-check" style="gap:8px;" title="Auto-detects Hebrew & English together (skips English engine on pure-Hebrew pages for full speed); or force a single language">
+            <span data-i18n="opt_lang">🌐 Language:</span>
             <select id="optLanguage" class="styled-select">
-              <option value="he">Hebrew Only (Fast)</option>
-              <option value="he+en">Hebrew + English (Mixed)</option>
-              <option value="en">English Only</option>
+              <option value="he+en" selected>✨ Auto (Hebrew &amp; English)</option>
+              <option value="he">Force Hebrew Only</option>
+              <option value="en">Force English Only</option>
             </select>
           </label>
           <label class="opt-check" title="Removes binder holes, red margin line, and pale blue ruled lines">
@@ -1481,7 +1481,12 @@
       </div>
     </section>
 
-    <p class="footer-note">Ohr HaKsav (אור הכתב) · Shared engine with the 100% offline Windows desktop studio</p>
+    <div class="footer-note">
+      <div>Ohr HaKsav (אור הכתב) · Free for all Torah learners on condition of a small <em>chelek</em> in Torah gained through its use ·
+        <button type="button" id="openTermsBtn" style="background:none;border:none;color:var(--accent);font-weight:700;cursor:pointer;text-decoration:underline;padding:0;font-size:inherit;">📜 Terms &amp; Privacy</button>
+      </div>
+      <div dir="rtl" style="margin-top:4px;font-size:0.8rem;opacity:0.9;">ניתנת בחינם ללומדי תורה על מנת שלמפתח התוכנה יהיה חלק קטן בלימוד התורה הנעשה באמצעותה</div>
+    </div>
   </main>
 
   <!-- Learn Mistakes Confirmation Modal -->
@@ -1644,6 +1649,40 @@
       <div class="modal-foot">
         <button type="button" id="cancelExportBtn" class="btn btn-ghost">Cancel</button>
         <button type="button" id="confirmExportBtn" class="btn btn-success">Download .docx</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Terms of Use, Privacy Notice & Chelek b'Torah Modal -->
+  <div id="termsModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="termsModalTitle">
+    <div class="modal" style="max-width:600px;">
+      <div class="modal-head">
+        <h3 id="termsModalTitle" class="modal-title">📜 Terms of Use, Privacy &amp; Chelek b'Torah</h3>
+        <button type="button" id="closeTermsModal" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+      <div class="modal-body" style="line-height:1.6; font-size:0.92rem;">
+        <div style="padding:12px 14px; border-radius:10px; border:1px solid var(--border); background:var(--surface-toolbar); margin-bottom:14px;">
+          <div style="font-weight:700; color:var(--navy); margin-bottom:6px;">Free Use &amp; Spiritual Dedication (Chelek b'Torah)</div>
+          <p style="margin:0 0 10px 0;">
+            <strong>Ohr HaKsav</strong> is provided <strong>100% free of charge</strong> for personal, educational, and communal use and redistribution, on the condition and heartfelt request of the developer that he merit a small share (<em>chelek</em>) in the Torah learning, <em>chiddushim</em>, and <em>mitzvos</em> enhanced through the use of this software.
+          </p>
+          <p dir="rtl" style="margin:0; font-size:0.95rem; color:var(--navy);">
+            <strong>תנאי שימוש וזכות בתורה:</strong> תוכנת <strong>אור הכתב</strong> ניתנת לשימוש והפצה בחינם לכל לומדי התורה, על מנת ולתנאי שלמפתח התוכנה יהיה חלק קטן וזכות בכל לימוד התורה, החידושים והשיעורים הנכתבים והנערכים באמצעותה.
+          </p>
+        </div>
+
+        <div style="font-weight:700; color:var(--navy); margin-bottom:4px;">Privacy Notice</div>
+        <p style="margin:0 0 12px 0;">
+          Uploaded notebook photos and PDFs are processed strictly in memory for OCR transcription and immediately discarded when your scan finishes. Notes are never stored, sold, or used to train external AI models. Learned correction rules and scribe profiles stay locally inside your own browser. For 100% offline use with zero network transfer, use the Windows Desktop App.
+        </p>
+
+        <div style="font-weight:700; color:var(--navy); margin-bottom:4px;">Proofreading Disclaimer ("As-Is") &amp; License</div>
+        <p style="margin:0;">
+          Ohr HaKsav is provided <strong>"AS IS"</strong> under the MIT License as a handwriting transcription and proofreading aid. Please review all transcribed <em>Divrei Torah</em> and citations before publishing or relying on them.
+        </p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="okTermsBtn" class="btn btn-primary">Close</button>
       </div>
     </div>
   </div>
@@ -1849,6 +1888,11 @@
       const closeExportModal = document.getElementById("closeExportModal");
       const cancelExportBtn = document.getElementById("cancelExportBtn");
       const confirmExportBtn = document.getElementById("confirmExportBtn");
+
+      const termsModalBackdrop = document.getElementById("termsModalBackdrop");
+      const openTermsBtn = document.getElementById("openTermsBtn");
+      const closeTermsModal = document.getElementById("closeTermsModal");
+      const okTermsBtn = document.getElementById("okTermsBtn");
       const expDocTitle = document.getElementById("expDocTitle");
       const expDocSubtitle = document.getElementById("expDocSubtitle");
       const expAuthor = document.getElementById("expAuthor");
@@ -2918,7 +2962,8 @@
         return !learnModalBackdrop.classList.contains("hidden") ||
           !rulesModalBackdrop.classList.contains("hidden") ||
           !exportModalBackdrop.classList.contains("hidden") ||
-          !appliedFixesModalBackdrop.classList.contains("hidden");
+          !appliedFixesModalBackdrop.classList.contains("hidden") ||
+          (termsModalBackdrop && !termsModalBackdrop.classList.contains("hidden"));
       }
 
       function closeAllModals() {
@@ -2926,6 +2971,7 @@
         rulesModalBackdrop.classList.add("hidden");
         exportModalBackdrop.classList.add("hidden");
         appliedFixesModalBackdrop.classList.add("hidden");
+        if (termsModalBackdrop) termsModalBackdrop.classList.add("hidden");
       }
 
       document.addEventListener("keydown", function (e) {
@@ -2957,13 +3003,30 @@
       });
 
       // Backdrop click closes all modals
-      [learnModalBackdrop, rulesModalBackdrop, exportModalBackdrop, appliedFixesModalBackdrop].forEach(function (backdrop) {
+      [learnModalBackdrop, rulesModalBackdrop, exportModalBackdrop, appliedFixesModalBackdrop, termsModalBackdrop].forEach(function (backdrop) {
+        if (!backdrop) return;
         backdrop.addEventListener("click", function (e) {
           if (e.target === backdrop) {
             backdrop.classList.add("hidden");
           }
         });
       });
+
+      if (openTermsBtn && termsModalBackdrop) {
+        openTermsBtn.addEventListener("click", function () {
+          termsModalBackdrop.classList.remove("hidden");
+        });
+      }
+      if (closeTermsModal && termsModalBackdrop) {
+        closeTermsModal.addEventListener("click", function () {
+          termsModalBackdrop.classList.add("hidden");
+        });
+      }
+      if (okTermsBtn && termsModalBackdrop) {
+        okTermsBtn.addEventListener("click", function () {
+          termsModalBackdrop.classList.add("hidden");
+        });
+      }
 
       // Cancel Scan Button
       cancelScanBtn.addEventListener("click", function () {

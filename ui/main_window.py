@@ -617,8 +617,8 @@ class MainWindow(QMainWindow):
         self.ocr_lang_group.setExclusive(True)
         self.ocr_lang_actions = {}
         for mode_key, i18n_key in (
-            ("he", "ocr_lang_he"),
             ("he+en", "ocr_lang_he_en"),
+            ("he", "ocr_lang_he"),
             ("en", "ocr_lang_en"),
         ):
             act = QAction(t(i18n_key), self)
@@ -805,21 +805,6 @@ class MainWindow(QMainWindow):
         self.act_scan_dropdown_rescan.triggered.connect(lambda: self.rescan_all_pages(confirm=True))
         self.btn_scan.setMenu(self.scan_menu)
         bar.addWidget(self.btn_scan)
-
-        # 3.5 OCR Language Selector
-        self.combo_ocr_lang = QComboBox()
-        self.combo_ocr_lang.addItem(t("ocr_lang_combo_he"), "he")
-        self.combo_ocr_lang.addItem(t("ocr_lang_combo_he_en"), "he+en")
-        self.combo_ocr_lang.addItem(t("ocr_lang_combo_en"), "en")
-        self.combo_ocr_lang.setToolTip(t("ocr_lang_tooltip"))
-        cur_idx = self.combo_ocr_lang.findData(self.ocr_engine.language_mode)
-        if cur_idx >= 0:
-            self.combo_ocr_lang.setCurrentIndex(cur_idx)
-        self.combo_ocr_lang.currentIndexChanged.connect(
-            lambda idx: self._set_ocr_language(self.combo_ocr_lang.itemData(idx))
-        )
-        self.combo_ocr_lang.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-        bar.addWidget(self.combo_ocr_lang)
 
         # 4. Save & Learn Button (consistent 🎓 icon across normal & pending states)
         self.btn_learn = QPushButton(f"🎓 {t('btn_learn_short')}")
@@ -1175,13 +1160,6 @@ class MainWindow(QMainWindow):
         self.act_scan_dropdown_curr.setText(t("btn_scan_current_opt"))
         self.act_scan_dropdown_all.setText(t("btn_scan_all_opt"))
         self.act_scan_dropdown_rescan.setText(t("btn_rescan_all_opt"))
-
-        self.combo_ocr_lang.blockSignals(True)
-        for idx, key in enumerate(("ocr_lang_combo_he", "ocr_lang_combo_he_en", "ocr_lang_combo_en")):
-            if idx < self.combo_ocr_lang.count():
-                self.combo_ocr_lang.setItemText(idx, t(key))
-        self.combo_ocr_lang.setToolTip(t("ocr_lang_tooltip"))
-        self.combo_ocr_lang.blockSignals(False)
 
         self.btn_export.setText(f"📄 {t('btn_export_menu')}")
         self.btn_export.setToolTip(t("btn_export_tooltip"))
@@ -2448,7 +2426,7 @@ class MainWindow(QMainWindow):
                 with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
                     cfg = json.load(f)
                 self.is_dark_theme = (cfg.get("theme", "light") == "dark")
-                self.ocr_engine.set_language_mode(cfg.get("ocr_language", "he"))
+                self.ocr_engine.set_language_mode(cfg.get("ocr_language", "he+en"))
                 self._saved_show_stats = bool(cfg.get("show_editor_stats", False))
                 self._saved_high_accuracy = bool(cfg.get("high_accuracy", False))
                 self._saved_clean_shadows = bool(cfg.get("clean_shadows", False))

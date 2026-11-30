@@ -216,7 +216,7 @@ class OCREngine:
         self._word_lm_loaded_attempted = False
         self._word_lm_vocab_sig = None
         self._is_loaded = False
-        self.language_mode = "he"  # 'he' (Hebrew only), 'he+en' (Simultaneous Hebrew+English), 'en' (English only)
+        self.language_mode = "he+en"  # 'he+en' (Auto Hebrew & English default), 'he' (Force Hebrew), 'en' (Force English)
         self.high_accuracy_mode = False
         self.clean_shadows_lines = False
         self.clean_looseleaf = True  # Auto-remove binder holes, red margin line & pale blue ruled lines
@@ -348,6 +348,21 @@ class OCREngine:
         from core.bilingual_ocr import normalize_language_mode
         self.language_mode = normalize_language_mode(mode)
         return self.language_mode
+
+    def _ensure_english_recognizer_stub(self):
+        """Creates the lightweight EnglishRecognizer wrapper WITHOUT loading weights into RAM yet."""
+        if self._english_recognizer is not None:
+            return self._english_recognizer
+        with self._load_lock:
+            if self._english_recognizer is None:
+                from core.bilingual_ocr import EnglishRecognizer, resolve_english_model_dir
+
+                en_dir = resolve_english_model_dir(self.model_dir)
+                self._english_recognizer = EnglishRecognizer(
+                    model_dir=en_dir,
+                    device=_resolve_device(),
+                )
+        return self._english_recognizer
 
     def load_english_model(self):
         """Thread-safely loads the offline English handwriting + print recognizer (TrOCR-small)."""
@@ -910,14 +925,24 @@ class OCREngine:
             return float(np.mean(scores)) if scores else 0.0
 
         if mode == "he+en":
-            from core.bilingual_ocr import score_english_hypothesis, score_hebrew_hypothesis
+            from core.bilingual_ocr import english_model_exists, score_english_hypothesis, score_hebrew_hypothesis
 
             lex = self._ensure_hebrew_lexicon()
             heb_scores = [0.0] * len(sample)
-            en_scores = [0.0] * len(sample)
             if self.is_ready():
                 htexts, hconfs = self._recognizer.read(sample, return_confidence=True, emitting_only=True)
                 heb_scores = [score_hebrew_hypothesis(t, c, lex)[0] for t, c in zip(htexts, hconfs)]
+            heb_mean = float(np.mean(heb_scores)) if heb_scores else 0.0
+            # Fast path: confident upright Hebrew page — never load TrOCR!
+            if heb_mean >= 0.72:
+                return heb_mean
+
+            en_scores = [0.0] * len(sample)
+            if not self.is_english_ready() and english_model_exists(self.model_dir):
+                try:
+                    self.load_english_model()
+                except Exception:
+                    pass
             if self.is_english_ready():
                 etexts, econfs = self._english_recognizer.read(sample, return_confidence=True, max_new_tokens=32)
                 en_scores = [score_english_hypothesis(t, c)[0] for t, c in zip(etexts, econfs)]
@@ -1165,10 +1190,13 @@ class OCREngine:
 
         if active_lang in ("he", "he+en"):
             self.load_model()
-        if active_lang in ("en", "he+en"):
+        if active_lang == "en":
             if progress_callback:
                 progress_callback(3, 100, "Loading offline English OCR engine...")
             self.load_english_model()
+        elif active_lang == "he+en":
+            # Prepare lightweight lazy wrapper — weights load on-demand ONLY if a line needs English OCR!
+            self._ensure_english_recognizer_stub()
 
         if self._is_cancelled(cancel_event):
             return _cancelled_result()
