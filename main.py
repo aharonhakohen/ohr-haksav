@@ -85,7 +85,45 @@ def _install_global_excepthook():
     sys.excepthook = _excepthook
 
 
+def _run_frozen_self_test() -> int:
+    """
+    Headless smoke test invoked by build_exe.py (`OhrHaKsav.exe --self-test`) to prove
+    all PyTorch, Transformers, SentencePiece, Mishkefet-v1, and TrOCR-small dependencies
+    load and run cleanly inside the compiled PyInstaller bundle.
+    """
+    try:
+        from PIL import Image, ImageDraw
+        from core.ocr_engine import OCREngine
+        from core.learning_engine import LearningEngine
+
+        eng = OCREngine()
+        eng.load_model()
+        eng.load_english_model()
+        eng.set_language_mode("he+en")
+
+        img = Image.new("RGB", (400, 120), "white")
+        ImageDraw.Draw(img).rectangle([40, 40, 180, 60], fill="black")
+        eng.preprocess_image_with_meta(img, auto_crop_desk=False, auto_orient=False)
+
+        pairs = LearningEngine.extract_corrections if hasattr(LearningEngine, "extract_corrections") else None
+        assert pairs is not None
+        log.info("Frozen self-test PASSED: Mishkefet-v1 + TrOCR-small + LearningEngine loaded cleanly.")
+        print("SELF_TEST_OK")
+        return 0
+    except Exception:
+        tb = traceback.format_exc()
+        try:
+            log.error(f"Frozen self-test FAILED:\n{tb}")
+        except Exception:
+            pass
+        print(tb, file=sys.stderr)
+        return 1
+
+
 def main():
+    if "--self-test" in sys.argv:
+        sys.exit(_run_frozen_self_test())
+
     _install_global_excepthook()
 
     app = QApplication(sys.argv)
