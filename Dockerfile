@@ -14,7 +14,7 @@ COPY web/ ./web/
 COPY model_assets/ ./model_assets/
 COPY version.json .
 
-RUN test -s /app/model_assets/mishkefet-v1.pt
+RUN test -s /app/model_assets/mishkefet-v1.pt && test -s /app/model_assets/trocr-small-handwritten/model.safetensors
 
 EXPOSE 8080
 
