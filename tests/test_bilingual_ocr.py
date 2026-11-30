@@ -19,14 +19,21 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from core.bilingual_ocr import (
+    ENHANCED_ENGLISH_MODEL_DIRNAME,
+    ENGLISH_MODEL_DIRNAME,
     EnglishRecognizer,
     HebrewLexicon,
     _clean_english_output,
+    _detect_trocr_variant,
     _is_degenerate_repetition,
+    _is_valid_trocr_dir,
     _preprocess_trocr_image,
     _reassemble_bidi_spans,
+    _select_best_english_beam,
     english_model_exists,
+    get_english_model_variant,
     normalize_language_mode,
+    resolve_english_model_dir,
     score_english_hypothesis,
     score_hebrew_hypothesis,
     split_line_into_word_crops,
@@ -420,3 +427,103 @@ def test_end_to_end_dim_paper_form_no_zero_hallucinations():
     assert "creative writing" in text_lower
     assert "yes, i read all the stories" in text_lower
     assert "you felt were the best" in text_lower
+
+
+def test_english_beam_lm_rescoring_and_trocr_base_resolution(tmp_path, monkeypatch):
+    """Beam LM rescoring breaks near-ties toward valid English words and trocr-base dirs resolve cleanly."""
+    # 1. Beam rescorer favors real English word over near-tied non-word & rejects repetition loops
+    best_txt, best_conf = _select_best_english_beam([
+        ("WRITE THE 3 NUBRIS WHO", -0.25),
+        ("WRITE THE 3 NUMBERS WHO", -0.28),
+        ("000 000 000 000", -0.05),
+    ])
+    assert best_txt == "WRITE THE 3 NUMBERS WHO"
+    assert 0.5 < best_conf <= 1.0
+
+    # Strongly decisive acoustic winner (proper noun / transliteration) is NOT overridden
+    decisive_txt, _ = _select_best_english_beam([
+        ("Chaim Yankel", -0.05),
+        ("the best", -0.95),
+    ])
+    assert decisive_txt == "Chaim Yankel"
+
+    # 2. Both trocr-small (SentencePiece) and trocr-base (HF BPE tokenizer) directories validate
+    small_dir = tmp_path / ENGLISH_MODEL_DIRNAME
+    small_dir.mkdir()
+    (small_dir / "config.json").write_text("{}", encoding="utf-8")
+    (small_dir / "sentencepiece.bpe.model").write_bytes(b"sp")
+    (small_dir / "model.safetensors").write_bytes(b"w")
+
+    base_dir = tmp_path / ENHANCED_ENGLISH_MODEL_DIRNAME
+    base_dir.mkdir()
+    (base_dir / "config.json").write_text("{}", encoding="utf-8")
+    (base_dir / "vocab.json").write_text("{}", encoding="utf-8")
+    (base_dir / "merges.txt").write_text("", encoding="utf-8")
+    (base_dir / "model.safetensors").write_bytes(b"w")
+
+    assert _is_valid_trocr_dir(str(small_dir)) is True
+    assert _is_valid_trocr_dir(str(base_dir)) is True
+    assert _detect_trocr_variant(str(small_dir)) == "small"
+    assert _detect_trocr_variant(str(base_dir)) == "base"
+
+    monkeypatch.delenv("OHR_HAKSAV_ENGLISH_MODEL_DIR", raising=False)
+    monkeypatch.delenv("OHR_HAKSAV_ENGLISH_MODEL", raising=False)
+    # Auto mode prefers installed trocr-base-handwritten
+    assert resolve_english_model_dir(str(tmp_path)) == str(base_dir)
+    assert get_english_model_variant(str(tmp_path)) == "base"
+
+    # Explicit 'small' preference overrides back to trocr-small-handwritten
+    monkeypatch.setenv("OHR_HAKSAV_ENGLISH_MODEL", "small")
+    assert resolve_english_model_dir(str(tmp_path)) == str(small_dir)
+    assert get_english_model_variant(str(tmp_path)) == "small"
+
+    # HF tokenizer path in _decode_ids cleans IAM punctuation spacing identically
+    class _StubHFTokenizer:
+        def decode(self, _ids, skip_special_tokens=True):
+            return "creative writing , don 't stop !"
+
+    rec = EnglishRecognizer(model_dir=str(base_dir))
+    rec._hf_tokenizer = _StubHFTokenizer()
+    assert rec._decode_ids([1, 2, 3]) == "creative writing, don't stop!"
+
+
+def test_single_edge_dark_desk_trim_preserves_clean_pages():
+    """Single-edge dark desk strips are trimmed with exact offset mapping without cropping clean pages."""
+    eng = OCREngine()
+
+    # Right-edge-only dark wood strip (both wide and narrow single-edge desk strips)
+    right_desk = Image.new("RGB", (1000, 1200), (195, 195, 190))
+    d = ImageDraw.Draw(right_desk)
+    d.rectangle([(930, 0), (1000, 1200)], fill=(65, 55, 48))
+    d.text((120, 200), "CREATIVE WRITING", fill=(45, 45, 48), font=_get_font(40))
+    cropped_r, info_r = eng.crop_document_if_desk_with_map(right_desk)
+    assert info_r["mode"] == "crop"
+    assert info_r["offset_x"] == 0
+    assert 880 <= cropped_r.size[0] <= 935
+
+    # Narrow single-edge wood sliver (border_mean delta < 25 — specifically exercises single-edge trimmer!)
+    sliver_desk = Image.new("RGB", (1000, 1200), (195, 195, 190))
+    ds = ImageDraw.Draw(sliver_desk)
+    ds.rectangle([(972, 0), (1000, 1200)], fill=(105, 98, 92))
+    cropped_s, info_s = eng.crop_document_if_desk_with_map(sliver_desk)
+    assert info_s["mode"] == "crop"
+    assert info_s["offset_x"] == 0
+    assert 950 <= cropped_s.size[0] <= 974
+
+    # Left-edge-only dark desk strip records exact offset_x for inverse box mapping
+    left_desk = Image.new("RGB", (1000, 1200), (195, 195, 190))
+    dl = ImageDraw.Draw(left_desk)
+    dl.rectangle([(0, 0), (65, 1200)], fill=(60, 52, 46))
+    cropped_l, info_l = eng.crop_document_if_desk_with_map(left_desk)
+    assert info_l["mode"] == "crop"
+    assert 60 <= info_l["offset_x"] <= 95
+    assert cropped_l.size[0] == 1000 - info_l["offset_x"]
+
+    # Clean white page with dark text near margins must NOT be cropped
+    clean = Image.new("RGB", (1000, 1200), (245, 245, 242))
+    dc = ImageDraw.Draw(clean)
+    dc.text((18, 120), "Left margin text", fill="black", font=_get_font(36))
+    dc.text((740, 220), "Right text", fill="black", font=_get_font(36))
+    cropped_c, info_c = eng.crop_document_if_desk_with_map(clean)
+    assert info_c["mode"] == "identity"
+    assert cropped_c.size == clean.size
