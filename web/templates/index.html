@@ -2184,23 +2184,29 @@
       // Dynamic Editor Direction
       function applyEditorDirection(lang) {
         const mode = lang || (optLanguage ? optLanguage.value : "he");
+        if (torahChipsBar) {
+          torahChipsBar.classList.toggle("hidden", mode === "en");
+        }
         if (mode === "en") {
           editorTextarea.dir = "ltr";
           editorTextarea.style.textAlign = "left";
           pageTitleInput.dir = "ltr";
           pageTitleInput.style.textAlign = "left";
+          pageTitleInput.placeholder = "Page title (e.g., Page 1)";
           editorPaneLabel.textContent = uiLang === "he" ? "תמלול אנגלית (LTR)" : "English Transcription (LTR)";
         } else if (mode === "he+en") {
           editorTextarea.dir = "auto";
           editorTextarea.style.textAlign = "start";
           pageTitleInput.dir = "auto";
           pageTitleInput.style.textAlign = "start";
+          pageTitleInput.placeholder = "כותרת העמוד (לדוגמה: שיעור א')";
           editorPaneLabel.textContent = uiLang === "he" ? "תמלול דו-לשוני (אוטומטי)" : "Bilingual Transcription (Auto)";
         } else {
           editorTextarea.dir = "rtl";
           editorTextarea.style.textAlign = "right";
           pageTitleInput.dir = "rtl";
           pageTitleInput.style.textAlign = "right";
+          pageTitleInput.placeholder = "כותרת העמוד (לדוגמה: שיעור א')";
           editorPaneLabel.textContent = uiLang === "he" ? "תמלול עברית (RTL)" : "Hebrew Transcription (RTL)";
         }
       }
@@ -2456,15 +2462,21 @@
         setStatus("");
       });
 
-      // Adaptive Low-Confidence Cutoff (Desktop parity)
+      // Adaptive Low-Confidence Cutoff (Desktop parity, calibrated for Hebrew CTC vs English TrOCR)
       function computeAdaptiveCutoff(lines) {
-        const confs = (lines || [])
+        const list = lines || [];
+        const confs = list
           .map(function (ln) { return typeof ln.confidence === "number" ? ln.confidence : 1.0; })
           .filter(function (c) { return c > 0 && c <= 1.0; })
           .sort(function (a, b) { return a - b; });
-        if (!confs.length) return 0.85;
+        const enCount = list.filter(function (ln) { return ln && ln.language === "en"; }).length;
+        const mostlyEnglish = list.length > 0 && enCount > list.length / 2;
+        if (!confs.length) return mostlyEnglish ? 0.68 : 0.85;
         const mid = Math.floor(confs.length / 2);
         const median = confs.length % 2 === 1 ? confs[mid] : (confs[mid - 1] + confs[mid]) / 2;
+        if (mostlyEnglish) {
+          return Math.min(0.88, Math.max(0.68, median - 0.04));
+        }
         return Math.min(0.945, Math.max(0.80, median - 0.02));
       }
 

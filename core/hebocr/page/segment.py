@@ -273,6 +273,127 @@ def _rotate(image: np.ndarray, angle: float, fill: int = 0) -> np.ndarray:
     )
 
 
+def _is_flat_horizontal_stroke(binary: np.ndarray, box: LineBox, char_height: float) -> bool:
+    """Detect blank fill-in underlines or thin horizontal divider strokes that carry no text.
+
+    Inspects the un-smeared binary ink mask column-by-column so even a slightly tilted or
+    curved hand-drawn blank line (whose axis-aligned bbox height clears min_h) is recognized
+    as a single thin horizontal stroke rather than text characters. Preserves numbered blanks
+    like '1. _____' because the digit/letter contributes tall columns.
+    """
+    roi = binary[box.y : box.y + box.h, box.x : box.x + box.w]
+    if roi.size == 0:
+        return False
+
+    has_ink = roi.any(axis=0)
+    n_ink_cols = int(np.count_nonzero(has_ink))
+    if n_ink_cols < max(12, int(round(char_height * 0.8))):
+        return False
+
+    ink_cols = roi[:, has_ink] > 0
+    rh = ink_cols.shape[0]
+    y_min = np.argmax(ink_cols, axis=0)
+    y_max = (rh - 1) - np.argmax(ink_cols[::-1, :], axis=0)
+    col_spans = (y_max - y_min + 1).astype(np.float32)
+
+    p85_span = float(np.percentile(col_spans, 85))
+    med_span = float(np.median(col_spans))
+    p85_limit = max(3.5, char_height * 0.28)
+    med_limit = max(3.0, char_height * 0.22)
+    if p85_span > p85_limit or med_span > med_limit:
+        return False
+
+    # Require elongated horizontal shape relative to stroke thickness
+    if float(n_ink_cols) < p85_span * 4.5:
+        return False
+
+    # Preserve lines that have real vertical letter/digit strokes alongside an underline (e.g. "1. _____")
+    tall_thresh = max(6.0, char_height * 0.48)
+    tall_cols = int(np.count_nonzero(col_spans >= tall_thresh))
+    if tall_cols >= 3:
+        return False
+
+    # Count disconnected vertical ink runs per ink column; real letters have loops/bars (>= 2 runs)
+    if rh >= 2:
+        runs = ink_cols[0].astype(np.int32) + np.sum(ink_cols[1:] & (~ink_cols[:-1]), axis=0)
+        multi_run_frac = float(np.mean(runs >= 2))
+        if multi_run_frac >= 0.10:
+            return False
+
+    return True
+
+
+def _is_hollow_checkbox(binary: np.ndarray, box: LineBox, char_height: float) -> bool:
+    """Detect standalone empty rectangular checkboxes '[ ]' so they are not merged into text lines.
+
+    Requires all 4 perimeter sides to be populated, an empty central interior, sharp rectangular
+    corners (distinguishing checkboxes from rounded letters like O/0/ס), and width exceeding a
+    single narrow character.
+    """
+    roi = binary[box.y : box.y + box.h, box.x : box.x + box.w]
+    if roi.size == 0:
+        return False
+
+    rows = np.where(roi.any(axis=1))[0]
+    cols = np.where(roi.any(axis=0))[0]
+    if len(rows) == 0 or len(cols) == 0:
+        return False
+
+    tight = roi[rows[0] : rows[-1] + 1, cols[0] : cols[-1] + 1] > 0
+    th, tw = tight.shape
+    if (
+        tw < max(18, int(round(char_height * 1.25)))
+        or th < max(12, int(round(char_height * 0.80)))
+        or tw > max(360, int(round(char_height * 8.0)))
+        or th > max(260, int(round(char_height * 4.5)))
+    ):
+        return False
+
+    aspect = tw / float(th)
+    if aspect < 0.70 or aspect > 3.20:
+        return False
+
+    # Thin hollow outline (0.05-0.25), not a bold character like O/0/ם (0.33+)
+    overall_fill = float(np.count_nonzero(tight)) / float(tw * th)
+    if overall_fill >= 0.28:
+        return False
+
+    # Central interior must be empty
+    my1 = int(round(th * 0.28))
+    my2 = max(my1 + 1, int(round(th * 0.72)))
+    mx1 = int(round(tw * 0.28))
+    mx2 = max(mx1 + 1, int(round(tw * 0.72)))
+    interior = tight[my1:my2, mx1:mx2]
+    if interior.size == 0 or (float(np.count_nonzero(interior)) / float(interior.size)) >= 0.03:
+        return False
+
+    # All 4 border sides must have substantial stroke coverage
+    band_y = max(2, int(round(th * 0.24)))
+    band_x = max(2, int(round(tw * 0.24)))
+    top_cov = float(np.mean(tight[:band_y, :].any(axis=0)))
+    bot_cov = float(np.mean(tight[-band_y:, :].any(axis=0)))
+    left_cov = float(np.mean(tight[:, :band_x].any(axis=1)))
+    right_cov = float(np.mean(tight[:, -band_x:].any(axis=1)))
+    side_covs = (top_cov, bot_cov, left_cov, right_cov)
+    if min(side_covs) < 0.50 or (sum(side_covs) / 4.0) < 0.68:
+        return False
+
+    # Verify sharp rectangular corners (rounded O/0/ס miss the outer 11% corner squares)
+    cy = max(1, int(round(th * 0.11)))
+    cx = max(1, int(round(tw * 0.11)))
+    corners_hit = sum(
+        1
+        for cell in (
+            tight[:cy, :cx],
+            tight[:cy, -cx:],
+            tight[-cy:, :cx],
+            tight[-cy:, -cx:],
+        )
+        if np.any(cell)
+    )
+    return corners_hit >= 3
+
+
 def find_lines(binary: np.ndarray, pitch: float, char_height: float | None = None) -> list[LineBox]:
     """Group ink into text lines by run-length smearing.
 
@@ -299,6 +420,7 @@ def find_lines(binary: np.ndarray, pitch: float, char_height: float | None = Non
     hollow_h_thresh = max(pitch * 6.0, ch * 10.0)
 
     boxes = []
+    dropped_checkboxes: list[LineBox] = []
     for i in range(1, n):
         x, y, w, h, area = (
             stats[i, cv2.CC_STAT_LEFT], stats[i, cv2.CC_STAT_TOP],
@@ -328,7 +450,31 @@ def find_lines(binary: np.ndarray, pitch: float, char_height: float | None = Non
                 continue
         if area < min_area:
             continue
-        boxes.append(LineBox(int(x), int(y), int(w), int(h)))
+        cand = LineBox(int(x), int(y), int(w), int(h))
+        if _is_flat_horizontal_stroke(binary, cand, ch):
+            continue
+        if _is_hollow_checkbox(binary, cand, ch):
+            dropped_checkboxes.append(cand)
+            continue
+        boxes.append(cand)
+
+    if dropped_checkboxes:
+        # Also drop tiny broken border fragments that lie inside an already-rejected empty checkbox
+        filtered: list[LineBox] = []
+        for b in boxes:
+            b_area = max(1, b.area)
+            inside_cb = False
+            for cb in dropped_checkboxes:
+                ix1 = max(b.x, cb.x)
+                iy1 = max(b.y, cb.y)
+                ix2 = min(b.x + b.w, cb.x + cb.w)
+                iy2 = min(b.y + b.h, cb.y + cb.h)
+                if ix2 > ix1 and iy2 > iy1 and ((ix2 - ix1) * (iy2 - iy1)) >= 0.75 * b_area:
+                    inside_cb = True
+                    break
+            if not inside_cb:
+                filtered.append(b)
+        boxes = filtered
     return boxes
 
 
@@ -688,6 +834,11 @@ def segment_page(image: Image.Image, max_side: int = 2000, deskew: bool = True):
 
     boxes = find_lines(binary, pitch, char_height=char_height)
     boxes = split_tall(binary, boxes, pitch, char_height=char_height)
+    boxes = [
+        b for b in boxes
+        if not _is_flat_horizontal_stroke(binary, b, char_height)
+        and not _is_hollow_checkbox(binary, b, char_height)
+    ]
     gutters = detect_column_gutters(boxes, pitch, char_height=char_height)
     boxes = merge_overlapping(
         boxes,
