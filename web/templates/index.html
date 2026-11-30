@@ -857,6 +857,14 @@
       <div id="queueGrid" class="queue-grid hidden"></div>
 
       <div class="options-grid">
+        <label class="opt-check" style="gap:8px;" title="Choose whether to scan Hebrew only, simultaneous Hebrew + English (mixed lines or pages), or English only">
+          <span>🌐 OCR Language:</span>
+          <select id="optLanguage" style="padding:4px 8px; border-radius:6px; border:1px solid var(--border); background:#fff; color:var(--navy); font-size:0.84rem; font-weight:600;">
+            <option value="he">Hebrew Only (Fast)</option>
+            <option value="he+en">Hebrew + English (Mixed)</option>
+            <option value="en">English Only</option>
+          </select>
+        </label>
         <label class="opt-check" title="Removes binder holes, red margin line, and pale blue ruled lines">
           <input type="checkbox" id="optLooseleaf" checked>
           <span>Looseleaf Paper Cleaner</span>
@@ -1091,10 +1099,20 @@
       const queueGrid = document.getElementById("queueGrid");
       const scanBtn = document.getElementById("scanBtn");
       const clearQueueBtn = document.getElementById("clearQueueBtn");
+      const optLanguage = document.getElementById("optLanguage");
       const optLooseleaf = document.getElementById("optLooseleaf");
       const optShadows = document.getElementById("optShadows");
       const optSpread = document.getElementById("optSpread");
       const optBeam = document.getElementById("optBeam");
+      try {
+        const savedLang = localStorage.getItem("ohr_haksav_ocr_language");
+        if (savedLang && ["he", "he+en", "en"].includes(savedLang)) {
+          optLanguage.value = savedLang;
+        }
+        optLanguage.addEventListener("change", () => {
+          try { localStorage.setItem("ohr_haksav_ocr_language", optLanguage.value); } catch (_) {}
+        });
+      } catch (_) {}
       const progressWrap = document.getElementById("progressWrap");
       const progressStage = document.getElementById("progressStage");
       const progressPct = document.getElementById("progressPct");
@@ -1610,6 +1628,7 @@
             fd.append("files", item.file, item.name);
           });
           fd.append("rotations", JSON.stringify(rotations));
+          fd.append("ocr_language", optLanguage ? optLanguage.value : "he");
           fd.append("clean_looseleaf", String(optLooseleaf.checked));
           fd.append("clean_shadows", String(optShadows.checked));
           fd.append("high_accuracy", String(optBeam.checked));

@@ -27,6 +27,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from core.bilingual_ocr import english_model_exists, normalize_language_mode
 from core.docx_exporter import export_notes_to_docx
 from core.ocr_engine import OCREngine
 from web.rules import StatelessLearningEngine, extract_corrections, normalize_user_rules
@@ -251,6 +252,7 @@ async def health() -> JSONResponse:
             "version": APP_VERSION,
             "model_loaded": _ocr_engine is not None and _ocr_engine.is_ready(),
             "model_available": _model_checkpoint_exists(),
+            "english_model_available": english_model_exists(),
         }
     )
 
@@ -300,6 +302,7 @@ async def scan_stream(
     high_accuracy: bool = Form(False),
     split_spread: bool = Form(False),
     auto_orient: bool = Form(True),
+    ocr_language: str = Form("he"),
     user_rules: str = Form("[]"),
 ) -> StreamingResponse:
     """Stream real-time NDJSON progress and per-page OCR + bounding-box results."""
@@ -357,18 +360,28 @@ async def scan_stream(
         def worker() -> None:
             try:
                 total_pages = len(prepared_pages)
+                active_lang = normalize_language_mode(ocr_language)
+                stage_msg = {
+                    "he": "Loading Hebrew handwriting recognition model...",
+                    "he+en": "Loading Hebrew + English bilingual OCR models...",
+                    "en": "Loading offline English OCR model...",
+                }.get(active_lang, "Loading OCR model...")
                 emit(
                     {
                         "type": "progress",
                         "pct": 5,
-                        "stage": "Loading Hebrew handwriting recognition model...",
+                        "stage": stage_msg,
                         "page_index": 0,
                         "total_pages": total_pages,
                     }
                 )
 
                 with _ocr_run_lock:
-                    engine.load_model()
+                    if active_lang in ("he", "he+en"):
+                        engine.load_model()
+                    if active_lang in ("en", "he+en"):
+                        engine.load_english_model()
+                    engine.set_language_mode(active_lang)
                     engine.clean_looseleaf = bool(clean_looseleaf)
                     engine.clean_shadows_lines = bool(clean_shadows)
                     engine.check_upside_down = True
@@ -398,7 +411,8 @@ async def scan_stream(
                             progress_callback=on_page_progress,
                             auto_crop_desk=True,
                             auto_orient=False,
-                            verify_180=True,
+                            verify_180=(active_lang != "en"),
+                            language_mode=active_lang,
                         )
 
                         img_w, img_h = result.get("image_size", pil_img.size)

@@ -17,10 +17,10 @@ from PyQt6.QtWidgets import (
     QSplitter, QListWidget, QListWidgetItem, QPushButton, 
     QLabel, QProgressBar, QFileDialog, QMessageBox, 
     QToolBar, QStatusBar, QFrame, QInputDialog,
-    QMenuBar, QMenu, QToolButton, QSizePolicy
+    QMenuBar, QMenu, QToolButton, QSizePolicy, QComboBox
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QSize, QTimer
-from PyQt6.QtGui import QIcon, QPixmap, QImage, QAction, QKeySequence
+from PyQt6.QtGui import QIcon, QPixmap, QImage, QAction, QActionGroup, QKeySequence
 
 from ui.image_viewer import DocumentViewer
 from ui.text_editor import HebrewTextEditor
@@ -77,15 +77,23 @@ class OCRWorker(QThread):
             def progress_callback(cur, tot, msg):
                 self.progress.emit(cur, tot, msg)
 
-            raw_result = self.ocr_engine.recognize_page(pil_img, progress_callback=progress_callback)
-            corrected_text, applied_rules = self.learning_engine.apply_corrections(raw_result["full_text"])
+            raw_result = self.ocr_engine.recognize_page(
+                pil_img,
+                learning_engine=self.learning_engine,
+                progress_callback=progress_callback,
+            )
+            applied_rules = []
+            raw_lines = []
+            for ln in raw_result.get("lines", []):
+                raw_lines.append(ln.get("raw_text", ln.get("text", "")))
+                applied_rules.extend(ln.get("applied", []))
 
             final_result = {
                 "source_path": self.image_path,
-                "raw_text": raw_result["full_text"],
-                "text": corrected_text,
+                "raw_text": "\n".join(t for t in raw_lines if t) or raw_result["full_text"],
+                "text": raw_result["full_text"],
                 "lines": raw_result["lines"],
-                "corrections_applied": len(applied_rules),
+                "corrections_applied": int(raw_result.get("corrections_applied", len(applied_rules))),
                 "rules_details": applied_rules
             }
             self.finished.emit(self.page_idx, final_result)
@@ -318,6 +326,23 @@ class MainWindow(QMainWindow):
         self.act_scan_clean_bg.triggered.connect(self._toggle_clean_shadows)
         self.m_scan.addAction(self.act_scan_clean_bg)
 
+        self.m_ocr_lang = self.m_scan.addMenu("🌐 OCR Language")
+        self.ocr_lang_group = QActionGroup(self)
+        self.ocr_lang_group.setExclusive(True)
+        self.ocr_lang_actions = {}
+        for mode_key, mode_label in (
+            ("he", "Hebrew Only (Fast)"),
+            ("he+en", "Hebrew + English (Mixed)"),
+            ("en", "English Only"),
+        ):
+            act = QAction(mode_label, self)
+            act.setCheckable(True)
+            act.setChecked(self.ocr_engine.language_mode == mode_key)
+            act.triggered.connect(lambda checked, mk=mode_key: checked and self._set_ocr_language(mk))
+            self.ocr_lang_group.addAction(act)
+            self.m_ocr_lang.addAction(act)
+            self.ocr_lang_actions[mode_key] = act
+
         self.m_scan.addSeparator()
 
         self.act_scan_contrast = QAction(t("menu_scan_enhance"), self)
@@ -496,6 +521,26 @@ class MainWindow(QMainWindow):
         self.act_scan_dropdown_rescan.triggered.connect(lambda: self.rescan_all_pages(confirm=True))
         self.btn_scan.setMenu(self.scan_menu)
         bar.addWidget(self.btn_scan)
+
+        # 3.5 OCR Language Selector (Hebrew / Hebrew + English / English)
+        self.combo_ocr_lang = QComboBox()
+        self.combo_ocr_lang.addItem("🌐 Hebrew", "he")
+        self.combo_ocr_lang.addItem("🌐 Hebrew + English", "he+en")
+        self.combo_ocr_lang.addItem("🌐 English", "en")
+        self.combo_ocr_lang.setToolTip(
+            "Select OCR script mode:\n"
+            "• Hebrew — fastest, optimized for Hebrew handwriting\n"
+            "• Hebrew + English — reads Hebrew & English together (even on the same line)\n"
+            "• English — handwritten and printed English notes"
+        )
+        cur_idx = self.combo_ocr_lang.findData(self.ocr_engine.language_mode)
+        if cur_idx >= 0:
+            self.combo_ocr_lang.setCurrentIndex(cur_idx)
+        self.combo_ocr_lang.currentIndexChanged.connect(
+            lambda idx: self._set_ocr_language(self.combo_ocr_lang.itemData(idx))
+        )
+        self.combo_ocr_lang.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        bar.addWidget(self.combo_ocr_lang)
 
         # 4. Save & Learn Button
         self.btn_learn = QPushButton(f"💾 {t('btn_learn_short')}")
@@ -1601,6 +1646,8 @@ class MainWindow(QMainWindow):
                     cfg = json.load(f)
                     saved_theme = cfg.get("theme", "light")
                     self.is_dark_theme = (saved_theme == "dark")
+                    saved_ocr_lang = cfg.get("ocr_language", "he")
+                    self.ocr_engine.set_language_mode(saved_ocr_lang)
         except Exception:
             self.is_dark_theme = False
 
@@ -2084,6 +2131,41 @@ class MainWindow(QMainWindow):
         state = "Enabled" if checked else "Disabled"
         self.lbl_status.setText(f"Shadow Removal & Pale Blue Ruled-Line Suppression: {state}")
         log.info(f"Shadow & ruled-line suppression: {state}")
+
+    def _set_ocr_language(self, mode: str):
+        active = self.ocr_engine.set_language_mode(mode)
+        if hasattr(self, "ocr_lang_actions"):
+            for k, act in self.ocr_lang_actions.items():
+                act.blockSignals(True)
+                act.setChecked(k == active)
+                act.blockSignals(False)
+        if hasattr(self, "combo_ocr_lang"):
+            idx = self.combo_ocr_lang.findData(active)
+            if idx >= 0 and self.combo_ocr_lang.currentIndex() != idx:
+                self.combo_ocr_lang.blockSignals(True)
+                self.combo_ocr_lang.setCurrentIndex(idx)
+                self.combo_ocr_lang.blockSignals(False)
+
+        labels = {
+            "he": "Hebrew Only (Fast)",
+            "he+en": "Hebrew + English (Mixed)",
+            "en": "English Only",
+        }
+        if hasattr(self, "lbl_status"):
+            self.lbl_status.setText(f"OCR Language set to: {labels.get(active, active)}")
+        log.info(f"OCR language mode changed to: {active}")
+
+        try:
+            os.makedirs(os.path.dirname(SETTINGS_PATH), exist_ok=True)
+            cfg = {}
+            if os.path.exists(SETTINGS_PATH):
+                with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
+                    cfg = json.load(f)
+            cfg["ocr_language"] = active
+            with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, indent=2, ensure_ascii=False)
+        except Exception:
+            pass
 
     # --- Whole-Notebook Find & Replace ---
     def _replace_all_across_notebook(self, query: str, repl: str):

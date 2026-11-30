@@ -100,7 +100,10 @@ class OCREngine:
         self.model_dir = model_dir or self._resolve_model_dir()
         self.checkpoint_path = os.path.join(self.model_dir, "mishkefet-v1.pt")
         self._recognizer = None
+        self._english_recognizer = None
+        self._hebrew_lexicon = None
         self._is_loaded = False
+        self.language_mode = "he"  # 'he' (Hebrew only), 'he+en' (Simultaneous Hebrew+English), 'en' (English only)
         self.high_accuracy_mode = False
         self.clean_shadows_lines = False
         self.clean_looseleaf = True  # Auto-remove binder holes, red margin line & pale blue ruled lines
@@ -149,6 +152,27 @@ class OCREngine:
         self.high_accuracy_mode = bool(high_accuracy)
         if self._recognizer is not None:
             self._recognizer.beam_width = 5 if self.high_accuracy_mode else 0
+
+    def set_language_mode(self, mode: str) -> str:
+        """Sets active OCR language mode: 'he', 'he+en', or 'en'."""
+        from core.bilingual_ocr import normalize_language_mode
+        self.language_mode = normalize_language_mode(mode)
+        return self.language_mode
+
+    def load_english_model(self):
+        """Lazily loads the offline English handwriting + print recognizer (TrOCR-small)."""
+        if self._english_recognizer is not None and self._english_recognizer.is_ready():
+            return
+        from core.bilingual_ocr import EnglishRecognizer, HebrewLexicon, resolve_english_model_dir
+        if self._english_recognizer is None:
+            en_dir = resolve_english_model_dir(self.model_dir)
+            self._english_recognizer = EnglishRecognizer(model_dir=en_dir, device="cpu")
+        if self._hebrew_lexicon is None:
+            self._hebrew_lexicon = HebrewLexicon(model_dir=self.model_dir)
+        self._english_recognizer.load()
+
+    def is_english_ready(self) -> bool:
+        return self._english_recognizer is not None and self._english_recognizer.is_ready()
 
     def is_ready(self) -> bool:
         return self._is_loaded and self._recognizer is not None
@@ -659,13 +683,13 @@ class OCREngine:
         self,
         image_or_path: Any,
         box: Tuple[int, int, int, int],
-        learning_engine = None
+        learning_engine = None,
+        language_mode: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Recognizes handwriting strictly inside a user-drawn selection box (x, y, w, h).
         Ideal for margin notes (hagahos) or re-scanning a single paragraph.
         """
-        self.load_model()
         if isinstance(image_or_path, (str, Path)):
             img = ImageOps.exif_transpose(Image.open(str(image_or_path)))
         else:
@@ -684,7 +708,8 @@ class OCREngine:
             learning_engine=learning_engine,
             auto_crop_desk=False,
             auto_orient=False,
-            verify_180=False
+            verify_180=False,
+            language_mode=language_mode
         )
 
     def recognize_page(
@@ -694,14 +719,24 @@ class OCREngine:
         progress_callback: Optional[Callable[[int, int, str], None]] = None,
         auto_crop_desk: bool = True,
         auto_orient: bool = True,
-        verify_180: Optional[bool] = None
+        verify_180: Optional[bool] = None,
+        language_mode: Optional[str] = None
     ) -> Dict[str, Any]:
         """
         Runs full-page segmentation and OCR recognition on an image,
         filtering looseleaf margin noise and mapping line bounding boxes
         back into exact displayed-image coordinates.
+        Supports 'he' (Hebrew only), 'he+en' (Simultaneous Hebrew + English), and 'en' (English only).
         """
-        self.load_model()
+        from core.bilingual_ocr import normalize_language_mode
+        active_lang = normalize_language_mode(language_mode or self.language_mode)
+
+        if active_lang in ("he", "he+en"):
+            self.load_model()
+        if active_lang in ("en", "he+en"):
+            if progress_callback:
+                progress_callback(3, 100, "Loading offline English OCR engine...")
+            self.load_english_model()
 
         if isinstance(image_or_path, (str, Path)):
             img = Image.open(str(image_or_path))
@@ -716,7 +751,7 @@ class OCREngine:
 
         do_verify_180 = self.check_upside_down if verify_180 is None else verify_180
         flipped_180 = False
-        if do_verify_180:
+        if do_verify_180 and active_lang != "en":
             if progress_callback:
                 progress_callback(5, 100, "Checking page orientation...")
             img, flipped_180 = self.verify_upright_orientation(img)
@@ -724,16 +759,43 @@ class OCREngine:
         if progress_callback:
             progress_callback(10, 100, "Segmenting handwriting lines...")
 
-        raw_results = self._recognizer.read_page(img)
+        if active_lang == "he":
+            raw_results = self._recognizer.read_page(img)
 
-        if isinstance(raw_results, tuple) and len(raw_results) == 2:
-            page_transcript, line_records = raw_results
-        elif isinstance(raw_results, list):
-            line_records = raw_results
-            page_transcript = ""
+            if isinstance(raw_results, tuple) and len(raw_results) == 2:
+                page_transcript, line_records = raw_results
+            elif isinstance(raw_results, list):
+                line_records = raw_results
+                page_transcript = ""
+            else:
+                line_records = [raw_results]
+                page_transcript = ""
         else:
-            line_records = [raw_results]
-            page_transcript = ""
+            from core.hebocr.page.segment import segment_page
+            from core.bilingual_ocr import recognize_lines_bilingual
+
+            crops, boxes, angle = segment_page(img)
+            if not crops:
+                line_records = []
+            else:
+                texts, confs, langs = recognize_lines_bilingual(
+                    crops=crops,
+                    hebrew_recognizer=self._recognizer,
+                    english_recognizer=self._english_recognizer,
+                    lexicon=self._hebrew_lexicon,
+                    language_mode=active_lang,
+                    progress_callback=progress_callback,
+                )
+                line_records = [
+                    {
+                        "text": t,
+                        "confidence": c,
+                        "box": {"x": b.x, "y": b.y, "w": b.w, "h": b.h},
+                        "skew": angle,
+                        "language": lang,
+                    }
+                    for t, c, b, lang in zip(texts, confs, boxes, langs)
+                ]
 
         total_lines = len(line_records)
         lines_data = []
@@ -741,7 +803,7 @@ class OCREngine:
         total_corrections = 0
 
         for idx, line_item in enumerate(line_records):
-            if progress_callback:
+            if progress_callback and active_lang == "he":
                 pct = 20 + int((idx / max(1, total_lines)) * 75)
                 progress_callback(pct, 100, f"Reading line {idx + 1} of {total_lines}...")
 
@@ -750,11 +812,13 @@ class OCREngine:
                 confidence = float(line_item.get('confidence', 1.0))
                 box = line_item.get('box', None)
                 skew = float(line_item.get('skew', 0.0))
+                line_lang = str(line_item.get('language', active_lang if active_lang != 'he+en' else 'he'))
             else:
                 raw_line_text = getattr(line_item, 'text', str(line_item)).strip()
                 confidence = getattr(line_item, 'confidence', 1.0)
                 box = getattr(line_item, 'box', None)
                 skew = getattr(line_item, 'skew', 0.0)
+                line_lang = active_lang if active_lang != 'he+en' else 'he'
 
             if not raw_line_text or raw_line_text.startswith("{'text'") or raw_line_text.startswith("[{'text'"):
                 continue
@@ -779,16 +843,16 @@ class OCREngine:
                 if clean_len <= 1 and (bx < proc_w * 0.06 or (bx + bw) > proc_w * 0.96) and bw < proc_w * 0.08:
                     continue
 
-            # Strip single isolated phantom edge letters caused by thin paper border strokes
-            # e.g. trailing ' ן' or leading 'ן ' / 'ך ' separated by space
-            import re as _re
-            raw_line_text = _re.sub(r'^[ןך]\s+', '', raw_line_text)
-            raw_line_text = _re.sub(r'\s+[ןך]$', '', raw_line_text)
+            # Strip single isolated phantom Hebrew edge letters caused by thin paper border strokes
+            if line_lang != "en":
+                import re as _re
+                raw_line_text = _re.sub(r'^[ןך]\s+', '', raw_line_text)
+                raw_line_text = _re.sub(r'\s+[ןך]$', '', raw_line_text)
             raw_line_text = raw_line_text.strip()
             if not raw_line_text:
                 continue
 
-            if learning_engine:
+            if learning_engine and line_lang != "en":
                 clean_text, applied = learning_engine.apply_corrections(raw_line_text)
                 total_corrections += len(applied)
             else:
@@ -814,6 +878,7 @@ class OCREngine:
                 'confidence': confidence,
                 'box': mapped_box,
                 'skew': skew,
+                'language': line_lang,
                 'applied': applied
             })
             if clean_text:
@@ -826,5 +891,6 @@ class OCREngine:
             'lines': lines_data,
             'full_text': "\n".join(full_text_lines),
             'corrections_applied': total_corrections,
-            'image_size': (orig_w, orig_h)
+            'image_size': (orig_w, orig_h),
+            'language_mode': active_lang
         }
