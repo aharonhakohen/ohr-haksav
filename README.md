@@ -74,5 +74,9 @@ python build_exe.py --force
 
 ---
 
-## License
-Licensed under the [MIT License](LICENSE). Developed for Torah u'Mesorah Lakewood Teachers Center & the Yeshiva community.
+## Free Use, Terms & *Chelek b'Torah* Dedication
+**Ohr HaKsav** is provided **100% free of charge** for personal, educational, and communal use and redistribution, on the condition and heartfelt request of the developer that he merit a small share (*chelek*) in the Torah learning, *chiddushim*, and *mitzvos* enhanced through the use of this software.
+
+> תוכנת **אור הכתב** ניתנת לשימוש והפצה בחינם לכל לומדי התורה, על מנת ולתנאי שלמפתח התוכנה יהיה חלק קטן וזכות בכל לימוד התורה, החידושים והשיעורים הנכתבים והנערכים באמצעותה.
+
+See [TERMS.md](TERMS.md) for the full Terms of Use & Privacy Notice, and [LICENSE](LICENSE) for the MIT License. Developed for Torah u'Mesorah Lakewood Teachers Center & the Yeshiva community.

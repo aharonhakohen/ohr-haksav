@@ -528,7 +528,7 @@ async def scan_stream(
     high_accuracy: bool = Form(False),
     split_spread: bool = Form(False),
     auto_orient: bool = Form(True),
-    ocr_language: str = Form("he"),
+    ocr_language: str = Form("he+en"),
     user_rules: str = Form("[]"),
 ) -> StreamingResponse:
     """Stream real-time NDJSON progress and per-page OCR + bounding-box results."""
@@ -629,7 +629,7 @@ async def scan_stream(
                     active_lang = normalize_language_mode(ocr_language)
                     stage_msg = {
                         "he": "Loading Hebrew handwriting recognition model...",
-                        "he+en": "Loading Hebrew + English bilingual OCR models...",
+                        "he+en": "Loading automatic Hebrew & English OCR engine...",
                         "en": "Loading offline English OCR model...",
                     }.get(active_lang, "Loading OCR model...")
                     emit(
@@ -650,7 +650,7 @@ async def scan_stream(
                             return
                         if active_lang in ("he", "he+en"):
                             engine.load_model()
-                        if active_lang in ("en", "he+en"):
+                        if active_lang == "en":
                             engine.load_english_model()
                         if hasattr(engine, "set_language_mode"):
                             engine.set_language_mode(active_lang)

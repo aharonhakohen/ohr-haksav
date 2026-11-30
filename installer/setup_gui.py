@@ -732,15 +732,39 @@ class ModernSetupWizard(QWizard):
         lbl_desc = QLabel(
             "This wizard will install <b>Ohr HaKsav (אור הכתב)</b> on your computer.<br><br>"
             "Ohr HaKsav operates <b>100% offline with zero internet connection required</b>, providing:<br>"
-            "• Offline neural OCR for Hebrew cursive, bilingual Hebrew+English, and English notes<br>"
+            "• Automatic offline neural OCR for Hebrew &amp; English handwriting and print<br>"
             "• Multi-page PDF import, two-page spread splitting &amp; margin-note region scan<br>"
-            "• Multi-user handwriting profiles, rule stacking &amp; interactive Memory Studio<br>"
-            "• Formatted Right-to-Left &amp; Two-Column Sefer Microsoft Word (.docx) export.<br><br>"
-            "Click <b>Next</b> to continue, or Cancel to exit Setup."
+            "• Isolated handwriting profiles, History/Undo &amp; interactive Memory Studio<br>"
+            "• BiDi Right-to-Left &amp; Two-Column Sefer Microsoft Word (.docx) export."
         )
         lbl_desc.setWordWrap(True)
-        lbl_desc.setStyleSheet("line-height: 1.5; color: #334155; font-size: 13px;")
+        lbl_desc.setStyleSheet("line-height: 1.45; color: #334155; font-size: 12.5px;")
         right_box.addWidget(lbl_desc)
+
+        terms_box = QLabel(
+            "<b>Free Use &amp; Chelek b'Torah Dedication (תנאי שימוש וזכות בתורה):</b><br>"
+            "Ohr HaKsav is provided <b>100% free of charge</b> for personal, educational, and communal use "
+            "and distribution (MIT License, provided as-is), on the condition and heartfelt request of the "
+            "developer that he merit a small share (<i>chelek</i>) in the Torah learning, <i>chiddushim</i>, "
+            "and <i>mitzvos</i> enhanced through the use of this software.<br>"
+            "<span style='color:#0f172a;'>תוכנת אור הכתב ניתנת לשימוש והפצה בחינם לכל לומדי התורה, "
+            "על מנת ולתנאי שלמפתח התוכנה יהיה חלק קטן וזכות בכל לימוד התורה, החידושים והשיעורים "
+            "הנכתבים והנערכים באמצעותה.</span>"
+        )
+        terms_box.setWordWrap(True)
+        terms_box.setStyleSheet(
+            "background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; "
+            "padding: 9px 11px; color: #334155; font-size: 11.5px; line-height: 1.4;"
+        )
+        right_box.addWidget(terms_box)
+
+        self.chk_accept_terms = QCheckBox(
+            "I accept the Free Use Terms & Chelek b'Torah Dedication"
+        )
+        self.chk_accept_terms.setChecked(True)
+        self.chk_accept_terms.setStyleSheet("font-weight: 600; color: #0f172a; font-size: 12px;")
+        page.registerField("accept_terms*", self.chk_accept_terms)
+        right_box.addWidget(self.chk_accept_terms)
 
         right_box.addStretch()
         layout.addLayout(right_box)

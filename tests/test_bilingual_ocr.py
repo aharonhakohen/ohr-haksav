@@ -48,11 +48,12 @@ def test_normalize_language_mode():
     assert normalize_language_mode("Hebrew") == "he"
     assert normalize_language_mode("en") == "en"
     assert normalize_language_mode("English") == "en"
+    assert normalize_language_mode("auto") == "he+en"
     assert normalize_language_mode("he+en") == "he+en"
     assert normalize_language_mode("mixed") == "he+en"
     assert normalize_language_mode("Hebrew + English") == "he+en"
-    assert normalize_language_mode("") == "he"
-    assert normalize_language_mode(None) == "he"
+    assert normalize_language_mode("") == "he+en"
+    assert normalize_language_mode(None) == "he+en"
 
 
 def test_scoring_separates_real_words_from_gibberish():
@@ -265,6 +266,16 @@ def test_web_scan_stream_accepts_ocr_language(monkeypatch):
     page_events = [e for e in events if e.get("type") == "page_result"]
     assert len(page_events) == 1
     assert page_events[0]["full_text"] == "שלום Hello"
-    assert captured["english_loaded"] is True
+    # Auto (he+en) must NOT eagerly load English weights upfront — loads strictly on demand
+    assert captured.get("english_loaded") is None
     assert captured["language_mode"] == "he+en"
     assert captured["recognize_language_mode"] == "he+en"
+
+    # Explicit English-only mode eagerly loads the English model
+    res_en = client.post(
+        "/api/ocr/scan-stream",
+        files=[("files", ("en.png", buf.getvalue(), "image/png"))],
+        data={"ocr_language": "en"},
+    )
+    assert res_en.status_code == 200
+    assert captured.get("english_loaded") is True
