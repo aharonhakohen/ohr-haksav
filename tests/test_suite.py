@@ -37,16 +37,18 @@ def test_version_consistency():
 
 
 def test_learning_engine_diff():
-    """Verify that learning engine extracts candidate pairs cleanly and commits approved pairs."""
-    le = LearningEngine()
-    raw = "חשה אמר רבינו תום"
-    corr = "משה אמר רבינו תוס"
-    pairs = le.extract_corrections(raw, corr)
-    pair_dict = dict(pairs)
-    assert pair_dict.get("חשה") == "משה"
-    assert pair_dict.get("תום") == "תוס"
-    learned = le.commit_corrections(pairs, page_name="test_page", raw_text=raw, corrected_text=corr)
-    assert len(learned) == 2
+    """Verify that learning engine extracts candidate pairs cleanly and commits approved pairs in an isolated temp dir."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        le = LearningEngine(app_dir=tmpdir)
+        raw = "חשה אמר רבינו תום"
+        corr = "משה אמר רבינו תוס"
+        pairs = le.extract_corrections(raw, corr)
+        pair_dict = dict(pairs)
+        assert pair_dict.get("חשה") == "משה"
+        assert pair_dict.get("תום") == "תוס"
+        learned = le.commit_corrections(pairs, page_name="test_page", raw_text=raw, corrected_text=corr)
+        assert len(learned) == 2
+        le.close()
 
 
 def test_fitz_pdf_rendering():

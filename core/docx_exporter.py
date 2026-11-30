@@ -18,6 +18,14 @@ _HEBREW_RE = re.compile(r"[\u0590-\u05FF]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
 # Matches contiguous English/Latin phrases (including internal spaces, digits, and common English punctuation)
 _LATIN_SPAN_RE = re.compile(r"[A-Za-z][A-Za-z0-9\s.,:;!?()'\"/\-]*[A-Za-z0-9]|[A-Za-z]")
+# XML 1.0 illegal ASCII control characters that crash lxml / python-docx
+_XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _sanitize_xml_text(text: Any) -> str:
+    if text is None:
+        return ""
+    return _XML_ILLEGAL_RE.sub("", str(text))
 
 
 def set_rtl_paragraph(p, is_rtl: bool = True):
@@ -53,22 +61,18 @@ def _split_bidi_runs(text: str) -> List[Tuple[str, bool]]:
 
 
 def add_hebrew_run(p, text, font_name="David", font_size=12, bold=False, italic=False, color=None, is_rtl: bool = True):
-    """Adds a run with explicit RTL (Hebrew) or LTR (English) font & direction mappings."""
-    run = p.add_run(text)
+    """Adds a run with explicit RTL (Hebrew) or LTR (English) font, Complex-Script styling & direction mappings."""
+    safe_text = _sanitize_xml_text(text)
+    run = p.add_run(safe_text)
     run.font.name = font_name
     run.font.size = Pt(font_size)
     run.bold = bold
     run.italic = italic
     if color:
         run.font.color.rgb = color
-        
+
     rPr = run._r.get_or_add_rPr()
-    rtl = rPr.find(qn('w:rtl'))
-    if rtl is None:
-        rtl = OxmlElement('w:rtl')
-        rPr.append(rtl)
-    rtl.set(qn('w:val'), '1' if is_rtl else '0')
-    
+
     rFonts = rPr.find(qn('w:rFonts'))
     if rFonts is None:
         rFonts = OxmlElement('w:rFonts')
@@ -76,11 +80,36 @@ def add_hebrew_run(p, text, font_name="David", font_size=12, bold=False, italic=
     rFonts.set(qn('w:ascii'), font_name)
     rFonts.set(qn('w:hAnsi'), font_name)
     rFonts.set(qn('w:cs'), font_name)
+
+    # Complex-Script (Hebrew/RTL) bold, italic, and font size so Microsoft Word applies them to Hebrew runs!
+    if bold:
+        bCs = rPr.find(qn('w:bCs'))
+        if bCs is None:
+            bCs = OxmlElement('w:bCs')
+            rPr.append(bCs)
+    if italic:
+        iCs = rPr.find(qn('w:iCs'))
+        if iCs is None:
+            iCs = OxmlElement('w:iCs')
+            rPr.append(iCs)
+
+    szCs = rPr.find(qn('w:szCs'))
+    if szCs is None:
+        szCs = OxmlElement('w:szCs')
+        rPr.append(szCs)
+    szCs.set(qn('w:val'), str(int(round(float(font_size) * 2))))
+
+    rtl = rPr.find(qn('w:rtl'))
+    if rtl is None:
+        rtl = OxmlElement('w:rtl')
+        rPr.append(rtl)
+    rtl.set(qn('w:val'), '1' if is_rtl else '0')
     return run
 
 
 def add_hebrew_paragraph(doc, text="", align=WD_ALIGN_PARAGRAPH.RIGHT, font_size=12, bold=False, italic=False, space_after=6, space_before=0, font_name="David"):
     """Adds a BiDi-aware paragraph supporting pure Hebrew, pure English, and mixed Hebrew+English text."""
+    text = _sanitize_xml_text(text)
     has_heb = bool(_HEBREW_RE.search(text)) if text else True
     has_lat = bool(_LATIN_RE.search(text)) if text else False
     para_is_rtl = has_heb or not has_lat

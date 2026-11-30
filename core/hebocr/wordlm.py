@@ -30,6 +30,7 @@ import pickle
 import re
 from collections import Counter
 from pathlib import Path
+from typing import Dict
 
 from .normalize import normalize
 
@@ -49,6 +50,7 @@ class WordUnigramLM:
         self.oov_logprob = oov_logprob
         self.prefix_discount = prefix_discount
         self._cache: dict[str, float] = {}
+        self._applied_boosts: dict[str, int] = {}
 
     def train(self, texts, progress_every: int = 0) -> "WordUnigramLM":
         for i, text in enumerate(texts):
@@ -62,7 +64,45 @@ class WordUnigramLM:
     def prune(self, min_count: int = 2) -> "WordUnigramLM":
         """Drop hapax legomena. Most are typos, transliterations or markup."""
         self.counts = Counter({w: c for w, c in self.counts.items() if c >= min_count})
+        self._cache.clear()
         return self
+
+    def boost_words(
+        self,
+        word_counts: Dict[str, int],
+        boost_factor: int = 500,
+        replace: bool = False,
+    ) -> int:
+        """Boost user profile vocabulary & Torah terms inside beam search.
+
+        When `replace=True`, previous boosts are cleanly reverted before applying
+        the new vocabulary map so profile switches never leak stale boosts.
+        Single-character tokens are ignored to prevent blank-margin hallucinations.
+        """
+        if replace and self._applied_boosts:
+            for prev_w, prev_delta in self._applied_boosts.items():
+                new_val = self.counts.get(prev_w, 0) - prev_delta
+                if new_val > 0:
+                    self.counts[prev_w] = new_val
+                else:
+                    self.counts.pop(prev_w, None)
+                self.total = max(0, self.total - prev_delta)
+            self._applied_boosts.clear()
+
+        boosted = 0
+        factor = max(1, int(boost_factor))
+        for raw_w, freq in (word_counts or {}).items():
+            w = normalize(str(raw_w)).strip()
+            if len(w) < 2:
+                continue
+            delta = max(1, int(freq)) * factor
+            self.counts[w] += delta
+            self.total += delta
+            self._applied_boosts[w] = self._applied_boosts.get(w, 0) + delta
+            boosted += 1
+
+        self._cache.clear()
+        return boosted
 
     def logprob(self, word: str) -> float:
         """log P(word), never -inf.
@@ -73,6 +113,8 @@ class WordUnigramLM:
         """
         if not word:
             return 0.0
+        if self.total <= 0:
+            return self.oov_logprob
         hit = self._cache.get(word)
         if hit is not None:
             return hit
@@ -103,8 +145,16 @@ class WordUnigramLM:
         neither helped nor punished; a known word earns a bonus that grows with
         its frequency. The prior can now only ever promote a real word over a
         non-word of equal acoustic score, which is the whole intent.
+
+        Single-character tokens always receive 0.0 bonus so blank margins never
+        hallucinate chains of high-frequency 1-letter tokens like 'ה ה י י'.
         """
-        return max(0.0, self.logprob(word) - self.oov_logprob)
+        if not word:
+            return 0.0
+        stripped = word.strip(".,:;!?()[]{}-–—\"/")
+        if len(stripped) <= 1:
+            return 0.0
+        return max(0.0, self.logprob(stripped) - self.oov_logprob)
 
     def known(self, word: str) -> bool:
         return bool(self.counts.get(word, 0)) or (

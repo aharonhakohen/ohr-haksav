@@ -5,10 +5,23 @@ from pathlib import Path
 import torch
 from PIL import Image
 
-from .charset import Charset
+from .charset import BASE_PUNCT, BLANK, DIGITS, HEBREW_LETTERS, LATIN, Charset
 from .data.transforms import LINE_HEIGHT, preprocess
 from .decode import beam_decode, greedy_confidence, greedy_decode
-from .models.htr_vt import build_model
+from .models.htr_vt import HTRVT, build_model
+
+_UNSET = object()
+
+
+def build_hebrew_allowed_mask(charset: Charset, allow_latin: bool = True) -> torch.Tensor:
+    """Builds a boolean class mask of shape (n_classes,) keeping BLANK, Hebrew letters,
+    digits, standard ASCII punctuation, and optionally basic ASCII Latin — masking out
+    unused Arabic & European accented characters in Mishkefet's 198-char vocab."""
+    allowed = set(HEBREW_LETTERS + DIGITS + BASE_PUNCT + (LATIN if allow_latin else ""))
+    return torch.tensor(
+        [idx == BLANK or (ch in allowed) for idx, ch in enumerate(charset.chars)],
+        dtype=torch.bool,
+    )
 
 
 def _bare_vit(config: dict):
@@ -43,6 +56,7 @@ class Recognizer:
         tta: int = 0,
         word_lm=None,
         word_weight: float = 0.0,
+        allowed_char_mask: torch.Tensor | None = None,
     ):
         """`beam_width` of 0 means greedy decoding; anything else beam-searches.
 
@@ -56,6 +70,7 @@ class Recognizer:
         self.tta = tta
         self.word_lm = word_lm
         self.word_weight = word_weight
+        self.allowed_char_mask = allowed_char_mask
         if device is None:
             device = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = torch.device(device)
@@ -94,6 +109,10 @@ class Recognizer:
         batch_size: int = 12,
         return_confidence: bool = False,
         emitting_only: bool = False,
+        allowed_char_mask: torch.Tensor | None = None,
+        beam_width: int | None = None,
+        word_lm=_UNSET,
+        word_weight: float | None = None,
     ):
         """Read line crops. Returns texts, or (texts, confidences).
 
@@ -104,10 +123,22 @@ class Recognizer:
         if not images:
             return ([], []) if return_confidence else []
 
+        eff_beam = self.beam_width if beam_width is None else beam_width
+        eff_word_lm = self.word_lm if word_lm is _UNSET else word_lm
+        eff_word_weight = self.word_weight if word_weight is None else word_weight
+        eff_mask = self.allowed_char_mask if allowed_char_mask is None else allowed_char_mask
+
         order = sorted(range(len(images)), key=lambda i: images[i].width / max(images[i].height, 1))
         texts: dict[int, str] = {}
         confs: dict[int, float] = {}
         amp = self.device.type == "cuda"
+        is_htrvt = isinstance(self.model, HTRVT)
+
+        mask_dev = None
+        if eff_mask is not None:
+            cand_mask = eff_mask.to(device=self.device, dtype=torch.bool)
+            if cand_mask.numel() == self.charset.n_classes and not bool(cand_mask.all()):
+                mask_dev = cand_mask.view(1, 1, -1)
 
         for start in range(0, len(order), batch_size):
             chunk = order[start : start + batch_size]
@@ -118,16 +149,23 @@ class Recognizer:
                 padded[j, :, :, : a.shape[-1]] = a
 
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=amp):
-                logprobs = self.model(padded.to(self.device))
+                if is_htrvt:
+                    logprobs = self.model(padded.to(self.device), widths=widths.to(self.device))
+                else:
+                    logprobs = self.model(padded.to(self.device))
             logprobs = logprobs.float()
 
+            if mask_dev is not None:
+                logprobs = logprobs.masked_fill(~mask_dev, float("-inf"))
+                logprobs = torch.log_softmax(logprobs, dim=-1)
+
             lengths = self.model.output_lengths(widths)
-            if self.beam_width and self.beam_width > 1:
+            if eff_beam and eff_beam > 1:
                 decoded = beam_decode(
                     logprobs, lengths, self.charset,
-                    beam_width=self.beam_width, lm=self.lm,
+                    beam_width=eff_beam, lm=self.lm,
                     lm_weight=self.lm_weight, length_bonus=self.length_bonus,
-                    word_lm=self.word_lm, word_weight=self.word_weight,
+                    word_lm=eff_word_lm, word_weight=eff_word_weight,
                 )
             else:
                 decoded = greedy_decode(logprobs, lengths, self.charset)
@@ -149,7 +187,13 @@ class Recognizer:
     TTA_SCALES = (1.0, 0.82, 1.22, 0.68, 1.45)
 
     @torch.no_grad()
-    def read_tta(self, images: list[Image.Image], batch_size: int = 12):
+    def read_tta(
+        self,
+        images: list[Image.Image],
+        batch_size: int = 12,
+        return_confidence: bool = False,
+        **read_kwargs,
+    ):
         """Read each line at several horizontal scales, keep the most confident.
 
         Not averaged: CTC outputs at different scales have different numbers of
@@ -162,9 +206,17 @@ class Recognizer:
         because the wider one carries more blank frames and blanks score near
         1.0, so it would win on width rather than on legibility.
         """
+        if not images:
+            return ([], []) if return_confidence else []
+
         n_views = max(1, min(self.tta or 1, len(self.TTA_SCALES)))
         if n_views == 1:
-            return self.read(images, batch_size=batch_size)
+            return self.read(
+                images,
+                batch_size=batch_size,
+                return_confidence=return_confidence,
+                **read_kwargs,
+            )
 
         best_text = [""] * len(images)
         best_score = [float("-inf")] * len(images)
@@ -180,7 +232,11 @@ class Recognizer:
                     for im in images
                 ]
             texts, confs = self.read(
-                views, batch_size=batch_size, return_confidence=True, emitting_only=True
+                views,
+                batch_size=batch_size,
+                return_confidence=True,
+                emitting_only=True,
+                **read_kwargs,
             )
             for i, (text, conf) in enumerate(zip(texts, confs)):
                 # An empty read is never preferable to a non-empty one.
@@ -188,27 +244,51 @@ class Recognizer:
                 if score > best_score[i]:
                     best_score[i], best_text[i] = score, text
 
+        if return_confidence:
+            clean_scores = [s if s > float("-inf") else 0.0 for s in best_score]
+            return best_text, clean_scores
         return best_text
 
     @torch.no_grad()
-    def read_page(self, image: Image.Image, min_confidence: float = 0.0, **segment_kwargs):
+    def read_page(
+        self,
+        image: Image.Image,
+        min_confidence: float = 0.0,
+        pre_segmented=None,
+        beam_width: int | None = None,
+        word_lm=_UNSET,
+        word_weight: float | None = None,
+        allowed_char_mask: torch.Tensor | None = None,
+        **segment_kwargs,
+    ):
         """Segment a full page and read it. Returns (transcript, per-line records).
 
         Lines are joined with newlines in the segmenter's reading order. Word
         coverage -- the metric the full-page board ranks on -- ignores order
         entirely, so a misordered line still contributes its words.
-        """
-        from .page.segment import segment_page
 
-        crops, boxes, angle = segment_page(image, **segment_kwargs)
+        Pass `pre_segmented=(crops, boxes, angle)` to reuse a prior `segment_page()`
+        result without segmenting twice.
+        """
+        if pre_segmented is not None:
+            crops, boxes, angle = pre_segmented
+        else:
+            from .page.segment import segment_page
+
+            crops, boxes, angle = segment_page(image, **segment_kwargs)
         if not crops:
             return "", []
 
+        read_kwargs = {
+            "beam_width": beam_width,
+            "word_lm": word_lm,
+            "word_weight": word_weight,
+            "allowed_char_mask": allowed_char_mask,
+        }
         if self.tta and self.tta > 1:
-            texts = self.read_tta(crops)
-            _, confs = self.read(crops, return_confidence=True)
+            texts, confs = self.read_tta(crops, return_confidence=True, **read_kwargs)
         else:
-            texts, confs = self.read(crops, return_confidence=True)
+            texts, confs = self.read(crops, return_confidence=True, **read_kwargs)
         records = [
             {
                 "text": t, "confidence": c,

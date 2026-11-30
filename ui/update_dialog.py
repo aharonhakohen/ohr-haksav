@@ -1,25 +1,28 @@
 # -*- coding: utf-8 -*-
 r"""
-Ohr HaKsav - Modern Update Checker & Source Configuration Dialog
+Ohr HaKsav - Modern Update Checker & Source Configuration Dialog (v1.6)
 Supports checking for updates via:
   1. Official GitHub Cloud (https://raw.githubusercontent.com/.../version.json)
   2. Local Network Share / Windows Server Domain Share / USB / Offline folder
      (e.g. \\fileserver\Installs\OhrHaKsav or D:\Updates\... containing version.json & OhrHaKsav_Setup.exe)
-Includes:
-  - Fast, reliable Internet connectivity pre-check (DNS socket / HTTP connecttest)
-  - Silent background startup update checking
-  - One-click in-app background download and installation of updates
+Security & UX hardening (v1.6):
+  - Fail-closed SHA-256 verification and truthful verification status
+  - Never deletes shared UNC/network patch files (always copies to private temp file)
+  - Never launches installer when user clicks "No", never uses shell=True
+  - Properly escaped PowerShell scripts with PID wait loop and clean OhrHaKsav.exe restart
+  - Full Light/Dark theme contrast, HTML escaping, and EN/HE RTL localization
 """
 
-import os
-import sys
-import json
+import html
 import hashlib
-import zipfile
-import urllib.request
-import subprocess
-import tempfile
+import json
+import os
+import shutil
 import socket
+import subprocess
+import sys
+import tempfile
+import urllib.request
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QProgressBar, QTextBrowser, QRadioButton, QButtonGroup,
@@ -27,10 +30,11 @@ from PyQt6.QtWidgets import (
     QMessageBox, QApplication, QCheckBox
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QIcon, QFont, QPixmap, QGuiApplication, QCursor
+from PyQt6.QtGui import QIcon, QPixmap, QGuiApplication, QCursor
 
+from core.resources import get_resource_path, get_app_version
 from ui.i18n import t, SETTINGS_PATH, get_current_language
-from installer.setup_gui import get_resource_path
+from ui.theme import get_html_palette
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_ONLINE_URL = "https://raw.githubusercontent.com/aharonhakohen/ohr-haksav/main/public/version.json"
@@ -46,7 +50,7 @@ def is_strict_offline_mode() -> bool:
     Returns True if Enterprise Air-Gap / Strict Zero-Network Policy is enabled via
     environment variable (OHR_HAKSAV_OFFLINE_ONLY=1) or ui_settings.json ('offline_only': true).
     """
-    if os.environ.get("OHR_HAKSAV_OFFLINE_ONLY", "").strip() in ("1", "true", "yes"):
+    if os.environ.get("OHR_HAKSAV_OFFLINE_ONLY", "").strip().lower() in ("1", "true", "yes"):
         return True
     if os.path.exists(SETTINGS_PATH):
         try:
@@ -71,10 +75,10 @@ def compute_file_sha256(file_path: str) -> str:
 
 
 def verify_file_sha256(file_path: str, expected_sha256: str) -> bool:
-    """Verifies file integrity against expected SHA-256 hex digest."""
+    """Verifies file integrity against expected SHA-256 hex digest (fails closed if empty)."""
     expected = (expected_sha256 or "").strip().lower()
     if not expected:
-        return True  # No checksum published for legacy builds
+        return False
     actual = compute_file_sha256(file_path)
     return actual == expected
 
@@ -83,7 +87,6 @@ def is_connected_to_internet(timeout: float = 2.0) -> bool:
     """Fast check to see if an internet connection is available. Blocked in strict air-gap mode."""
     if is_strict_offline_mode():
         return False
-    # Test standard DNS servers: Google (8.8.8.8) and Cloudflare (1.1.1.1) on port 53
     for host in ("8.8.8.8", "1.1.1.1"):
         try:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -93,11 +96,10 @@ def is_connected_to_internet(timeout: float = 2.0) -> bool:
             return True
         except (OSError, socket.timeout):
             continue
-    # Fallback to HTTP request if port 53 is blocked by network firewall
     try:
         req = urllib.request.Request(
             "http://www.msftconnecttest.com/connecttest.txt",
-            headers={"User-Agent": "OhrHaKsav"}
+            headers={"User-Agent": "OhrHaKsav"},
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status == 200
@@ -108,25 +110,21 @@ def is_connected_to_internet(timeout: float = 2.0) -> bool:
 
 def get_current_app_version() -> str:
     """Read current version from version.json."""
-    vpath = get_resource_path("version.json")
-    try:
-        with open(vpath, "r", encoding="utf-8") as f:
-            return json.load(f).get("version", "1.4.4")
-    except Exception:
-        return "1.4.4"
+    return get_app_version()
 
 
 CURRENT_VERSION = get_current_app_version()
 
 
 def get_current_engine_version() -> str:
-    """Read current engine compatibility version from version.json (used for lightweight delta patches)."""
+    """Read current engine compatibility version from version.json (returns '' if absent)."""
     vpath = get_resource_path("version.json")
     try:
         with open(vpath, "r", encoding="utf-8") as f:
-            return str(json.load(f).get("engineVersion", "1.4"))
+            val = json.load(f).get("engineVersion", "")
+            return str(val).strip() if val is not None else ""
     except Exception:
-        return "1.4"
+        return ""
 
 
 def find_local_patch(folder: str, version: str = "") -> str:
@@ -170,7 +168,7 @@ def find_local_installer(folder: str, version: str = "") -> str:
             f"OhrHaKsav_Setup-v{clean_ver}.exe",
             f"OhrHaKsav_Setup_{clean_ver}.exe",
             f"OhrHaKsav-v{clean_ver}-Setup.exe",
-            f"OhrHaKsav_v{clean_ver}_Setup.exe"
+            f"OhrHaKsav_v{clean_ver}_Setup.exe",
         ])
     candidates.append("OhrHaKsav_Setup.exe")
     for c in candidates:
@@ -186,10 +184,19 @@ def find_local_installer(folder: str, version: str = "") -> str:
     return ""
 
 
+def _launch_executable_safely(exe_path: str):
+    """Launches a verified executable without shell=True (falls back to os.startfile if UAC required)."""
+    try:
+        subprocess.Popen([exe_path], shell=False)
+    except OSError:
+        # WinError 740 (elevation required) or similar — ShellExecute without shell parsing
+        os.startfile(exe_path)
+
+
 class DownloadWorker(QThread):
-    progress = pyqtSignal(int, int, int)  # cur_bytes, tot_bytes, percent
-    finished = pyqtSignal(str, bool)      # (downloaded_dest_path, is_patch)
-    error = pyqtSignal(str)               # error_msg
+    progress = pyqtSignal(int, int, int)    # cur_bytes, tot_bytes, percent
+    finished = pyqtSignal(str, bool, bool)  # (downloaded_dest_path, is_patch, sha_verified)
+    error = pyqtSignal(str)                 # error_msg
 
     def __init__(
         self,
@@ -197,7 +204,7 @@ class DownloadWorker(QThread):
         version: str,
         fallback_url: str = "",
         expected_sha256: str = "",
-        is_patch: bool = False
+        is_patch: bool = False,
     ):
         super().__init__()
         self.download_url = download_url
@@ -211,11 +218,10 @@ class DownloadWorker(QThread):
         self._is_cancelled = True
 
     def run(self):
-        temp_dir = tempfile.gettempdir()
-        if self.is_patch:
-            dest_path = os.path.join(temp_dir, f"OhrHaKsav_Patch_v{self.version}.zip")
-        else:
-            dest_path = os.path.join(temp_dir, f"OhrHaKsav_Setup_v{self.version}.exe")
+        suffix = ".zip" if self.is_patch else ".exe"
+        prefix = f"OhrHaKsav_{'Patch' if self.is_patch else 'Setup'}_v{self.version}_"
+        fd, dest_path = tempfile.mkstemp(suffix=suffix, prefix=prefix)
+        os.close(fd)
 
         urls_to_try = [self.download_url]
         if self.fallback_url and self.fallback_url not in urls_to_try:
@@ -224,16 +230,17 @@ class DownloadWorker(QThread):
         last_err = None
         for url in urls_to_try:
             if self._is_cancelled:
+                self._remove_quietly(dest_path)
                 return
             try:
                 req = urllib.request.Request(
                     url,
-                    headers={"User-Agent": "OhrHaKsav-Updater/1.4"}
+                    headers={"User-Agent": f"OhrHaKsav-Updater/{CURRENT_VERSION}"},
                 )
                 with urllib.request.urlopen(req, timeout=30) as resp:
                     tot_bytes = int(resp.headers.get("Content-Length", 0))
                     cur_bytes = 0
-                    chunk_size = 1024 * 128  # 128 KB chunks
+                    chunk_size = 1024 * 128
 
                     with open(dest_path, "wb") as f:
                         while not self._is_cancelled:
@@ -246,44 +253,47 @@ class DownloadWorker(QThread):
                             self.progress.emit(cur_bytes, tot_bytes, pct)
 
                     if self._is_cancelled:
-                        if os.path.exists(dest_path):
-                            try:
-                                os.remove(dest_path)
-                            except Exception:
-                                pass
+                        self._remove_quietly(dest_path)
                         return
 
-                # Security Integrity Check: Verify SHA-256 digest if provided in version.json
-                if self.expected_sha256 and not verify_file_sha256(dest_path, self.expected_sha256):
-                    actual = compute_file_sha256(dest_path)
-                    try:
-                        os.remove(dest_path)
-                    except Exception:
-                        pass
-                    self.error.emit(
-                        f"Security Verification Failed (SHA-256 Mismatch)!\n\n"
-                        f"Expected: {self.expected_sha256[:16]}...\n"
-                        f"Received: {actual[:16]}...\n\n"
-                        f"The downloaded file was deleted for your safety. Please retry or download manually."
-                    )
-                    return
+                sha_verified = False
+                if self.expected_sha256:
+                    if not verify_file_sha256(dest_path, self.expected_sha256):
+                        actual = compute_file_sha256(dest_path)
+                        self._remove_quietly(dest_path)
+                        self.error.emit(
+                            f"Security Verification Failed (SHA-256 Mismatch)!\n\n"
+                            f"Expected: {self.expected_sha256[:16]}...\n"
+                            f"Received: {actual[:16]}...\n\n"
+                            f"The downloaded file was deleted for your safety. Please retry or download manually."
+                        )
+                        return
+                    sha_verified = True
 
-                # Download & integrity check succeeded
-                self.finished.emit(dest_path, self.is_patch)
+                self.finished.emit(dest_path, self.is_patch, sha_verified)
                 return
             except Exception as err:
                 last_err = err
                 continue
 
+        self._remove_quietly(dest_path)
         if last_err:
             self.error.emit(str(last_err))
         else:
             self.error.emit("Failed to download update package.")
 
+    @staticmethod
+    def _remove_quietly(path: str):
+        try:
+            if path and os.path.exists(path):
+                os.remove(path)
+        except Exception:
+            pass
+
 
 class StartupUpdateWorker(QThread):
     """Silent background worker that checks for updates on application launch."""
-    update_available = pyqtSignal(dict)  # version_data
+    update_available = pyqtSignal(dict)
 
     def __init__(self, current_version: str):
         super().__init__()
@@ -328,7 +338,6 @@ class StartupUpdateWorker(QThread):
             else:
                 if is_strict_offline_mode():
                     return
-                # Online check: Verify Internet connectivity first!
                 if not is_connected_to_internet(timeout=2.0):
                     return
 
@@ -339,10 +348,12 @@ class StartupUpdateWorker(QThread):
                         urls.append(fb)
 
                 for url in urls:
+                    if self.isInterruptionRequested():
+                        return
                     try:
                         req = urllib.request.Request(
                             url,
-                            headers={"User-Agent": "OhrHaKsav-Updater/1.3", "Accept": "application/json"}
+                            headers={"User-Agent": f"OhrHaKsav-Updater/{CURRENT_VERSION}", "Accept": "application/json"},
                         )
                         with urllib.request.urlopen(req, timeout=8) as resp:
                             candidate = json.loads(resp.read().decode("utf-8"))
@@ -356,20 +367,16 @@ class StartupUpdateWorker(QThread):
                 return
 
             remote_ver = data.get("version", "0.0.0")
-            cur_tuple = parse_version_tuple(self.current_version)
-            remote_tuple = parse_version_tuple(remote_ver)
-
-            if remote_tuple > cur_tuple:
+            if parse_version_tuple(remote_ver) > parse_version_tuple(self.current_version):
                 self.update_available.emit(data)
-
         except Exception:
-            pass  # Silent exit on background check failure
+            pass
 
 
 class CheckUpdateWorker(QThread):
-    check_completed = pyqtSignal(dict, bool)  # (version_data, is_update_available)
-    check_failed = pyqtSignal(str)           # error_msg
-    status_updated = pyqtSignal(str)         # status_message
+    check_completed = pyqtSignal(dict, bool)
+    check_failed = pyqtSignal(str)
+    status_updated = pyqtSignal(str)
 
     def __init__(self, source_type: str, source_path: str, current_version: str):
         super().__init__()
@@ -381,7 +388,6 @@ class CheckUpdateWorker(QThread):
         try:
             data = None
             if self.source_type == "local":
-                # Check local directory or network share (UNC path)
                 folder = self.source_path.strip()
                 if not folder or not os.path.exists(folder):
                     self.check_failed.emit(t("update_err_folder_not_found", folder=folder))
@@ -395,31 +401,25 @@ class CheckUpdateWorker(QThread):
                 with open(vpath, "r", encoding="utf-8") as f:
                     data = json.load(f)
 
-                # Check if setup exe or lightweight delta patch is also in this folder
                 setup_exe = find_local_installer(folder, data.get("version", ""))
                 patch_zip = find_local_patch(folder, data.get("version", ""))
                 data["_local_setup_path"] = setup_exe
                 data["_local_patch_path"] = patch_zip
                 data["_source_folder"] = folder
-
             else:
                 if is_strict_offline_mode():
-                    self.check_failed.emit(
-                        "Strict Air-Gap / Zero-Network Mode is enabled.\n\n"
-                        "All outbound internet checks are disabled by policy. "
-                        "Switch to 'Local / Network Share' or disable Strict Air-Gap Mode in the Update Settings tab."
-                    )
+                    self.check_failed.emit(t("update_err_airgap"))
                     return
 
-                # 1. Check for active Internet connection first!
                 self.status_updated.emit(t("update_status_checking_net"))
+                if self.isInterruptionRequested():
+                    return
                 if not is_connected_to_internet(timeout=2.5):
                     self.check_failed.emit(t("update_err_no_internet"))
                     return
 
                 self.status_updated.emit(t("update_status_net_ok"))
 
-                # 2. Online GitHub raw JSON with automatic fallback
                 req_url = self.source_path.strip()
                 if not req_url or "TorahNotesOCR" in req_url:
                     req_url = DEFAULT_ONLINE_URL
@@ -431,13 +431,15 @@ class CheckUpdateWorker(QThread):
 
                 last_err = None
                 for url in urls_to_try:
+                    if self.isInterruptionRequested():
+                        return
                     try:
                         req = urllib.request.Request(
                             url,
                             headers={
-                                "User-Agent": "OhrHaKsav-Updater/1.3",
-                                "Accept": "application/json, text/plain, */*"
-                            }
+                                "User-Agent": f"OhrHaKsav-Updater/{CURRENT_VERSION}",
+                                "Accept": "application/json, text/plain, */*",
+                            },
                         )
                         with urllib.request.urlopen(req, timeout=10) as resp:
                             raw = resp.read().decode("utf-8")
@@ -455,37 +457,45 @@ class CheckUpdateWorker(QThread):
                     self.check_failed.emit(t("update_err_invalid_data"))
                     return
 
+            if self.isInterruptionRequested():
+                return
+
             if not data or "version" not in data:
                 self.check_failed.emit(t("update_err_invalid_data"))
                 return
 
             remote_ver = data.get("version", "0.0.0")
-            cur_tuple = parse_version_tuple(self.current_version)
-            remote_tuple = parse_version_tuple(remote_ver)
-
-            is_avail = remote_tuple > cur_tuple
+            is_avail = parse_version_tuple(remote_ver) > parse_version_tuple(self.current_version)
             self.check_completed.emit(data, is_avail)
 
         except urllib.error.URLError as uerr:
-            self.check_failed.emit(t("update_err_network", err=str(uerr.reason)))
+            if not self.isInterruptionRequested():
+                self.check_failed.emit(t("update_err_network", err=str(uerr.reason)))
         except Exception as e:
-            self.check_failed.emit(str(e))
+            if not self.isInterruptionRequested():
+                self.check_failed.emit(str(e))
 
 
 class UpdateDialog(QDialog):
     def __init__(self, parent=None, auto_start_install: bool = False):
         super().__init__(parent)
+        self.is_hebrew = (get_current_language() == "he")
+        self.setLayoutDirection(
+            Qt.LayoutDirection.RightToLeft if self.is_hebrew else Qt.LayoutDirection.LeftToRight
+        )
+
         self.current_version = get_current_app_version()
         self.auto_start_install = auto_start_install
         self.worker = None
         self.download_worker = None
         self.latest_data = {}
         self.setWindowTitle(t("update_dialog_title"))
-        self.resize(640, 500)
+        self.resize(650, 520)
         self.setMinimumSize(560, 440)
 
-        # Icon
         icon_path = get_resource_path(os.path.join("assets", "ohr_haksav.ico"))
+        if not os.path.exists(icon_path):
+            icon_path = get_resource_path(os.path.join("assets", "ohr_haksav.png"))
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
 
@@ -495,7 +505,6 @@ class UpdateDialog(QDialog):
         self._start_check()
 
     def center_on_screen(self):
-        """Centers the dialog on the active monitor or primary display."""
         try:
             screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
             if screen:
@@ -513,7 +522,10 @@ class UpdateDialog(QDialog):
     def closeEvent(self, event):
         if self.download_worker and self.download_worker.isRunning():
             self.download_worker.cancel()
-            self.download_worker.wait(1000)
+            self.download_worker.wait(1500)
+        if self.worker and self.worker.isRunning():
+            self.worker.requestInterruption()
+            self.worker.wait(1500)
         event.accept()
 
     def _load_settings(self):
@@ -523,7 +535,6 @@ class UpdateDialog(QDialog):
         self.auto_check_startup = True
         self.offline_only = False
 
-        # Read from local_deploy.txt as sensible default for local share if exists
         deploy_cfg = os.path.join(BASE_DIR, "local_deploy.txt")
         if os.path.exists(deploy_cfg):
             try:
@@ -565,31 +576,35 @@ class UpdateDialog(QDialog):
             cfg["update_auto_check"] = self.auto_check_startup
             cfg["offline_only"] = self.offline_only
 
-            with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
+            tmp_path = SETTINGS_PATH + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(cfg, f, indent=2, ensure_ascii=False)
+            os.replace(tmp_path, SETTINGS_PATH)
         except Exception as e:
             print(f"Notice: Failed to save update settings: {e}")
+
+    @staticmethod
+    def _set_label_role(lbl: QLabel, role: str):
+        lbl.setProperty("role", role)
+        lbl.style().unpolish(lbl)
+        lbl.style().polish(lbl)
 
     def _init_ui(self):
         main_layout = QVBoxLayout(self)
         main_layout.setContentsMargins(18, 18, 18, 18)
         main_layout.setSpacing(12)
 
-        # Tabs
         self.tabs = QTabWidget()
-        main_layout.addWidget(self.tabs)
+        main_layout.addWidget(self.tabs, 1)
 
-        # Tab 1: Status
         tab_status = QWidget()
         self._init_status_tab(tab_status)
         self.tabs.addTab(tab_status, t("update_tab_status"))
 
-        # Tab 2: Settings & Source
         tab_settings = QWidget()
         self._init_settings_tab(tab_settings)
         self.tabs.addTab(tab_settings, t("update_tab_settings"))
 
-        # Bottom Bar
         bottom_bar = QHBoxLayout()
         bottom_bar.addStretch()
         self.btn_close = QPushButton(t("update_btn_close"))
@@ -603,21 +618,9 @@ class UpdateDialog(QDialog):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
 
-        # Top Header Card
+        # Top Header Card (theme-aware via role="info_card")
         hdr_frame = QFrame()
-        hdr_frame.setObjectName("hdr_frame")
-        hdr_frame.setStyleSheet("""
-            QFrame#hdr_frame {
-                background-color: #f1f5f9;
-                border: 1px solid #cbd5e1;
-                border-radius: 8px;
-            }
-            QFrame#hdr_frame QLabel {
-                border: none;
-                background: transparent;
-                padding: 0px;
-            }
-        """)
+        hdr_frame.setProperty("role", "info_card")
         hdr_layout = QHBoxLayout(hdr_frame)
         hdr_layout.setContentsMargins(14, 12, 14, 12)
         hdr_layout.setSpacing(14)
@@ -625,7 +628,11 @@ class UpdateDialog(QDialog):
         logo_path = get_resource_path(os.path.join("assets", "ohr_haksav.png"))
         if os.path.exists(logo_path):
             lbl_ico = QLabel()
-            pix = QPixmap(logo_path).scaled(42, 42, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            pix = QPixmap(logo_path).scaled(
+                42, 42,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
             lbl_ico.setPixmap(pix)
             lbl_ico.setFixedSize(42, 42)
             lbl_ico.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -634,11 +641,12 @@ class UpdateDialog(QDialog):
         v_box = QVBoxLayout()
         v_box.setSpacing(2)
         lbl_app = QLabel("<b>Ohr HaKsav (אור הכתב)</b>")
-        lbl_app.setStyleSheet("font-size: 15px; color: #0f172a;")
+        lbl_app.setProperty("role", "heading")
         v_box.addWidget(lbl_app)
 
         self.lbl_ver_badge = QLabel(t("update_curr_version", version=self.current_version))
-        self.lbl_ver_badge.setStyleSheet("font-size: 12px; color: #475569;")
+        self.lbl_ver_badge.setProperty("role", "muted")
+        self.lbl_ver_badge.setStyleSheet("font-size: 12px;")
         v_box.addWidget(self.lbl_ver_badge)
         hdr_layout.addLayout(v_box)
         hdr_layout.addStretch()
@@ -650,57 +658,26 @@ class UpdateDialog(QDialog):
 
         # Progress / Status indicator
         self.progress_bar = QProgressBar()
-        self.progress_bar.setFixedHeight(12)
+        self.progress_bar.setFixedHeight(14)
         self.progress_bar.setVisible(False)
         layout.addWidget(self.progress_bar)
 
         self.lbl_status = QLabel(t("update_checking_msg", source=self._get_source_display_name()))
-        self.lbl_status.setStyleSheet("font-size: 13px; font-weight: 500; color: #2563eb;")
+        self.lbl_status.setProperty("role", "accent")
+        self.lbl_status.setStyleSheet("font-size: 13.5px; font-weight: 600;")
         layout.addWidget(self.lbl_status)
 
-        # Details Content Area
+        # Details Content Area (styled cleanly by global Light/Dark QSS)
         self.browser_details = QTextBrowser()
         self.browser_details.setOpenExternalLinks(True)
-        self.browser_details.setStyleSheet("""
-            QTextBrowser {
-                background-color: #ffffff;
-                border: 1px solid #cbd5e1;
-                border-radius: 6px;
-                padding: 10px;
-                font-size: 13px;
-                color: #0f172a;
-            }
-        """)
         layout.addWidget(self.browser_details, stretch=1)
 
         # Action Buttons row
         self.action_box = QHBoxLayout()
         self.action_box.setSpacing(10)
 
-        # Prominent "Install Now" button
         self.btn_install_now = QPushButton(t("update_btn_install_now"))
-        self.btn_install_now.setObjectName("btn_install_now")
-        self.btn_install_now.setStyleSheet("""
-            QPushButton#btn_install_now {
-                background-color: #059669;
-                color: #ffffff;
-                font-weight: bold;
-                font-size: 13px;
-                padding: 8px 22px;
-                border-radius: 6px;
-                border: none;
-            }
-            QPushButton#btn_install_now:hover {
-                background-color: #047857;
-            }
-            QPushButton#btn_install_now:pressed {
-                background-color: #065f46;
-            }
-            QPushButton#btn_install_now:disabled {
-                background-color: #94a3b8;
-                color: #f1f5f9;
-            }
-        """)
+        self.btn_install_now.setObjectName("btn_success")
         self.btn_install_now.setVisible(False)
         self.btn_install_now.clicked.connect(self._handle_install_now)
         self.action_box.addWidget(self.btn_install_now)
@@ -712,19 +689,6 @@ class UpdateDialog(QDialog):
 
         self.btn_open_web = QPushButton(t("update_btn_open_web"))
         self.btn_open_web.setObjectName("btn_primary")
-        self.btn_open_web.setStyleSheet("""
-            QPushButton#btn_primary {
-                background-color: #2563eb;
-                color: white;
-                font-weight: bold;
-                padding: 8px 16px;
-                border-radius: 6px;
-                border: none;
-            }
-            QPushButton#btn_primary:hover {
-                background-color: #1d4ed8;
-            }
-        """)
         self.btn_open_web.setVisible(False)
         self.btn_open_web.clicked.connect(self._open_web_release)
         self.action_box.addWidget(self.btn_open_web)
@@ -735,37 +699,37 @@ class UpdateDialog(QDialog):
     def _init_settings_tab(self, parent):
         layout = QVBoxLayout(parent)
         layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(16)
+        layout.setSpacing(12)
 
-        lbl_hdr = QLabel(f"<b>{t('update_source_group')}</b>")
-        lbl_hdr.setStyleSheet("font-size: 14px; color: #0f172a;")
+        lbl_hdr = QLabel(t("update_source_group"))
+        lbl_hdr.setProperty("role", "heading")
+        lbl_hdr.setStyleSheet("font-size: 14px; font-weight: bold;")
         layout.addWidget(lbl_hdr)
 
         self.bg_source = QButtonGroup(self)
 
-        # Radio 1: Online GitHub
         self.rad_online = QRadioButton(t("update_source_web"))
-        self.rad_online.setStyleSheet("font-weight: 600; color: #0f172a;")
+        self.rad_online.setStyleSheet("font-weight: 600;")
         self.bg_source.addButton(self.rad_online)
         layout.addWidget(self.rad_online)
 
         lbl_online_desc = QLabel(t("update_source_web_desc"))
-        lbl_online_desc.setStyleSheet("color: #64748b; font-size: 12px; margin-left: 22px;")
+        lbl_online_desc.setProperty("role", "muted")
+        lbl_online_desc.setStyleSheet("font-size: 12px; margin-left: 22px;")
         lbl_online_desc.setWordWrap(True)
         layout.addWidget(lbl_online_desc)
 
-        # Radio 2: Local Network Share / Offline Folder
         self.rad_local = QRadioButton(t("update_source_local"))
-        self.rad_local.setStyleSheet("font-weight: 600; color: #0f172a; margin-top: 10px;")
+        self.rad_local.setStyleSheet("font-weight: 600; margin-top: 8px;")
         self.bg_source.addButton(self.rad_local)
         layout.addWidget(self.rad_local)
 
         lbl_local_desc = QLabel(t("update_source_local_desc"))
-        lbl_local_desc.setStyleSheet("color: #64748b; font-size: 12px; margin-left: 22px;")
+        lbl_local_desc.setProperty("role", "muted")
+        lbl_local_desc.setStyleSheet("font-size: 12px; margin-left: 22px;")
         lbl_local_desc.setWordWrap(True)
         layout.addWidget(lbl_local_desc)
 
-        # Folder Picker Row
         folder_box = QHBoxLayout()
         folder_box.setContentsMargins(22, 0, 0, 0)
         self.txt_local_path = QLineEdit(self.source_local_path)
@@ -777,32 +741,25 @@ class UpdateDialog(QDialog):
         folder_box.addWidget(btn_browse)
         layout.addLayout(folder_box)
 
-        # Sync radios
         if self.source_type == "local":
             self.rad_local.setChecked(True)
         else:
             self.rad_online.setChecked(True)
 
-        layout.addSpacing(10)
+        layout.addSpacing(8)
 
-        # Startup auto-check toggle
         self.chk_auto_startup = QCheckBox(t("update_auto_check"))
         self.chk_auto_startup.setChecked(self.auto_check_startup)
-        self.chk_auto_startup.setStyleSheet("font-size: 13px; color: #1e293b;")
         layout.addWidget(self.chk_auto_startup)
 
-        # Strict Air-Gap / Zero-Network Policy Toggle
-        self.chk_offline_only = QCheckBox("🔒 Strict Air-Gap / Zero-Network Policy (Never emit any internet traffic — TAG / Filter Safe)")
+        self.chk_offline_only = QCheckBox(t("update_offline_only_chk"))
         self.chk_offline_only.setChecked(self.offline_only)
-        self.chk_offline_only.setStyleSheet("font-size: 12.5px; color: #334155;")
         layout.addWidget(self.chk_offline_only)
 
-        layout.addSpacing(10)
+        layout.addSpacing(8)
 
-        # Save Button
         btn_save = QPushButton(t("update_save_settings_btn"))
         btn_save.setObjectName("btn_primary")
-        btn_save.setStyleSheet("background-color: #2563eb; color: white; font-weight: bold; padding: 8px 16px; border-radius: 6px; border: none;")
         btn_save.clicked.connect(self._save_and_recheck)
         layout.addWidget(btn_save)
 
@@ -825,9 +782,9 @@ class UpdateDialog(QDialog):
 
     def _get_source_display_name(self) -> str:
         if self.source_type == "local":
-            path = self.source_local_path or "Not configured"
-            return f"Local / Network Share ({path})"
-        return "GitHub Cloud"
+            path = self.source_local_path or t("update_source_local_not_configured")
+            return t("update_source_local_display", path=path)
+        return t("update_source_github_display")
 
     def _start_check(self):
         if self.worker and self.worker.isRunning():
@@ -839,9 +796,9 @@ class UpdateDialog(QDialog):
         self.btn_open_web.setVisible(False)
 
         self.progress_bar.setVisible(True)
-        self.progress_bar.setRange(0, 0)  # indeterminate spinner
+        self.progress_bar.setRange(0, 0)
         self.lbl_status.setText(t("update_checking_msg", source=self._get_source_display_name()))
-        self.lbl_status.setStyleSheet("font-size: 13px; font-weight: 500; color: #2563eb;")
+        self._set_label_role(self.lbl_status, "accent")
         self.browser_details.clear()
 
         source_path = self.source_local_path if self.source_type == "local" else self.source_online_url
@@ -859,31 +816,34 @@ class UpdateDialog(QDialog):
         self.btn_check_again.setEnabled(True)
         self.latest_data = data
 
-        remote_ver = data.get("version", self.current_version)
-        release_date = data.get("releaseDate", "")
-        title = data.get("releaseTitle", "")
-        desc = data.get("description", "")
-        features = data.get("features", [])
+        pal = get_html_palette(widget=self.parent() or self)
+        dir_style = "direction: rtl; text-align: right;" if self.is_hebrew else "direction: ltr; text-align: left;"
+
+        remote_ver = str(data.get("version", self.current_version))
+        release_date = html.escape(str(data.get("releaseDate", "")))
+        title = html.escape(str(data.get("releaseTitle", "") or f"Version {remote_ver}"))
+        desc = html.escape(str(data.get("description", "")))
+        features = data.get("features", []) or []
+
+        feats_html = "".join(
+            f"<li style='margin-bottom: 4px;'>{html.escape(str(feat))}</li>" for feat in features
+        )
 
         if is_avail:
             self.lbl_status.setText(t("update_available_hdr", version=remote_ver))
-            self.lbl_status.setStyleSheet("font-size: 15px; font-weight: bold; color: #047857;")
+            self._set_label_role(self.lbl_status, "success")
 
-            # Build HTML details
-            html = f"""
-            <div style="font-family: 'Segoe UI', sans-serif; line-height: 1.5;">
-                <h3 style="color: #0f172a; margin-top: 0; margin-bottom: 4px;">{title or f"Version {remote_ver}"}</h3>
-                <div style="font-size: 12px; color: #64748b; margin-bottom: 12px;">{t('update_release_date', date=release_date)}</div>
-                <p style="color: #1e293b; font-size: 13px;">{desc}</p>
-                <h4 style="color: #0f172a; margin-bottom: 6px;">{t('update_whats_new')}</h4>
-                <ul style="color: #334155; margin-top: 0; padding-left: 20px;">
+            body_html = f"""
+            <div style="font-family: 'Segoe UI', sans-serif; line-height: 1.55; color: {pal['text']}; {dir_style}">
+                <h3 style="color: {pal['heading']}; margin-top: 0; margin-bottom: 4px;">{title}</h3>
+                <div style="font-size: 12px; color: {pal['muted']}; margin-bottom: 10px;">{html.escape(t('update_release_date', date=release_date))}</div>
+                <p style="font-size: 13px;">{desc}</p>
+                <h4 style="color: {pal['subheading']}; margin-bottom: 6px;">{html.escape(t('update_whats_new'))}</h4>
+                <ul style="margin-top: 0; padding-left: 20px; padding-right: 20px;">{feats_html}</ul>
+            </div>
             """
-            for feat in features:
-                html += f"<li style='margin-bottom: 4px;'>{feat}</li>"
-            html += "</ul></div>"
-            self.browser_details.setHtml(html)
+            self.browser_details.setHtml(body_html)
 
-            # Prominent Install Now button
             self.btn_install_now.setText(t("update_btn_install_now"))
             self.btn_install_now.setEnabled(True)
             self.btn_install_now.setVisible(True)
@@ -896,27 +856,22 @@ class UpdateDialog(QDialog):
                     self.btn_open_folder.setVisible(True)
                 self.btn_open_web.setVisible(True)
 
-            # If auto_start_install was requested (e.g. from the banner), trigger immediately
             if self.auto_start_install:
                 self._handle_install_now()
-
         else:
             self.lbl_status.setText(t("update_up_to_date_hdr"))
-            self.lbl_status.setStyleSheet("font-size: 15px; font-weight: bold; color: #059669;")
+            self._set_label_role(self.lbl_status, "success")
 
-            html = f"""
-            <div style="font-family: 'Segoe UI', sans-serif; line-height: 1.5; padding: 10px;">
-                <p style="font-size: 14px; color: #059669; font-weight: 600;">✓ {t('update_up_to_date_sub', version=self.current_version)}</p>
-                <p style="color: #475569; font-size: 13px;">{desc}</p>
-                <h4 style="color: #0f172a; margin-bottom: 6px;">{t('update_whats_new')}</h4>
-                <ul style="color: #334155; margin-top: 0; padding-left: 20px;">
+            body_html = f"""
+            <div style="font-family: 'Segoe UI', sans-serif; line-height: 1.55; color: {pal['text']}; padding: 6px; {dir_style}">
+                <p style="font-size: 14px; color: {pal['success']}; font-weight: 600;">✓ {html.escape(t('update_up_to_date_sub', version=self.current_version))}</p>
+                <p style="color: {pal['muted']}; font-size: 13px;">{desc}</p>
+                <h4 style="color: {pal['subheading']}; margin-bottom: 6px;">{html.escape(t('update_whats_new'))}</h4>
+                <ul style="margin-top: 0; padding-left: 20px; padding-right: 20px;">{feats_html}</ul>
+            </div>
             """
-            for feat in features:
-                html += f"<li style='margin-bottom: 4px;'>{feat}</li>"
-            html += "</ul></div>"
-            self.browser_details.setHtml(html)
+            self.browser_details.setHtml(body_html)
 
-            # Also offer Reinstall / Repair option
             self.btn_install_now.setText(t("update_btn_reinstall"))
             self.btn_install_now.setEnabled(True)
             self.btn_install_now.setVisible(True)
@@ -933,26 +888,25 @@ class UpdateDialog(QDialog):
         self.progress_bar.setVisible(False)
         self.btn_check_again.setEnabled(True)
         self.lbl_status.setText(t("update_err_hdr"))
-        self.lbl_status.setStyleSheet("font-size: 14px; font-weight: bold; color: #dc2626;")
+        self._set_label_role(self.lbl_status, "danger")
 
-        html = f"""
-        <div style="font-family: 'Segoe UI', sans-serif; line-height: 1.5; color: #b91c1c; padding: 8px;">
-            <p><b>{t('update_err_hdr')}</b></p>
-            <p style="color: #475569; white-space: pre-wrap;">{err_msg}</p>
+        pal = get_html_palette(widget=self.parent() or self)
+        dir_style = "direction: rtl; text-align: right;" if self.is_hebrew else "direction: ltr; text-align: left;"
+        safe_err = html.escape(str(err_msg))
+        body_html = f"""
+        <div style="font-family: 'Segoe UI', sans-serif; line-height: 1.55; padding: 8px; {dir_style}">
+            <p style="color: {pal['danger']};"><b>{html.escape(t('update_err_hdr'))}</b></p>
+            <p style="color: {pal['text']}; white-space: pre-wrap;">{safe_err}</p>
         </div>
         """
-        self.browser_details.setHtml(html)
+        self.browser_details.setHtml(body_html)
 
     def _can_use_delta_patch(self) -> bool:
-        """
-        Determines whether a lightweight code-only delta patch can be applied
-        directly over the installed frozen directory (matching AI engineVersion).
-        """
-        if not getattr(sys, 'frozen', False):
+        if not getattr(sys, "frozen", False):
             return False
         local_eng = get_current_engine_version()
-        remote_eng = str(self.latest_data.get("engineVersion", ""))
-        return bool(remote_eng and local_eng == remote_eng)
+        remote_eng = str(self.latest_data.get("engineVersion", "")).strip()
+        return bool(local_eng and remote_eng and local_eng == remote_eng)
 
     def _handle_install_now(self):
         if self.download_worker and self.download_worker.isRunning():
@@ -960,14 +914,35 @@ class UpdateDialog(QDialog):
 
         remote_ver = str(self.latest_data.get("version", self.current_version)).lstrip("vV")
 
-        # 1a. Local lightweight delta patch available (fast ~20MB update on UNC share!)
+        # 1a. Local lightweight delta patch available (NEVER delete original UNC/shared file!)
         local_patch = self.latest_data.get("_local_patch_path", "")
         if self._can_use_delta_patch() and local_patch and os.path.exists(local_patch):
-            expected_sha = self.latest_data.get("patchSha256", "")
-            if expected_sha and not verify_file_sha256(local_patch, expected_sha):
-                QMessageBox.critical(self, "Security Verification Failed", "Local delta patch failed SHA-256 integrity verification and was aborted.")
+            expected_sha = str(self.latest_data.get("patchSha256", "")).strip()
+            sha_verified = False
+            if expected_sha:
+                if not verify_file_sha256(local_patch, expected_sha):
+                    QMessageBox.critical(
+                        self,
+                        "Security Verification Failed",
+                        "Local delta patch failed SHA-256 integrity verification and was aborted.",
+                    )
+                    return
+                sha_verified = True
+
+            # Always copy local/UNC patch to a private temp file so the shared patch is never deleted!
+            fd, temp_patch = tempfile.mkstemp(suffix=".zip", prefix=f"OhrHaKsav_Patch_v{remote_ver}_")
+            os.close(fd)
+            try:
+                shutil.copy2(local_patch, temp_patch)
+            except Exception as e:
+                try:
+                    os.remove(temp_patch)
+                except Exception:
+                    pass
+                QMessageBox.critical(self, t("update_err_hdr"), f"Could not stage local patch file:\n{e}")
                 return
-            self._apply_delta_patch_and_restart(local_patch)
+
+            self._apply_delta_patch_and_restart(temp_patch, sha_verified=sha_verified)
             return
 
         # 1b. Local setup executable available
@@ -982,7 +957,7 @@ class UpdateDialog(QDialog):
                 self._run_local_installer(cand)
                 return
 
-        # 2. Online GitHub download: Prefer fast lightweight delta patch if engine matches!
+        # 2. Online GitHub download: Prefer fast lightweight delta patch if engine matches
         patch_url = self.latest_data.get("patchDownloadUrl", "")
         use_patch = self._can_use_delta_patch() and bool(patch_url)
 
@@ -1003,14 +978,14 @@ class UpdateDialog(QDialog):
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         self.lbl_status.setText(t("update_downloading_status", cur_mb=0.0, tot_mb=0.0, pct=0))
-        self.lbl_status.setStyleSheet("font-size: 13px; font-weight: bold; color: #2563eb;")
+        self._set_label_role(self.lbl_status, "accent")
 
         self.download_worker = DownloadWorker(
             download_url,
             remote_ver,
             fallback_url=fallback_url,
             expected_sha256=expected_sha,
-            is_patch=use_patch
+            is_patch=use_patch,
         )
         self.download_worker.progress.connect(self._on_download_progress)
         self.download_worker.finished.connect(self._on_download_finished)
@@ -1024,16 +999,18 @@ class UpdateDialog(QDialog):
         self.lbl_status.setText(t("update_downloading_status", cur_mb=cur_mb, tot_mb=tot_mb, pct=pct))
         self.btn_install_now.setText(t("update_btn_downloading", pct=pct))
 
-    def _on_download_finished(self, dest_path: str, is_patch: bool = False):
+    def _on_download_finished(self, dest_path: str, is_patch: bool = False, sha_verified: bool = False):
         self.progress_bar.setVisible(False)
         self.btn_check_again.setEnabled(True)
         self.btn_install_now.setEnabled(True)
         self.btn_install_now.setText(t("update_btn_install_now"))
-        self.lbl_status.setText(t("update_download_complete") + " (SHA-256 Verified ✓)")
-        self.lbl_status.setStyleSheet("font-size: 14px; font-weight: bold; color: #059669;")
+
+        verify_badge = t("update_sha_verified") if sha_verified else t("update_sha_none")
+        self.lbl_status.setText(f"{t('update_download_complete')} {verify_badge}")
+        self._set_label_role(self.lbl_status, "success")
 
         if is_patch:
-            self._apply_delta_patch_and_restart(dest_path)
+            self._apply_delta_patch_and_restart(dest_path, sha_verified=sha_verified)
             return
 
         remote_ver = self.latest_data.get("version", self.current_version)
@@ -1042,55 +1019,73 @@ class UpdateDialog(QDialog):
             t("update_download_prompt_title"),
             t("update_download_prompt_msg", version=remote_ver),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes
+            QMessageBox.StandardButton.Yes,
         )
 
-        # Launch the setup wizard
-        subprocess.Popen([dest_path], shell=True)
-
+        # ONLY launch the installer when the user clicks Yes!
         if reply == QMessageBox.StandardButton.Yes:
-            # Exit so files can be replaced without lock conflicts
+            _launch_executable_safely(dest_path)
             QApplication.quit()
-        else:
-            self.accept()
 
-    def _apply_delta_patch_and_restart(self, patch_zip_path: str):
+    def _apply_delta_patch_and_restart(self, patch_zip_path: str, sha_verified: bool = False):
         """
-        Applies a lightweight code-only delta patch zip cleanly over the installed app folder
-        after exiting Ohr HaKsav, then restarts the updated application automatically.
+        Applies a staged temp delta patch zip cleanly over the installed app folder
+        after waiting for this process PID to exit (up to 15s), then restarts OhrHaKsav.exe.
         """
         app_dir = os.path.dirname(sys.executable)
-        exe_path = sys.executable
+        exe_to_launch = os.path.join(app_dir, "OhrHaKsav.exe")
+        if not os.path.exists(exe_to_launch):
+            exe_to_launch = sys.executable
         remote_ver = self.latest_data.get("version", self.current_version)
 
+        prompt_msg = (
+            t("update_patch_msg", version=remote_ver)
+            if sha_verified
+            else t("update_patch_msg_unverified", version=remote_ver)
+        )
         reply = QMessageBox.question(
             self,
-            "Apply Fast Patch Update",
-            f"Ohr HaKsav v{remote_ver} lightweight patch is verified (SHA-256 ✓) and ready!\n\n"
-            f"Ohr HaKsav will close for 3 seconds to apply the patch and restart automatically.\n"
-            f"All your profiles and notes are preserved.\n\nProceed now?",
+            t("update_patch_title"),
+            prompt_msg,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes
+            QMessageBox.StandardButton.Yes,
         )
         if reply != QMessageBox.StandardButton.Yes:
+            try:
+                if os.path.exists(patch_zip_path):
+                    os.remove(patch_zip_path)
+            except Exception:
+                pass
             return
 
-        ps_script = os.path.join(tempfile.gettempdir(), "ohr_haksav_apply_patch.ps1")
-        clean_ver = str(remote_ver).lstrip("vV")
+        fd, ps_script = tempfile.mkstemp(suffix=".ps1", prefix="ohr_haksav_apply_patch_")
+        os.close(fd)
+
+        patch_esc = patch_zip_path.replace("'", "''")
+        app_dir_esc = app_dir.replace("'", "''")
+        exe_esc = exe_to_launch.replace("'", "''")
+        ps_esc = ps_script.replace("'", "''")
+        cur_pid = os.getpid()
+
         script_content = (
-            "Start-Sleep -Seconds 2\n"
-            f"Expand-Archive -Path '{patch_zip_path}' -DestinationPath '{app_dir}' -Force\n"
-            f"Get-ChildItem -Path '{app_dir}' -Filter 'OhrHaKsav_v*.exe' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue\n"
-            f"Copy-Item -Path (Join-Path '{app_dir}' 'OhrHaKsav.exe') -Destination (Join-Path '{app_dir}' 'OhrHaKsav_v{clean_ver}.exe') -Force -ErrorAction SilentlyContinue\n"
-            f"Start-Process -FilePath '{exe_path}'\n"
-            f"Remove-Item -Path '{patch_zip_path}' -Force -ErrorAction SilentlyContinue\n"
+            f"$targetPid = {cur_pid}\n"
+            "for ($i = 0; $i -lt 30; $i++) {\n"
+            "    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }\n"
+            "    Start-Sleep -Milliseconds 500\n"
+            "}\n"
+            f"Expand-Archive -Path '{patch_esc}' -DestinationPath '{app_dir_esc}' -Force\n"
+            f"Get-ChildItem -Path '{app_dir_esc}' -Filter 'OhrHaKsav_v*.exe' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue\n"
+            f"if (Test-Path '{exe_esc}') {{ Start-Process -FilePath '{exe_esc}' -WorkingDirectory '{app_dir_esc}' }}\n"
+            f"Remove-Item -Path '{patch_esc}' -Force -ErrorAction SilentlyContinue\n"
+            f"Remove-Item -Path '{ps_esc}' -Force -ErrorAction SilentlyContinue\n"
         )
         with open(ps_script, "w", encoding="utf-8") as f:
             f.write(script_content)
 
         subprocess.Popen(
             ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-ExecutionPolicy", "Bypass", "-File", ps_script],
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            shell=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         QApplication.quit()
 
@@ -1100,29 +1095,32 @@ class UpdateDialog(QDialog):
         self.btn_install_now.setEnabled(True)
         self.btn_install_now.setText(t("update_btn_install_now"))
         self.lbl_status.setText(t("update_err_hdr"))
-        self.lbl_status.setStyleSheet("font-size: 14px; font-weight: bold; color: #dc2626;")
+        self._set_label_role(self.lbl_status, "danger")
 
         QMessageBox.warning(
             self,
             t("update_err_hdr"),
-            f"Failed to download update automatically:\n" + str(err_msg) + "\n\nYou can click 'Open Release on GitHub' to download the installer manually."
+            f"Failed to download update automatically:\n{err_msg}\n\nYou can click 'Open Release on GitHub' to download the installer manually.",
         )
 
     def _run_local_installer(self, setup_exe: str = ""):
         if not setup_exe:
             setup_exe = self.latest_data.get("_local_setup_path", "")
         if not setup_exe or not os.path.exists(setup_exe):
-            QMessageBox.warning(self, "Setup Not Found", f"OhrHaKsav_Setup.exe was not found in: {self.latest_data.get('_source_folder', self.source_local_path)}")
+            QMessageBox.warning(
+                self,
+                "Setup Not Found",
+                f"OhrHaKsav_Setup.exe was not found in: {self.latest_data.get('_source_folder', self.source_local_path)}",
+            )
             return
 
-        # Verify SHA-256 digest if published in version.json
-        expected_sha = self.latest_data.get("installerSha256", "")
+        expected_sha = str(self.latest_data.get("installerSha256", "")).strip()
         if expected_sha and not verify_file_sha256(setup_exe, expected_sha):
             QMessageBox.critical(
                 self,
                 "Security Verification Failed",
                 f"The setup file '{os.path.basename(setup_exe)}' failed SHA-256 integrity verification.\n\n"
-                f"Execution was blocked to protect your system."
+                f"Execution was blocked to protect your system.",
             )
             return
 
@@ -1131,17 +1129,13 @@ class UpdateDialog(QDialog):
             t("update_prompt_close_title"),
             t("update_prompt_close_msg"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.Yes
+            QMessageBox.StandardButton.Yes,
         )
 
-        # Launch the setup wizard
-        subprocess.Popen([setup_exe], shell=True)
-
+        # ONLY launch installer if user confirmed Yes!
         if reply == QMessageBox.StandardButton.Yes:
-            # Exit application so installer can replace files cleanly without lock
+            _launch_executable_safely(setup_exe)
             QApplication.quit()
-        else:
-            self.accept()
 
     def _open_staging_folder(self):
         folder = self.latest_data.get("_source_folder", self.source_local_path)

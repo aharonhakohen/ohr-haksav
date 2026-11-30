@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-Ohr HaKsav - Unified Word Export Options Dialog (v1.4.0)
+Ohr HaKsav - Unified Word Export Options Dialog (v1.6)
 Allows choosing title, subtitle, author, Hebrew font, and Sefer / Kuntres layout
 (Standard Pages, Continuous Flow, or Traditional Two-Column Sefer Layout).
+Fully localized (EN/HE) with automatic RTL layout direction.
 """
 
 from PyQt6.QtWidgets import (
@@ -11,14 +12,18 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt
 
-from ui.i18n import t
+from ui.i18n import t, get_current_language
 
 
 class WordExportDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
+        self.is_hebrew = (get_current_language() == "he")
+        self.setLayoutDirection(
+            Qt.LayoutDirection.RightToLeft if self.is_hebrew else Qt.LayoutDirection.LeftToRight
+        )
         self.setWindowTitle(t("export_dialog_title"))
-        self.resize(460, 340)
+        self.resize(480, 360)
         self._init_ui()
 
     def _init_ui(self):
@@ -26,53 +31,54 @@ class WordExportDialog(QDialog):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
 
-        hdr = QLabel("📄 Microsoft Word (.docx) Export Settings")
+        hdr = QLabel(t("export_header"))
+        hdr.setProperty("role", "heading")
         hdr.setStyleSheet("font-size: 15px; font-weight: bold;")
         layout.addWidget(hdr)
 
-        grp_meta = QGroupBox("Document Details")
+        grp_meta = QGroupBox(t("export_grp_meta"))
         form = QFormLayout(grp_meta)
         form.setSpacing(8)
 
         self.inp_title = QLineEdit(t("export_default_title"))
         self.inp_title.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        form.addRow("Title:", self.inp_title)
+        form.addRow(t("export_lbl_title"), self.inp_title)
 
         self.inp_subtitle = QLineEdit("")
         self.inp_subtitle.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        self.inp_subtitle.setPlaceholderText("e.g., מסכת בבא קמא - פרק ב'")
-        form.addRow("Subtitle:", self.inp_subtitle)
+        self.inp_subtitle.setPlaceholderText(t("export_subtitle_placeholder"))
+        form.addRow(t("export_lbl_subtitle"), self.inp_subtitle)
 
         self.inp_author = QLineEdit("")
         self.inp_author.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        self.inp_author.setPlaceholderText("Optional author / writer name")
-        form.addRow("Author:", self.inp_author)
+        self.inp_author.setPlaceholderText(t("export_author_placeholder"))
+        form.addRow(t("export_lbl_author"), self.inp_author)
         layout.addWidget(grp_meta)
 
-        grp_fmt = QGroupBox("Typography & Sefer Layout")
+        grp_fmt = QGroupBox(t("export_grp_fmt"))
         fmt_form = QFormLayout(grp_fmt)
         fmt_form.setSpacing(8)
 
         self.cmb_layout = QComboBox()
-        self.cmb_layout.addItem("Standard Single-Column (Page Break per Scan)", "standard")
-        self.cmb_layout.addItem("Continuous Flow (No Forced Page Breaks)", "continuous")
-        self.cmb_layout.addItem("Two-Column Sefer / Kuntres Layout (טורים)", "two_column")
-        fmt_form.addRow("Layout Style:", self.cmb_layout)
+        self.cmb_layout.addItem(t("export_layout_standard"), "standard")
+        self.cmb_layout.addItem(t("export_layout_continuous"), "continuous")
+        self.cmb_layout.addItem(t("export_layout_two_column"), "two_column")
+        fmt_form.addRow(t("export_lbl_layout"), self.cmb_layout)
 
         self.cmb_font = QComboBox()
         self.cmb_font.addItems(["David", "FrankRuehl", "Miriam", "Narkisim", "Times New Roman"])
-        fmt_form.addRow("Hebrew Font:", self.cmb_font)
+        fmt_form.addRow(t("export_lbl_font"), self.cmb_font)
 
-        self.chk_headers = QCheckBox("Include per-page headings & page markers ([דף 1])")
+        self.chk_headers = QCheckBox(t("export_chk_headers"))
         self.chk_headers.setChecked(True)
         fmt_form.addRow("", self.chk_headers)
         layout.addWidget(grp_fmt)
 
         btn_row = QHBoxLayout()
         btn_row.addStretch()
-        btn_cancel = QPushButton("Cancel")
+        btn_cancel = QPushButton(t("export_btn_cancel"))
         btn_cancel.clicked.connect(self.reject)
-        btn_ok = QPushButton("📄 Choose Save Location...")
+        btn_ok = QPushButton(t("export_btn_save"))
         btn_ok.setObjectName("btn_primary")
         btn_ok.setDefault(True)
         btn_ok.clicked.connect(self.accept)
@@ -87,5 +93,5 @@ class WordExportDialog(QDialog):
             "author": self.inp_author.text().strip(),
             "layout_mode": self.cmb_layout.currentData(),
             "font_name": self.cmb_font.currentText(),
-            "include_page_headers": self.chk_headers.isChecked()
+            "include_page_headers": self.chk_headers.isChecked(),
         }

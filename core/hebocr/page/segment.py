@@ -132,21 +132,56 @@ def remove_rules(binary: np.ndarray, pitch: float, angles=(-2.0, -1.0, -0.4, 0.0
     return out
 
 
-def estimate_line_pitch(binary: np.ndarray) -> float:
+def estimate_char_height(binary: np.ndarray) -> float:
+    """Estimate typical character body height from filtered connected components.
+
+    Decouples character stroke scale from vertical line-to-line pitch so sparse
+    pages with wide inter-line spacing (120px-180px) never drop valid text lines
+    or over-smear across columns, and single lines never get sliced in half.
+    """
+    h, w = binary.shape[:2]
+    n, _, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+    if n <= 1:
+        return 24.0
+
+    max_bh = max(24, int(h * 0.15))
+    max_bw = max(24, int(w * 0.25))
+    heights: list[int] = []
+    for i in range(1, n):
+        bw = int(stats[i, cv2.CC_STAT_WIDTH])
+        bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        if bh < 6 or bw < 2 or area < 12:
+            continue
+        if bh > max_bh or bw > max_bw:
+            continue
+        # Exclude wide flat ruled-line remnants from character height statistics
+        if bw > bh * 6:
+            continue
+        heights.append(bh)
+
+    if len(heights) >= 5:
+        med = float(np.median(heights))
+        body = [ch for ch in heights if ch >= med * 0.55]
+        return float(np.percentile(body, 60)) if body else med
+    if heights:
+        return float(np.median(heights))
+    return 24.0
+
+
+def estimate_line_pitch(binary: np.ndarray, char_height: float | None = None) -> float:
     """Distance from one text line to the next, by autocorrelating row ink.
 
-    Far more robust than a median connected-component height, which on these
-    pages is dominated by speckles, vowel-sized marks and rule fragments and
-    came out at 13 px when the true line spacing was 73. Ruled writing is
-    strongly periodic vertically, so the first real peak of the projection
-    profile's autocorrelation is the line pitch.
+    Uses `char_height` to bound the valid pitch range so sparse pages with wide
+    spacing (120px-180px) find their true spacing while noisy sub-character ripples
+    never cause lines to be sliced in half.
     """
     full_profile = binary.sum(axis=1, dtype=np.float64)
     h = len(full_profile)
-    # A realistic handwritten page has between 12 and 80 lines (including compact notes on half-filled pages).
-    # Prevent pitch from dropping into microscopic stroke/ruled-line noise (e.g. 8px on a 2000px image).
-    lo = max(16, int(h / 85))
-    hi = min(h - 1, int(h / 12))
+    ch = char_height if char_height is not None else estimate_char_height(binary)
+
+    lo = max(14, int(round(ch * 1.15)), int(h / 85))
+    hi = min(h - 1, max(int(h / 5), int(round(ch * 8.0))))
 
     # Restrict autocorrelation to the active ink vertical span when possible so large blank
     # top/bottom margins do not create a strong low-frequency ramp that masks the true peak.
@@ -158,42 +193,69 @@ def estimate_line_pitch(binary: np.ndarray) -> float:
 
     profile = profile - profile.mean()
     if not np.any(profile):
-        return 30.0
+        return max(30.0, ch * 1.8)
 
     corr = np.correlate(profile, profile, mode="full")[len(profile) - 1 :]
     hi = min(len(corr) - 1, hi)
     if hi <= lo + 2:
-        return 35.0
+        return max(30.0, ch * 1.8)
 
     window = corr[lo:hi]
     peaks = [
         i for i in range(1, len(window) - 1)
         if window[i] > window[i - 1] and window[i] >= window[i + 1] and window[i] > 0
     ]
-    if peaks:
-        max_val = np.max(window)
+    zero_lag = float(corr[0]) if corr[0] > 0 else 1.0
+    if peaks and float(np.max(window)) >= 0.05 * zero_lag:
+        max_val = float(np.max(window))
         # Avoid tiny ripples (< 25% of strongest peak) from faint ruling lines
         valid_peaks = [p for p in peaks if window[p] >= 0.25 * max_val]
         chosen = valid_peaks[0] if valid_peaks else int(np.argmax(window))
-    else:
-        chosen = int(np.argmax(window))
-    return float(lo + chosen)
+        return float(lo + chosen)
+
+    if float(np.max(window)) > 0:
+        return float(lo + int(np.argmax(window)))
+    return max(30.0, ch * 1.8)
 
 
-def estimate_skew(binary: np.ndarray, limit: float = 6.0, step: float = 0.5) -> float:
+def estimate_skew(binary: np.ndarray, limit: float = 10.0, step: float = 0.5) -> float:
     """Find the rotation that makes horizontal projection most peaked.
 
-    When lines are level, the row-sum profile alternates hard between text rows
-    and blank gaps, so its variance is maximal. Searching that variance is more
-    robust on handwriting than Hough lines, which lock onto the ruled paper.
+    Uses a fast two-stage coarse-to-fine search over ±limit degrees (default ±10°):
+    coarse scan at ~0.35x scale followed by fine refinement at 0.5x scale.
     """
+    h0, w0 = binary.shape[:2]
+    if h0 < 20 or w0 < 20 or limit <= 0:
+        return 0.0
+
+    # Stage 1: Coarse scan on smaller image
+    coarse_scale = min(0.35, 500.0 / max(h0, w0))
+    if coarse_scale < 0.15:
+        coarse_scale = 0.15
+    coarse_img = cv2.resize(binary, None, fx=coarse_scale, fy=coarse_scale, interpolation=cv2.INTER_AREA)
+    ch, cw = coarse_img.shape
+    c_center = (cw / 2.0, ch / 2.0)
+
+    coarse_step = max(step, min(2.0, max(1.5, step * 3.0)))
+    best_coarse, best_coarse_score = 0.0, -1.0
+    for angle in np.arange(-limit, limit + coarse_step * 0.5, coarse_step):
+        m = cv2.getRotationMatrix2D(c_center, float(angle), 1.0)
+        rotated = cv2.warpAffine(coarse_img, m, (cw, ch), flags=cv2.INTER_NEAREST)
+        profile = rotated.sum(axis=1, dtype=np.float64)
+        score = float(np.var(np.diff(profile)))
+        if score > best_coarse_score:
+            best_coarse, best_coarse_score = float(angle), score
+
+    # Stage 2: Fine refinement around coarse optimum at 0.5x scale
     small = cv2.resize(binary, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
-    best_angle, best_score = 0.0, -1.0
-    h, w = small.shape
-    center = (w / 2, h / 2)
-    for angle in np.arange(-limit, limit + step, step):
-        m = cv2.getRotationMatrix2D(center, angle, 1.0)
-        rotated = cv2.warpAffine(small, m, (w, h), flags=cv2.INTER_NEAREST)
+    sh, sw = small.shape
+    s_center = (sw / 2.0, sh / 2.0)
+    fine_lo = max(-limit, best_coarse - coarse_step)
+    fine_hi = min(limit, best_coarse + coarse_step)
+    best_angle, best_score = best_coarse, -1.0
+    for angle in np.arange(fine_lo, fine_hi + step * 0.5, step):
+        m = cv2.getRotationMatrix2D(s_center, float(angle), 1.0)
+        rotated = cv2.warpAffine(small, m, (sw, sh), flags=cv2.INTER_NEAREST)
         profile = rotated.sum(axis=1, dtype=np.float64)
         score = float(np.var(np.diff(profile)))
         if score > best_score:
@@ -211,26 +273,31 @@ def _rotate(image: np.ndarray, angle: float, fill: int = 0) -> np.ndarray:
     )
 
 
-def find_lines(binary: np.ndarray, pitch: float) -> list[LineBox]:
+def find_lines(binary: np.ndarray, pitch: float, char_height: float | None = None) -> list[LineBox]:
     """Group ink into text lines by run-length smearing.
 
-    Smearing horizontally by roughly a word-gap joins the characters of a line
-    into one blob while leaving separate lines apart; a small vertical smear
-    then bridges the gap between a letter body and its dots. Connected
-    components of the result are the lines. Both extents are fractions of the
-    line pitch, so the same code works on a page shot from 20 cm and one shot
-    from a metre.
+    Smear extents and minimum component filters are driven by `stroke_scale`
+    (derived from `char_height`, capped by `pitch`) so sparse pages with wide
+    inter-line gaps keep every text line and never smear across column gutters.
     """
-    smear_x = max(8, int(pitch * 0.55))
+    ch = char_height if char_height is not None else estimate_char_height(binary)
+    stroke_scale = min(pitch, max(ch * 1.65, 16.0))
+
+    smear_x = max(8, int(stroke_scale * 0.55))
     # Kept deliberately small: vertical smearing is what welds a line to the one
     # below it. `split_tall` recovers lines that are joined by their descenders.
-    smear_y = max(1, int(pitch * 0.05))
+    smear_y = max(1, int(min(pitch, stroke_scale) * 0.05))
     smeared = cv2.dilate(binary, cv2.getStructuringElement(cv2.MORPH_RECT, (smear_x, smear_y)))
     smeared = cv2.morphologyEx(
         smeared, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (smear_x, 1))
     )
 
     n, _, stats, _ = cv2.connectedComponentsWithStats(smeared, connectivity=8)
+    min_w = max(8.0, stroke_scale * 0.65)
+    min_h = max(6.0, ch * 0.45)
+    min_area = max(36.0, ch * stroke_scale * 0.20)
+    hollow_h_thresh = max(pitch * 6.0, ch * 10.0)
+
     boxes = []
     for i in range(1, n):
         x, y, w, h, area = (
@@ -239,15 +306,15 @@ def find_lines(binary: np.ndarray, pitch: float) -> list[LineBox]:
             stats[i, cv2.CC_STAT_AREA],
         )
         # A line is wider than one character and not a blot or a page edge.
-        if w < pitch * 0.8 or h < pitch * 0.25:
+        if w < min_w or h < min_h:
             continue
-        if h > pitch * 12.0:
+        if h > hollow_h_thresh:
             # Distinguish a hollow box outline or vertical page edge from a dense
-            # multi-line paragraph whose ascenders/descenders welded >12 lines together.
+            # multi-line paragraph whose ascenders/descenders welded many lines together.
             # Hollow frames have very low smeared fill (especially in their interior);
             # dense merged paragraphs have solid horizontal smeared bars throughout and
             # must be kept so `split_tall` can slice them back into individual lines.
-            if w < pitch * 2.0:
+            if w < stroke_scale * 2.0 and h > pitch * 12.0:
                 continue
             fill_ratio = float(area) / max(1.0, float(w * h))
             pad_x = max(1, int(w * 0.12))
@@ -259,51 +326,64 @@ def find_lines(binary: np.ndarray, pitch: float) -> list[LineBox]:
                 interior_fill = fill_ratio
             if fill_ratio < 0.22 or interior_fill < 0.15:
                 continue
-        if area < pitch * pitch * 0.12:
+        if area < min_area:
             continue
         boxes.append(LineBox(int(x), int(y), int(w), int(h)))
     return boxes
 
 
-def _estimate_local_pitch(profile: np.ndarray, global_pitch: float) -> float:
+def _estimate_local_pitch(profile: np.ndarray, global_pitch: float, min_pitch: float = 14.0) -> float:
     """Refines line pitch locally inside a tall multi-line block."""
     p = profile - profile.mean()
     if len(p) < int(global_pitch * 2.5) or not np.any(p):
-        return global_pitch
+        return max(global_pitch, min_pitch)
     corr = np.correlate(p, p, mode="full")[len(p) - 1 :]
-    lo = max(14, int(global_pitch * 0.55))
+    lo = max(int(min_pitch), int(global_pitch * 0.55))
     hi = min(len(corr) - 1, int(global_pitch * 1.65))
     if hi <= lo + 2:
-        return global_pitch
+        return max(global_pitch, min_pitch)
     window = corr[lo:hi]
     peaks = [
         i for i in range(1, len(window) - 1)
         if window[i] > window[i - 1] and window[i] >= window[i + 1] and window[i] > 0
     ]
     if not peaks:
-        return global_pitch
+        return max(global_pitch, min_pitch)
     max_val = float(np.max(window))
     valid_peaks = [idx for idx in peaks if window[idx] >= 0.30 * max_val]
     chosen = valid_peaks[0] if valid_peaks else int(np.argmax(window))
-    return float(lo + chosen)
+    return float(max(min_pitch, lo + chosen))
 
 
-def split_tall(binary: np.ndarray, boxes: list[LineBox], pitch: float) -> list[LineBox]:
+def split_tall(
+    binary: np.ndarray,
+    boxes: list[LineBox],
+    pitch: float,
+    char_height: float | None = None,
+) -> list[LineBox]:
     """Cut components that swallowed more than one text line.
 
-    In dense cursive the descenders of one line reach into the next, so the two
-    are genuinely connected ink and no amount of careful smearing separates
-    them. But the *amount* of ink per row still dips between them, so a
-    component roughly N pitches tall is split at the N-1 quietest rows near
-    where the boundaries are expected. For tall merged paragraphs (4+ lines),
-    valley-following tracks the actual inter-line gaps sequentially so organic
-    spacing drift on unruled paper never causes cuts to wander into text lines.
+    Guards against slicing single lines in half on sparse or large-handwriting
+    pages by requiring box height >= max(pitch * 1.45, char_height * 2.1) and
+    verifying an actual horizontal ink valley exists when splitting 2-line blobs.
     """
+    ch = char_height if char_height is not None else estimate_char_height(binary)
+    min_split_h = max(pitch * 1.45, ch * 2.1)
+    min_local_pitch = max(14.0, ch * 1.15)
+
     out: list[LineBox] = []
     for box in boxes:
+        if box.h < min_split_h:
+            out.append(box)
+            continue
+
         roi = binary[box.y : box.y + box.h, box.x : box.x + box.w]
         profile = roi.sum(axis=1, dtype=np.float64)
-        local_pitch = _estimate_local_pitch(profile, pitch) if box.h >= pitch * 4.0 else pitch
+        local_pitch = (
+            _estimate_local_pitch(profile, pitch, min_pitch=min_local_pitch)
+            if box.h >= pitch * 4.0
+            else max(pitch, min_local_pitch)
+        )
 
         n = int(round(box.h / local_pitch))
         if n <= 1:
@@ -333,8 +413,20 @@ def split_tall(binary: np.ndarray, boxes: list[LineBox], pitch: float) -> list[L
                 lo = max(cuts[-1] + 2, centre - int(local_pitch * 0.35))
                 hi = min(box.h - 2, centre + int(local_pitch * 0.35))
                 if hi > lo:
-                    cuts.append(lo + int(np.argmin(smooth[lo:hi])))
+                    cut = lo + int(np.argmin(smooth[lo:hi]))
+                    if n == 2:
+                        top_peak = float(np.max(smooth[:cut])) if cut > 0 else 0.0
+                        bot_peak = float(np.max(smooth[cut:])) if cut < len(smooth) else 0.0
+                        ref_peak = min(top_peak, bot_peak)
+                        # Only slice a 2-pitch box if a genuine inter-line valley exists
+                        if ref_peak > 0 and float(smooth[cut]) > 0.72 * ref_peak:
+                            continue
+                    cuts.append(cut)
         cuts.append(box.h)
+
+        if len(cuts) <= 2:
+            out.append(box)
+            continue
 
         for top, bottom in zip(cuts, cuts[1:]):
             band = roi[top:bottom]
@@ -354,44 +446,145 @@ def split_tall(binary: np.ndarray, boxes: list[LineBox], pitch: float) -> list[L
     return out
 
 
-def merge_overlapping(boxes: list[LineBox], pitch: float) -> list[LineBox]:
-    """Join fragments of one line that the smear left separate.
+def detect_column_gutters(
+    boxes: list[LineBox],
+    pitch: float,
+    char_height: float | None = None,
+) -> list[int]:
+    """Detect vertical whitespace gutters separating multi-column layouts (e.g. 2-column Sefer/notes).
 
-    Two boxes belong together when they occupy the same band vertically and sit
-    within a word-gap horizontally -- the usual case being a line broken across
-    a wide space or interrupted by a ruled line the cleanup missed.
+    Allows up to a small number of centered header/footer lines to span across the gutter,
+    while requiring >= 3 vertically overlapping lines on both sides of each gutter so normal
+    single-column pages never trigger false splits.
+    """
+    if len(boxes) < 6:
+        return []
+
+    min_x = min(b.x for b in boxes)
+    max_x = max(b.x + b.w for b in boxes)
+    span_w = max_x - min_x
+    if span_w < 120:
+        return []
+
+    ch = char_height if char_height is not None else min(pitch, 40.0)
+    min_gutter_w = max(16, int(min(pitch, ch * 1.6) * 0.75))
+
+    # Build horizontal occupancy count per x coordinate
+    occ = np.zeros(span_w + 1, dtype=np.int32)
+    for b in boxes:
+        x1 = max(0, b.x - min_x)
+        x2 = min(span_w, b.x + b.w - min_x)
+        if x2 > x1:
+            occ[x1:x2] += 1
+
+    # Search central 60% of text span for near-empty vertical valleys
+    s_lo = int(span_w * 0.20)
+    s_hi = int(span_w * 0.80)
+    max_cross = max(1, int(len(boxes) * 0.08))
+
+    runs: list[tuple[int, int]] = []
+    in_run = False
+    r_start = s_lo
+    for rel_x in range(s_lo, s_hi):
+        if occ[rel_x] <= max_cross and not in_run:
+            r_start = rel_x
+            in_run = True
+        elif occ[rel_x] > max_cross and in_run:
+            if (rel_x - r_start) >= min_gutter_w:
+                runs.append((min_x + r_start, min_x + rel_x))
+            in_run = False
+    if in_run and (s_hi - r_start) >= min_gutter_w:
+        runs.append((min_x + r_start, min_x + s_hi))
+
+    gutters: list[int] = []
+    for g_start, g_end in sorted(runs, key=lambda r: -(r[1] - r[0])):
+        gx = (g_start + g_end) // 2
+        left_boxes = [b for b in boxes if (b.x + b.w) <= g_end + 2]
+        right_boxes = [b for b in boxes if b.x >= g_start - 2]
+        crossing = [b for b in boxes if b.x < g_start - 2 and (b.x + b.w) > g_end + 2]
+
+        if len(left_boxes) < 3 or len(right_boxes) < 3:
+            continue
+        if len(crossing) > max(2, int(len(boxes) * 0.15)):
+            continue
+
+        ly1 = min(b.y for b in left_boxes)
+        ly2 = max(b.y + b.h for b in left_boxes)
+        ry1 = min(b.y for b in right_boxes)
+        ry2 = max(b.y + b.h for b in right_boxes)
+        v_overlap = min(ly2, ry2) - max(ly1, ry1)
+        min_span_y = max(1, min(ly2 - ly1, ry2 - ry1))
+        if v_overlap < 0.30 * min_span_y:
+            continue
+
+        # Avoid duplicate adjacent gutters within 15% of page width
+        if all(abs(gx - existing) > span_w * 0.15 for existing in gutters):
+            gutters.append(gx)
+
+    gutters.sort()
+    return gutters
+
+
+def _crosses_gutter(a: LineBox, b: LineBox, gutters: list[int]) -> bool:
+    if not gutters:
+        return False
+    ax = a.x + a.w * 0.5
+    bx = b.x + b.w * 0.5
+    lo, hi = (ax, bx) if ax <= bx else (bx, ax)
+    return any(lo < g < hi for g in gutters)
+
+
+def merge_overlapping(
+    boxes: list[LineBox],
+    pitch: float,
+    gutters: list[int] | None = None,
+    max_gap: float | None = None,
+) -> list[LineBox]:
+    """Iteratively join fragments of one line that the smear left separate until convergence.
+
+    Respects detected vertical column `gutters` so adjacent columns on a 2-column page
+    are never welded into a single horizontal line.
     """
     if not boxes:
         return []
-    boxes = sorted(boxes, key=lambda b: (b.y, b.x))
-    merged: list[LineBox] = []
-    for box in boxes:
-        placed = False
-        for i, other in enumerate(merged):
-            v_overlap = min(box.y + box.h, other.y + other.h) - max(box.y, other.y)
-            shorter = min(box.h, other.h)
-            h_gap = max(box.x, other.x) - min(box.x + box.w, other.x + other.w)
-            if v_overlap > shorter * 0.4 and h_gap < pitch * 1.8:
-                x0 = min(box.x, other.x)
-                y0 = min(box.y, other.y)
-                x1 = max(box.x + box.w, other.x + other.w)
-                y1 = max(box.y + box.h, other.y + other.h)
-                merged[i] = LineBox(x0, y0, x1 - x0, y1 - y0)
-                placed = True
-                break
-        if not placed:
-            merged.append(box)
-    return merged
+
+    gap_limit = max_gap if max_gap is not None else pitch * 1.8
+    active_gutters = gutters or []
+    current = list(boxes)
+
+    while True:
+        current.sort(key=lambda b: (b.y, b.x))
+        merged: list[LineBox] = []
+        changed = False
+        for box in current:
+            placed = False
+            for i, other in enumerate(merged):
+                v_overlap = min(box.y + box.h, other.y + other.h) - max(box.y, other.y)
+                shorter = min(box.h, other.h)
+                h_gap = max(box.x, other.x) - min(box.x + box.w, other.x + other.w)
+                if (
+                    shorter > 0
+                    and v_overlap > shorter * 0.4
+                    and h_gap < gap_limit
+                    and not _crosses_gutter(box, other, active_gutters)
+                ):
+                    x0 = min(box.x, other.x)
+                    y0 = min(box.y, other.y)
+                    x1 = max(box.x + box.w, other.x + other.w)
+                    y1 = max(box.y + box.h, other.y + other.h)
+                    merged[i] = LineBox(x0, y0, x1 - x0, y1 - y0)
+                    placed = True
+                    changed = True
+                    break
+            if not placed:
+                merged.append(box)
+        current = merged
+        if not changed:
+            break
+    return current
 
 
-def reading_order(boxes: list[LineBox], pitch: float) -> list[LineBox]:
-    """Sort into Hebrew reading order: rows top to bottom, then right to left.
-
-    Boxes whose vertical centres fall within roughly one line height are treated
-    as the same row -- side-by-side cells of a table, or a heading beside a
-    marginal note -- and within a row the rightmost comes first, because Hebrew
-    is read right to left.
-    """
+def _sort_single_column_rtl(boxes: list[LineBox], pitch: float) -> list[LineBox]:
     if not boxes:
         return []
     ordered = sorted(boxes, key=lambda b: b.y + b.h / 2)
@@ -404,6 +597,63 @@ def reading_order(boxes: list[LineBox], pitch: float) -> list[LineBox]:
         else:
             rows.append([box])
     return [b for row in rows for b in sorted(row, key=lambda b: -(b.x + b.w))]
+
+
+def reading_order(
+    boxes: list[LineBox],
+    pitch: float,
+    gutters: list[int] | None = None,
+) -> list[LineBox]:
+    """Sort into Hebrew reading order: columns right-to-left, and within each column
+    rows top-to-bottom then right-to-left.
+
+    When vertical column gutters are detected (e.g. 2-column Sefer / table layout),
+    full-width headings/dividers that cross a gutter stay in their vertical position
+    while each column block reads its entire Right column top-to-bottom before the
+    Left column, preventing left/right column interleaving.
+    """
+    if not boxes:
+        return []
+
+    active_gutters = detect_column_gutters(boxes, pitch) if gutters is None else gutters
+    if not active_gutters:
+        return _sort_single_column_rtl(boxes, pitch)
+
+    def _is_spanning(b: LineBox) -> bool:
+        return any(b.x < g < (b.x + b.w) for g in active_gutters)
+
+    spanning = sorted([b for b in boxes if _is_spanning(b)], key=lambda b: b.y + b.h / 2)
+    col_boxes = [b for b in boxes if not _is_spanning(b)]
+
+    def _order_column_band(band: list[LineBox]) -> list[LineBox]:
+        if not band:
+            return []
+        # Assign each box to a column index (0 = leftmost, len(gutters) = rightmost)
+        buckets: dict[int, list[LineBox]] = {}
+        for b in band:
+            cx = b.x + b.w * 0.5
+            col_idx = sum(1 for g in active_gutters if cx >= g)
+            buckets.setdefault(col_idx, []).append(b)
+        # Hebrew RTL column reading order: rightmost column first (highest col_idx -> 0)
+        ordered_band: list[LineBox] = []
+        for col_idx in sorted(buckets.keys(), reverse=True):
+            ordered_band.extend(_sort_single_column_rtl(buckets[col_idx], pitch))
+        return ordered_band
+
+    if not spanning:
+        return _order_column_band(col_boxes)
+
+    # Partition vertically at spanning full-width headings/dividers
+    result: list[LineBox] = []
+    remaining = list(col_boxes)
+    for sp in spanning:
+        sp_cy = sp.y + sp.h * 0.5
+        above = [b for b in remaining if (b.y + b.h * 0.5) < sp_cy]
+        remaining = [b for b in remaining if (b.y + b.h * 0.5) >= sp_cy]
+        result.extend(_order_column_band(above))
+        result.append(sp)
+    result.extend(_order_column_band(remaining))
+    return result
 
 
 def segment_page(image: Image.Image, max_side: int = 2000, deskew: bool = True):
@@ -427,14 +677,25 @@ def segment_page(image: Image.Image, max_side: int = 2000, deskew: bool = True):
     else:
         work_image = image
 
-    pitch = estimate_line_pitch(binary)
-    binary = remove_rules(binary, pitch)
-    pitch = estimate_line_pitch(binary)
+    char_height = estimate_char_height(binary)
+    pitch = estimate_line_pitch(binary, char_height=char_height)
+    rule_scale = min(pitch, max(char_height * 2.0, 24.0))
+    binary = remove_rules(binary, rule_scale)
 
-    boxes = find_lines(binary, pitch)
-    boxes = split_tall(binary, boxes, pitch)
-    boxes = merge_overlapping(boxes, pitch)
-    boxes = reading_order(boxes, pitch)
+    char_height = estimate_char_height(binary)
+    pitch = estimate_line_pitch(binary, char_height=char_height)
+    stroke_scale = min(pitch, max(char_height * 1.65, 16.0))
+
+    boxes = find_lines(binary, pitch, char_height=char_height)
+    boxes = split_tall(binary, boxes, pitch, char_height=char_height)
+    gutters = detect_column_gutters(boxes, pitch, char_height=char_height)
+    boxes = merge_overlapping(
+        boxes,
+        pitch,
+        gutters=gutters,
+        max_gap=min(pitch * 1.8, stroke_scale * 2.4),
+    )
+    boxes = reading_order(boxes, pitch, gutters=gutters)
 
     # Map boxes from the downscaled working image back to page coordinates.
     inv = 1.0 / scale if scale > 0 else 1.0

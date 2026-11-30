@@ -1,24 +1,23 @@
 # -*- coding: utf-8 -*-
 """
-Ohr HaKsav - Interactive User Guide & Training Tutorial Dialog
-Provides comprehensive, illustrated documentation on studio features,
-offline OCR workflow, keyboard shortcuts, and detailed step-by-step
-instructions on training the AI handwriting memory engine and managing profiles.
+Ohr HaKsav - Interactive User Guide & Training Tutorial Dialog (v1.6)
+Provides accurate, theme-aware, bilingual (EN/HE) documentation on studio features,
+offline OCR workflow, keyboard shortcuts, and the Self-Learning Handwriting Studio.
 """
 
+import html
 import os
-import sys
 import webbrowser
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QTabWidget, QWidget, QTextBrowser, QLineEdit, QFrame,
-    QSizePolicy, QApplication
+    QTabWidget, QTextBrowser, QFrame
 )
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QIcon, QPixmap, QFont
+from PyQt6.QtGui import QIcon, QPixmap
 
+from core.resources import get_resource_path, get_app_version
 from ui.i18n import t, get_current_language
-from installer.setup_gui import get_resource_path
+from ui.theme import get_html_palette
 
 DOCS_ONLINE_URL = "https://github.com/aharonhakohen/ohr-haksav#readme"
 
@@ -27,10 +26,9 @@ class HelpTutorialDialog(QDialog):
     def __init__(self, parent=None, initial_tab: int = 0):
         super().__init__(parent)
         self.setWindowTitle(t("help_dialog_title"))
-        self.resize(840, 660)
+        self.resize(860, 680)
         self.setMinimumSize(700, 520)
 
-        # Set Window Icon
         ico_path = get_resource_path(os.path.join("assets", "ohr_haksav.ico"))
         if not os.path.exists(ico_path):
             ico_path = get_resource_path(os.path.join("assets", "ohr_haksav.png"))
@@ -38,7 +36,9 @@ class HelpTutorialDialog(QDialog):
             self.setWindowIcon(QIcon(ico_path))
 
         self.is_hebrew = (get_current_language() == "he")
-        self.setLayoutDirection(Qt.LayoutDirection.RightToLeft if self.is_hebrew else Qt.LayoutDirection.LeftToRight)
+        self.setLayoutDirection(
+            Qt.LayoutDirection.RightToLeft if self.is_hebrew else Qt.LayoutDirection.LeftToRight
+        )
 
         self._init_ui(initial_tab)
 
@@ -47,15 +47,9 @@ class HelpTutorialDialog(QDialog):
         main_layout.setContentsMargins(18, 16, 18, 16)
         main_layout.setSpacing(12)
 
-        # Header Bar
+        # Theme-friendly Header Card
         hdr_frame = QFrame()
-        hdr_frame.setStyleSheet("""
-            QFrame {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #1e293b, stop:1 #0f172a);
-                border-radius: 8px;
-                border: 1px solid #334155;
-            }
-        """)
+        hdr_frame.setProperty("role", "info_card")
         hdr_box = QHBoxLayout(hdr_frame)
         hdr_box.setContentsMargins(16, 12, 16, 12)
         hdr_box.setSpacing(14)
@@ -63,9 +57,12 @@ class HelpTutorialDialog(QDialog):
         logo_path = get_resource_path(os.path.join("assets", "ohr_haksav.png"))
         if os.path.exists(logo_path):
             lbl_logo = QLabel()
-            pix = QPixmap(logo_path).scaled(44, 44, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            pix = QPixmap(logo_path).scaled(
+                44, 44,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation
+            )
             lbl_logo.setPixmap(pix)
-            lbl_logo.setStyleSheet("background: transparent; border: none;")
             hdr_box.addWidget(lbl_logo)
 
         title_vbox = QVBoxLayout()
@@ -75,76 +72,48 @@ class HelpTutorialDialog(QDialog):
             "אור הכתב — מדריך למשתמש, הדרכה ואימון המערכת" if self.is_hebrew
             else "Ohr HaKsav — User Guide & Interactive Tutorial"
         )
-        lbl_hdr_title.setStyleSheet("font-size: 17px; font-weight: bold; color: #f8fafc; border: none; background: transparent;")
+        lbl_hdr_title.setProperty("role", "heading")
         title_vbox.addWidget(lbl_hdr_title)
 
         lbl_hdr_sub = QLabel(
-            "מדריך מקיף לסריקת מחברות, פיענוח כתב יד תורני, אימון בנק הזיכרון וניהול פרופילים אישיים" if self.is_hebrew
-            else "Comprehensive guide to digitizing handwritten Torah notes, training the AI memory engine, and profile management."
+            "מדריך מקיף לסריקת מחברות ו-PDF, פענוח עברי ודו-לשוני, אימון בנק הזיכרון וניהול פרופילים" if self.is_hebrew
+            else "Comprehensive guide to digitizing handwritten Torah notes & PDFs, bilingual OCR, and the Self-Learning Memory Studio."
         )
-        lbl_hdr_sub.setStyleSheet("font-size: 12px; color: #94a3b8; border: none; background: transparent;")
+        lbl_hdr_sub.setProperty("role", "muted")
+        lbl_hdr_sub.setStyleSheet("font-size: 12px;")
         title_vbox.addWidget(lbl_hdr_sub)
 
         hdr_box.addLayout(title_vbox)
         hdr_box.addStretch()
 
-        badge_offline = QLabel("100% Offline" if not self.is_hebrew else "אופליין מלא 100%")
-        badge_offline.setStyleSheet("""
-            QLabel {
-                background-color: #065f46;
-                color: #a7f3d0;
-                font-size: 11px;
-                font-weight: bold;
-                padding: 4px 10px;
-                border-radius: 12px;
-                border: 1px solid #10b981;
-            }
-        """)
+        ver_str = get_app_version()
+        badge_offline = QLabel(
+            f"v{ver_str} • אופליין מלא 100%" if self.is_hebrew else f"v{ver_str} • 100% Offline"
+        )
+        badge_offline.setProperty("role", "success")
+        badge_offline.setStyleSheet("font-size: 12px; font-weight: bold;")
         hdr_box.addWidget(badge_offline)
 
         main_layout.addWidget(hdr_frame)
 
-        # Tab Widget
+        # Tab Widget — styled cleanly by global Light/Dark QSS
         self.tabs = QTabWidget()
-        self.tabs.setStyleSheet("""
-            QTabWidget::pane {
-                border: 1px solid #cbd5e1;
-                border-radius: 6px;
-                background-color: #ffffff;
-                top: -1px;
-            }
-            QTabBar::tab {
-                background: #f1f5f9;
-                color: #334155;
-                font-weight: 600;
-                font-size: 12px;
-                padding: 8px 16px;
-                border: 1px solid #cbd5e1;
-                border-bottom: none;
-                border-top-left-radius: 5px;
-                border-top-right-radius: 5px;
-                margin-right: 2px;
-            }
-            QTabBar::tab:selected {
-                background: #ffffff;
-                color: #1e3a8a;
-                border-bottom: 2px solid #2563eb;
-            }
-            QTabBar::tab:hover:!selected {
-                background: #e2e8f0;
-            }
-        """)
 
-        # Add 5 Specialized Tabs
         self.browser_quickstart = QTextBrowser()
         self.browser_training = QTextBrowser()
         self.browser_tools = QTextBrowser()
         self.browser_shortcuts = QTextBrowser()
         self.browser_offline = QTextBrowser()
 
-        for b in [self.browser_quickstart, self.browser_training, self.browser_tools, self.browser_shortcuts, self.browser_offline]:
+        for b in [
+            self.browser_quickstart,
+            self.browser_training,
+            self.browser_tools,
+            self.browser_shortcuts,
+            self.browser_offline,
+        ]:
             b.setOpenExternalLinks(True)
-            b.setStyleSheet("border: none; background: #ffffff; color: #1e293b; padding: 12px;")
+            b.setFrameShape(QFrame.Shape.NoFrame)
 
         self._populate_tabs_content()
 
@@ -163,60 +132,19 @@ class HelpTutorialDialog(QDialog):
         bottom_bar = QHBoxLayout()
         bottom_bar.setSpacing(10)
 
-        # Action: Jump into Memory Studio
         self.btn_open_memory = QPushButton(t("help_btn_open_memory"))
-        self.btn_open_memory.setStyleSheet("""
-            QPushButton {
-                background-color: #0f766e;
-                color: #ffffff;
-                font-weight: bold;
-                font-size: 12px;
-                padding: 6px 16px;
-                border-radius: 5px;
-                border: none;
-            }
-            QPushButton:hover {
-                background-color: #0d9488;
-            }
-        """)
+        self.btn_open_memory.setObjectName("btn_success")
         self.btn_open_memory.clicked.connect(self._handle_open_memory)
         bottom_bar.addWidget(self.btn_open_memory)
 
-        # Action: View Online Docs
         btn_online = QPushButton("🌐 " + ("תיעוד מקוון" if self.is_hebrew else "Online Docs"))
-        btn_online.setStyleSheet("""
-            QPushButton {
-                background-color: transparent;
-                color: #2563eb;
-                font-size: 12px;
-                padding: 5px 12px;
-                border: 1px solid #bfdbfe;
-                border-radius: 5px;
-            }
-            QPushButton:hover {
-                background-color: #eff6ff;
-            }
-        """)
         btn_online.clicked.connect(lambda: webbrowser.open(DOCS_ONLINE_URL))
         bottom_bar.addWidget(btn_online)
 
         bottom_bar.addStretch()
 
         btn_close = QPushButton(t("help_btn_close"))
-        btn_close.setStyleSheet("""
-            QPushButton {
-                background-color: #3b82f6;
-                color: white;
-                font-weight: bold;
-                font-size: 12px;
-                padding: 6px 20px;
-                border-radius: 5px;
-                border: none;
-            }
-            QPushButton:hover {
-                background-color: #2563eb;
-            }
-        """)
+        btn_close.setObjectName("btn_primary")
         btn_close.clicked.connect(self.accept)
         bottom_bar.addWidget(btn_close)
 
@@ -229,343 +157,361 @@ class HelpTutorialDialog(QDialog):
             parent.open_dictionary_manager()
 
     def _populate_tabs_content(self):
+        pal = get_html_palette(widget=self.parent() or self)
+        ver = html.escape(get_app_version())
         if self.is_hebrew:
-            self._populate_hebrew_content()
+            self._populate_hebrew_content(pal, ver)
         else:
-            self._populate_english_content()
+            self._populate_english_content(pal, ver)
 
-    def _populate_english_content(self):
+    def _kbd_style(self, p: dict) -> str:
+        return (
+            f"background-color: {p['code_bg']}; color: {p['code_text']}; "
+            f"border: 1px solid {p['card_border']}; border-radius: 3px; "
+            f"padding: 1px 5px; font-family: Consolas, monospace; font-size: 12px;"
+        )
+
+    def _populate_english_content(self, p: dict, ver: str):
+        kbd = self._kbd_style(p)
+        code = f"background-color: {p['code_bg']}; color: {p['code_text']}; padding: 1px 4px; border-radius: 3px;"
+
         # 1. Quick Start
-        self.browser_quickstart.setHtml("""
-        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.6; color: #1e293b;">
-            <h2 style="color: #1e3a8a; margin-top: 0;">🚀 3-Step Quick Start Workflow</h2>
-            <p><b>Ohr HaKsav (אור הכתב)</b> is engineered to turn handwritten Torah notebook pages and shiurim into editable, beautifully formatted digital documents with zero cloud dependencies.</p>
-            
+        self.browser_quickstart.setHtml(f"""
+        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.65; color: {p['text']};">
+            <h2 style="color: {p['heading']}; margin-top: 0;">🚀 3-Step Quick Start Workflow</h2>
+            <p><b>Ohr HaKsav (אור הכתב)</b> turns handwritten Torah notebooks, looseleaf shiur notes, and multi-page PDFs into editable, formatted digital documents — <b>100% offline</b>.</p>
+
             <table style="width: 100%; border-collapse: separate; border-spacing: 0 10px;">
                 <tr>
-                    <td style="width: 48px; vertical-align: top;">
-                        <div style="background-color: #2563eb; color: white; width: 36px; height: 36px; border-radius: 18px; text-align: center; line-height: 36px; font-weight: bold; font-size: 16px;">1</div>
+                    <td style="width: 44px; vertical-align: top;">
+                        <div style="background-color: #2563eb; color: #ffffff; width: 34px; height: 34px; border-radius: 17px; text-align: center; line-height: 34px; font-weight: bold; font-size: 15px;">1</div>
                     </td>
-                    <td style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px;">
-                        <b style="font-size: 14px; color: #0f172a;">Attach Your Notes (Ctrl+O)</b><br>
-                        Click <b>📁 Add Pages</b> or drag & drop photo files directly onto the left sidebar. Supported formats include JPG, PNG, WEBP, and TIFF. You can load an entire notebook at once.
-                    </td>
-                </tr>
-                <tr>
-                    <td style="width: 48px; vertical-align: top;">
-                        <div style="background-color: #059669; color: white; width: 36px; height: 36px; border-radius: 18px; text-align: center; line-height: 36px; font-weight: bold; font-size: 16px;">2</div>
-                    </td>
-                    <td style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px;">
-                        <b style="font-size: 14px; color: #0f172a;">Run Neural OCR (F5 or Shift+F5)</b><br>
-                        Click <b>⚡ Scan</b> to transcribe the active page, or choose <i>Scan All Pages</i> to transcribe the whole notebook in one click. The neural engine analyzes cursive Ashkenazi and Sefardi handwriting 100% offline.
+                    <td style="background-color: {p['card_bg']}; border: 1px solid {p['card_border']}; border-radius: 8px; padding: 12px;">
+                        <b style="font-size: 14px; color: {p['subheading']};">Attach Photos or Multi-Page PDFs (Ctrl+O)</b><br>
+                        Click <b>📁 Add Pages</b> or drag &amp; drop photos/PDFs directly onto the window. Supported formats: <b>PDF, JPG, PNG, WEBP, TIFF, BMP</b>. Open two-page spreads can be split in Hebrew order (Right → Left) with <b>📖 Split 2-Pg</b>.
                     </td>
                 </tr>
                 <tr>
-                    <td style="width: 48px; vertical-align: top;">
-                        <div style="background-color: #d97706; color: white; width: 36px; height: 36px; border-radius: 18px; text-align: center; line-height: 36px; font-weight: bold; font-size: 16px;">3</div>
+                    <td style="width: 44px; vertical-align: top;">
+                        <div style="background-color: #059669; color: #ffffff; width: 34px; height: 34px; border-radius: 17px; text-align: center; line-height: 34px; font-weight: bold; font-size: 15px;">2</div>
                     </td>
-                    <td style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px;">
-                        <b style="font-size: 14px; color: #0f172a;">Proofread & Export (Ctrl+E)</b><br>
-                        Review the transcription side-by-side with your original handwriting in the right-to-left editor. Make quick corrections, then export to <b>Microsoft Word (.docx)</b> with clean formatting or <b>Plain Text (.txt)</b>.
+                    <td style="background-color: {p['card_bg']}; border: 1px solid {p['card_border']}; border-radius: 8px; padding: 12px;">
+                        <b style="font-size: 14px; color: {p['subheading']};">Choose Language &amp; Run Offline OCR (F5 / Shift+F5)</b><br>
+                        Pick <b>🌐 Hebrew</b>, <b>🌐 Hebrew + English</b> (reads mixed lines together), or <b>🌐 English</b> on the toolbar. Click <b>⚡ Scan</b> for the active page or <i>Scan All Unscanned Pages</i> for batch mode — you can cancel anytime with <b>⏹ Cancel Scan</b>.
+                    </td>
+                </tr>
+                <tr>
+                    <td style="width: 44px; vertical-align: top;">
+                        <div style="background-color: #d97706; color: #ffffff; width: 34px; height: 34px; border-radius: 17px; text-align: center; line-height: 34px; font-weight: bold; font-size: 15px;">3</div>
+                    </td>
+                    <td style="background-color: {p['card_bg']}; border: 1px solid {p['card_border']}; border-radius: 8px; padding: 12px;">
+                        <b style="font-size: 14px; color: {p['subheading']};">Proofread, Teach &amp; Export (Ctrl+L / Ctrl+E)</b><br>
+                        Press <span style="{kbd}">F8</span> to jump between uncertain lines, fix misread words (or right-click any word to teach it instantly), review rules in <b>🎓 Save &amp; Learn</b>, and export to <b>Microsoft Word (.docx)</b> (including Two-Column Sefer layout) or <b>Plain Text (.txt)</b>.
                     </td>
                 </tr>
             </table>
 
-            <div style="background-color: #eff6ff; border-left: 4px solid #3b82f6; padding: 10px 14px; border-radius: 4px; margin-top: 15px;">
-                <b>💡 Pro Tip for Best OCR Accuracy:</b> Ensure photos are well-lit, laid flat, and right-side up. If your photo is sideways, press <kbd>Ctrl+]</kbd> to rotate it clockwise before scanning. If the ink is faint, press <kbd>Ctrl+I</kbd> to activate the Ink Enhancer!
+            <div style="background-color: {p['callout_bg']}; border-left: 4px solid {p['callout_border']}; padding: 10px 14px; border-radius: 4px; margin-top: 12px;">
+                <b>💡 Pro Tip:</b> Hold <span style="{kbd}">Ctrl</span> + Mouse Wheel to zoom the image (plain wheel scrolls vertically). Use <span style="{kbd}">Ctrl+R</span> to draw a lasso box around a margin note (<i>hagahah</i>) and scan just that region!
             </div>
         </div>
         """)
 
         # 2. Training the System
-        self.browser_training.setHtml("""
-        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.6; color: #1e293b;">
-            <h2 style="color: #0f766e; margin-top: 0;">🧠 Training the System & Handwriting Memory</h2>
-            <p>Everyone's Hebrew cursive is unique — looped <i>Lamed</i>s, open <i>Mem</i>s, or custom shorthands. Ohr HaKsav features an adaptive <b>Self-Learning Memory Engine</b> that learns from your proofreading so it never repeats the same mistake twice!</p>
-            
-            <h3 style="color: #0f172a; margin-bottom: 6px;">How Training Works in 3 Easy Steps:</h3>
+        self.browser_training.setHtml(f"""
+        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.65; color: {p['text']};">
+            <h2 style="color: {p['success']}; margin-top: 0;">🧠 Self-Learning Handwriting Memory Studio</h2>
+            <p>Every scribe writes unique cursive strokes and personal abbreviations. Ohr HaKsav's <b>Memory Studio</b> learns cleanly from your proofreading — always keeping you 100% in control of what gets saved.</p>
+
+            <h3 style="color: {p['subheading']}; margin-bottom: 6px;">4 Easy Ways to Teach Your Handwriting Profile:</h3>
             <ol style="padding-left: 20px;">
-                <li style="margin-bottom: 8px;"><b>Proofread in the Editor:</b> When OCR misreads a handwritten word (for example, reading <code>בדש</code> instead of <code>בס"ד</code>, or <code>חשה</code> instead of <code>משה</code>), simply edit the text in the right pane to the correct spelling.</li>
-                <li style="margin-bottom: 8px;"><b>Click '💾 Save & Learn Mistakes' (<kbd>Ctrl+L</kbd>):</b> The learning engine instantly compares the raw OCR output against your corrected text across all modified pages, automatically extracts every fix, and records the learning pairs into your active handwriting profile.</li>
-                <li style="margin-bottom: 8px;"><b>Automatic Future Correction:</b> The next time you scan this writer's notes, the system automatically replaces those OCR mistakes before displaying the text! The green badge at the bottom right will show how many rules were applied.</li>
-                <li style="margin-bottom: 8px;"><b>Smart Close & Export Protection:</b> Never worry about forgetting to save your corrections! If you close the app or export your notes to Word while unlearned corrections exist, Ohr HaKsav automatically protects your work by prompting you or automatically saving all corrections into your memory profile!</li>
+                <li style="margin-bottom: 8px;"><b>Review &amp; Save Proofreading Fixes (<span style="{kbd}">Ctrl+L</span>):</b> Edit any misread words in the editor, then click <b>🎓 Save &amp; Learn</b>. The review dialog shows only your <i>new</i> edits with surrounding sentence context, lets you confirm the target profile, uncheck one-time rewrites, and check <b>⚡ Also apply these fixes to other scanned pages now</b> to update the rest of your notebook in milliseconds!</li>
+                <li style="margin-bottom: 8px;"><b>Right-Click Instant Teach:</b> Highlight any misread word in the editor, right-click, and choose <b>🎓 Teach OCR Correction for Selection...</b> to save the rule and fix all occurrences in 1 step.</li>
+                <li style="margin-bottom: 8px;"><b>Learn Inside Find &amp; Replace (<span style="{kbd}">Ctrl+H</span>):</b> Check <b>🎓 Also learn as OCR rule</b> while replacing a recurring typo across a page or entire notebook.</li>
+                <li style="margin-bottom: 8px;"><b>Quick Add &amp; Inline Edit in Memory Studio (<span style="{kbd}">Ctrl+M</span>):</b> Add rules directly from the Quick Add bar, double-click any cell to edit inline, filter between <i>My Learned Rules</i> and <i>Built-in Defaults</i>, or select multiple rows to delete.</li>
             </ol>
 
-            <h3 style="color: #0f172a; margin-top: 18px; margin-bottom: 6px;">Working with Handwriting Profiles:</h3>
-            <p>Different writers have distinct penmanship. You can keep rules separated and organized using <b>Profiles</b>:</p>
+            <h3 style="color: {p['subheading']}; margin-top: 16px; margin-bottom: 6px;">Inspect, Undo &amp; Roll Back Anytime:</h3>
             <ul>
-                <li><b>Switching Profiles:</b> Click the Profile dropdown on the top toolbar (e.g. <code>👤 General (Default)</code>) to select or create a new profile.</li>
-                <li><b>Multiple Writers:</b> Create separate profiles such as <i>"Rav's Shiur"</i>, <i>"Chavrusa Notes"</i>, or <i>"Self"</i>.</li>
-                <li><b>Rule Stacking:</b> In the Profile Manager, you can check multiple profiles simultaneously to combine their learned rules!</li>
+                <li><b>Clickable Auto-Fixes Pill:</b> Whenever rules auto-correct text on a page, click the green <b>✨ N auto-fixes ▾</b> pill above the editor to see exact <span style="{code}">OCR Read → Auto-Corrected</span> pairs and click <b>↩ Undo &amp; Disable</b> on any unwanted rule in 1 click!</li>
+                <li><b>🕘 History &amp; Undo Tab:</b> Open <b>Memory Studio (<span style="{kbd}">Ctrl+M</span>) → History &amp; Undo</b> to inspect recent learning sessions and revert the entire last batch with <b>↩ Undo Last Learning Session</b>.</li>
+                <li><b>Zero Silent Surprises:</b> Exporting or closing never saves unreviewed rules behind your back — you always get a clean review or <i>Skip Learning</i> choice.</li>
             </ul>
 
-            <h3 style="color: #0f172a; margin-top: 18px; margin-bottom: 6px;">The Handwriting Memory Studio (<kbd>Ctrl+M</kbd>):</h3>
-            <p>Click the <b>🧠 Memory</b> button on the toolbar or press <kbd>Ctrl+M</kbd> to open the full Memory Studio where you can:</p>
-            <ul>
-                <li><b>Browse & Filter:</b> View all stored mistake replacement pairs, search by original or corrected word.</li>
-                <li><b>Add Custom Rules:</b> Manually create new replacement pairs without needing to scan first.</li>
-                <li><b>Export & Backup:</b> Export your learned profile as a <code>.json</code> file to share with other rebbeim or backup your computer.</li>
-                <li><b>Import:</b> Load shared profile packages from other users.</li>
-            </ul>
-
-            <h3 style="color: #0f172a; margin-top: 18px; margin-bottom: 6px;">Torah Abbreviations & Roshei Teivot (<kbd>Ctrl+Shift+A</kbd>):</h3>
-            <p>Ohr HaKsav has a pre-loaded lexicon of over 50 common Talmudic ראשי תיבות (e.g. רמב"ם, רש"י, תוס', נפק"מ, קמ"ל, עכ"ל). In the editor, click <b>Torah Abbreviations</b> to expand acronyms into their full wording automatically!</p>
+            <h3 style="color: {p['subheading']}; margin-top: 16px; margin-bottom: 6px;">Multi-Scribe Profiles &amp; Rule Stacking:</h3>
+            <p>Create separate profiles (e.g., <i>"Rebbe's Shiur"</i>, <i>"Chavrusa"</i>, <i>"Personal Notes"</i>) from the toolbar profile dropdown. In <b>Memory Studio → Profiles &amp; Scribes</b>, check <b>Stack in OCR</b> to combine multiple profiles simultaneously (shown as <span style="{code}">(+1)</span> on the profile button).</p>
         </div>
         """)
 
         # 3. Studio Tools
-        self.browser_tools.setHtml("""
-        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.6; color: #1e293b;">
-            <h2 style="color: #1e3a8a; margin-top: 0;">🛠️ Studio Tools & Interface Guide</h2>
-            <p>The workspace is split into three responsive panes designed for fast, high-volume document transcription:</p>
+        self.browser_tools.setHtml(f"""
+        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.65; color: {p['text']};">
+            <h2 style="color: {p['heading']}; margin-top: 0;">🛠️ Studio Tools &amp; Interface Guide</h2>
 
-            <h3 style="color: #0f172a; margin-bottom: 6px;">1. Sidebar (Notebook Pages)</h3>
+            <h3 style="color: {p['subheading']}; margin-bottom: 6px;">1. Notebook Pages Sidebar</h3>
             <ul>
-                <li><b>Page List:</b> Displays all attached pages with live status badges (<i>Scanned</i>, <i>Pending</i>).</li>
-                <li><b>Add / Delete:</b> Add single or multiple images, or remove selected pages.</li>
-                <li><b>Reordering:</b> Click any page to instantly switch the viewer and editor to that page.</li>
+                <li><b>Multi-Format Support:</b> Load images or multi-page PDFs (automatically rendered into crisp high-DPI pages).</li>
+                <li><b>Drag-and-Drop Reordering:</b> Reorder pages with drag-and-drop or the ▲/▼ buttons; remove a page safely with confirmation.</li>
+                <li><b>Notebook Projects (.ksav):</b> Save and reopen full multi-page projects (<span style="{kbd}">Ctrl+Alt+S</span> / <span style="{kbd}">Ctrl+Shift+O</span>) including page order, edits, and linked handwriting profile.</li>
             </ul>
 
-            <h3 style="color: #0f172a; margin-top: 16px; margin-bottom: 6px;">2. High-Resolution Document Viewer</h3>
+            <h3 style="color: {p['subheading']}; margin-top: 14px; margin-bottom: 6px;">2. High-Resolution Document Viewer</h3>
             <ul>
-                <li><b>Automatic Desk Trimming:</b> If you photograph notebook paper resting on a dark desk, Ohr HaKsav automatically crops away the table borders before OCR begins!</li>
-                <li><b>Rotation Controls (<kbd>Ctrl+]</kbd> / <kbd>Ctrl+[</kbd>):</b> Rotate 90° clockwise or counter-clockwise.</li>
-                <li><b>Ink Enhancer / Contrast (<kbd>Ctrl+I</kbd>):</b> Boosts faint pencil or light ink against ruled notebook lines, significantly improving recognition accuracy on worn pages.</li>
-                <li><b>Zoom & Pan:</b> Use mouse wheel or <kbd>Ctrl++</kbd> / <kbd>Ctrl+-</kbd> to zoom into fine details, or <kbd>Ctrl+0</kbd> to fit to window.</li>
+                <li><b>Automatic Looseleaf &amp; Desk Cleaning:</b> Flattens tilted pages on dark desks and cleans binder holes, red margin lines, and pale blue ruled lines automatically.</li>
+                <li><b>Region Lasso (<span style="{kbd}">Ctrl+R</span>):</b> Toggle <b>✂ Region</b> and drag a rectangle around a margin note (<i>hagahah</i>) or paragraph to OCR just that area and insert it at your cursor (press <span style="{kbd}">Esc</span> to cancel).</li>
+                <li><b>Two-Page Spread Splitter (📖 Split 2-Pg):</b> Splits an open notebook photo into Right Page → Left Page (Hebrew reading order).</li>
+                <li><b>Ink Enhancer (<span style="{kbd}">Ctrl+I</span>), Fit &amp; Fit Width:</b> Boost faint pencil contrast, view live zoom %, fit whole page (<span style="{kbd}">Ctrl+0</span>) or fit page width.</li>
+                <li><b>Synchronized Line Highlights:</b> Click any blue line box on the photo to jump to that line in the editor (and vice versa).</li>
             </ul>
 
-            <h3 style="color: #0f172a; margin-top: 16px; margin-bottom: 6px;">3. Proofreader & Text Editor (RTL)</h3>
+            <h3 style="color: {p['subheading']}; margin-top: 14px; margin-bottom: 6px;">3. Proofreader &amp; Bilingual Text Editor</h3>
             <ul>
-                <li><b>Right-to-Left (RTL) Native:</b> Full bidirectional editing with proper Hebrew cursor navigation and vowel support.</li>
-                <li><b>Quick Torah Headers:</b> One-click insertion of <code>בס"ד</code> or <code>בעז"ה</code> at the top of your document.</li>
-                <li><b>Rashi Font Toggle:</b> Switch the editor typography to traditional <i>Ktav Rashi</i> font to match classic Torah commentators.</li>
-                <li><b>Live Word & Line Statistics:</b> Press <kbd>Ctrl+Shift+S</kbd> to display live word, character, and line count indicators.</li>
+                <li><b>Auto RTL / LTR Direction:</b> Native Hebrew RTL editing automatically switches to LTR when <b>🌐 English</b> OCR mode is selected.</li>
+                <li><b>Low-Confidence Line Jump (<span style="{kbd}">F8</span>):</b> Amber highlights mark lower-confidence OCR lines so you can proofread the trickiest lines first.</li>
+                <li><b>Inline Find &amp; Replace (<span style="{kbd}">Ctrl+F</span> / <span style="{kbd}">Ctrl+H</span>):</b> Search &amp; replace on the current page (with full <span style="{kbd}">Ctrl+Z</span> undo) or across every page in the notebook, plus 1-click rule learning.</li>
+                <li><b>Quick Torah Abbreviations Bar:</b> Instant insertion of common Roshei Teivot (<span style="{code}">בס"ד</span>, <span style="{code}">רש"י</span>, <span style="{code}">תוס'</span>, and categorized menus).</li>
+                <li><b>Word Export Layouts (<span style="{kbd}">Ctrl+E</span>):</b> Export Standard Single-Column, Continuous Flow, or Two-Column Sefer / Kuntres (<span style="{code}">טורים</span>) documents.</li>
             </ul>
         </div>
         """)
 
         # 4. Shortcuts
-        self.browser_shortcuts.setHtml("""
-        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.6; color: #1e293b;">
-            <h2 style="color: #1e3a8a; margin-top: 0;">⌨️ Complete Keyboard Shortcuts Reference</h2>
-            <p>Speed up your workflow using these standard keyboard shortcuts:</p>
-            
-            <table style="width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px;">
+        rows = [
+            ("Add Pages / PDFs", "Ctrl+O", "Attach photos or multi-page PDF documents"),
+            ("Open / Save Project (.ksav)", "Ctrl+Shift+O / Ctrl+Alt+S", "Open or save a full notebook project"),
+            ("Scan Active Page", "F5", "Run offline neural OCR on the selected page"),
+            ("Scan All Unscanned Pages", "Shift+F5", "Batch scan all remaining pages in background"),
+            ("Re-scan All Pages", "Ctrl+Shift+F5", "Re-scan every page from scratch with current settings"),
+            ("Scan Drawn Region (Lasso)", "Ctrl+R (Esc cancels)", "Draw a box around a margin note or paragraph to OCR"),
+            ("Save & Learn Corrections", "Ctrl+L", "Review & save proofreading fixes to your profile"),
+            ("Memory Studio", "Ctrl+M", "Manage rules, profiles, history/undo & backups"),
+            ("Find / Find & Replace", "Ctrl+F / Ctrl+H", "Open inline search & replace (page or whole notebook)"),
+            ("Next Uncertain Line", "F8", "Jump to next amber-highlighted low-confidence line"),
+            ("Export to Word (.docx)", "Ctrl+E", "Export formatted RTL or Two-Column Sefer document"),
+            ("Export to Plain Text (.txt)", "Ctrl+S", "Save UTF-8 plain text file"),
+            ("Toggle Ink Enhancer", "Ctrl+I", "Boost faint pencil or light ink contrast"),
+            ("Rotate CW / CCW", "Ctrl+] / Ctrl+[", "Rotate current page 90° clockwise or counter-clockwise"),
+            ("Zoom In / Out / Fit", "Ctrl++ / Ctrl+- / Ctrl+0", "Zoom image (or Ctrl+Mouse Wheel to zoom)"),
+            ("Remove Selected Page", "Delete (in page list)", "Remove selected page (scoped to sidebar list)"),
+            ("Toggle Dark / Light Theme", "Ctrl+T", "Switch between high-contrast Light and Dark themes"),
+            ("Toggle Live Stats Bar", "Ctrl+Shift+S", "Show/hide word, character, and unlearned edit counters"),
+            ("Check for Updates", "Ctrl+U", "Open update checker & offline share settings"),
+            ("User Guide & Tutorial", "F1", "Open this interactive user guide"),
+        ]
+        tr_html = ""
+        for idx, (act, sc, desc) in enumerate(rows):
+            bg = p["table_alt_bg"] if idx % 2 else p["bg"]
+            tr_html += (
+                f"<tr style='background-color: {bg};'>"
+                f"<td style='padding: 7px 10px; border: 1px solid {p['table_border']};'><b>{html.escape(act)}</b></td>"
+                f"<td style='padding: 7px 10px; border: 1px solid {p['table_border']};'><span style='{kbd}'>{html.escape(sc)}</span></td>"
+                f"<td style='padding: 7px 10px; border: 1px solid {p['table_border']};'>{html.escape(desc)}</td>"
+                f"</tr>"
+            )
+
+        self.browser_shortcuts.setHtml(f"""
+        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.55; color: {p['text']};">
+            <h2 style="color: {p['heading']}; margin-top: 0;">⌨️ Complete Keyboard Shortcuts Reference</h2>
+            <table style="width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px;">
                 <thead>
-                    <tr style="background-color: #f1f5f9; text-align: left;">
-                        <th style="padding: 8px 12px; border: 1px solid #cbd5e1; width: 35%;">Action</th>
-                        <th style="padding: 8px 12px; border: 1px solid #cbd5e1; width: 25%;">Shortcut</th>
-                        <th style="padding: 8px 12px; border: 1px solid #cbd5e1;">Description</th>
+                    <tr style="background-color: {p['table_hdr_bg']}; text-align: left;">
+                        <th style="padding: 8px 10px; border: 1px solid {p['table_border']}; width: 32%;">Action</th>
+                        <th style="padding: 8px 10px; border: 1px solid {p['table_border']}; width: 26%;">Shortcut</th>
+                        <th style="padding: 8px 10px; border: 1px solid {p['table_border']};">Description</th>
                     </tr>
                 </thead>
-                <tbody>
-                    <tr><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>Add Pages</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+O</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Attach photos or scans</td></tr>
-                    <tr style="background-color: #f8fafc;"><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>Scan Active Page</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>F5</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Run offline neural OCR on selected page</td></tr>
-                    <tr><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>Scan All Pages</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Shift+F5</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Batch process entire notebook</td></tr>
-                    <tr style="background-color: #f8fafc;"><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>Save & Learn Mistakes</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+L</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Train memory bank with your fixes</td></tr>
-                    <tr><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>Memory Studio</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+M</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Manage learned rules and profiles</td></tr>
-                    <tr style="background-color: #f8fafc;"><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>Export to Word (.docx)</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+E</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Save formatted Word document</td></tr>
-                    <tr><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>Export to Text (.txt)</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+S</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Save UTF-8 plain text file</td></tr>
-                    <tr style="background-color: #f8fafc;"><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>Toggle Contrast / Ink</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+I</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Boost faint ink against paper lines</td></tr>
-                    <tr><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>Rotate Clockwise</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+]</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Rotate image 90 degrees CW</td></tr>
-                    <tr style="background-color: #f8fafc;"><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>Rotate Counter-CW</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+[</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Rotate image 90 degrees CCW</td></tr>
-                    <tr><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>Fit to Window</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+0</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Reset zoom to fit image pane</td></tr>
-                    <tr style="background-color: #f8fafc;"><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>Toggle Dark/Light Theme</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+T</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Switch visual color scheme</td></tr>
-                    <tr><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>Toggle Live Stats Bar</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+Shift+S</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Show/hide words & line counter</td></tr>
-                    <tr style="background-color: #f8fafc;"><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>Check for Updates</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+U</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Open in-app update checker</td></tr>
-                    <tr><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>User Guide & Tutorial</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>F1</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">Open this interactive help dialog</td></tr>
-                </tbody>
+                <tbody>{tr_html}</tbody>
             </table>
         </div>
         """)
 
-        # 5. Offline & Domain
-        self.browser_offline.setHtml("""
-        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.6; color: #1e293b;">
-            <h2 style="color: #059669; margin-top: 0;">🌐 100% Offline Privacy & Network Administration</h2>
-            
-            <h3 style="color: #0f172a; margin-bottom: 6px;">Zero Cloud Dependencies & Total Data Security</h3>
-            <p>Ohr HaKsav is architected specifically for sensitive Torah manuscripts, private chiddushim, and air-gapped Yeshiva environments:</p>
+        # 5. Offline & Privacy
+        self.browser_offline.setHtml(f"""
+        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.65; color: {p['text']};">
+            <h2 style="color: {p['success']}; margin-top: 0;">🌐 100% Offline Privacy &amp; Domain Administration</h2>
+
+            <h3 style="color: {p['subheading']}; margin-bottom: 6px;">Zero Cloud Dependencies &amp; Total Data Security</h3>
+            <p>Ohr HaKsav is built for private Torah manuscripts, chiddushim, and air-gapped Yeshiva computer labs:</p>
             <ul>
-                <li><b>Local Execution:</b> The PyTorch neural network, lexicon tokenizers, and database run 100% locally on your machine's CPU.</li>
-                <li><b>No Telemetry / No Tracking:</b> No personal data, photos, transcriptions, or mistake memory pairs are ever sent over the network.</li>
-                <li><b>Isolated User Data:</b> All personal handwriting profiles and learned mistakes are stored safely in your user roaming profile at <code>%APPDATA%\\OhrHaKsav</code>, meaning upgrading or uninstalling application files never touches your data.</li>
+                <li><b>Local Execution:</b> Both the Hebrew PyTorch neural model and the offline English OCR engine run 100% locally on your computer's CPU.</li>
+                <li><b>Strict Air-Gap / Zero-Network Mode:</b> Enable <i>Strict Air-Gap Policy</i> in <b>Help → Check for Updates → Settings</b> (or set <span style="{code}">OHR_HAKSAV_OFFLINE_ONLY=1</span>) to disable all outbound internet checks completely (TAG / filter safe).</li>
+                <li><b>Privacy Wipe:</b> On shared lab computers, use <b>File → Privacy Wipe</b> to clear active pages, session drafts, and cached PDF/split images while preserving saved profiles.</li>
+                <li><b>Isolated User Data:</b> Profiles and settings live in <span style="{code}">%APPDATA%\\OhrHaKsav</span>, so upgrades never touch your personal memory banks.</li>
             </ul>
 
-            <h3 style="color: #0f172a; margin-top: 18px; margin-bottom: 6px;">Windows Server Domain & Institutional Deployment</h3>
-            <p>For network administrators managing computer labs, yeshiva servers, or teachers center workstations:</p>
+            <h3 style="color: {p['subheading']}; margin-top: 16px; margin-bottom: 6px;">Windows Server Domain &amp; Institutional Updates</h3>
             <ul>
-                <li><b>Pre-Flight Internet Check:</b> The updater performs an instant socket test (<10ms). On machines without Internet, it immediately falls back to offline mode without freezing.</li>
-                <li><b>UNC Network Share Updates:</b> In <i>Update Source & Settings</i>, configure a shared domain folder (e.g. <code>\\\\fileserver\\Installs\\OhrHaKsav</code>). When you drop <code>version.json</code> and <code>OhrHaKsav_Setup_v1.4.4.exe</code> into this share, all network workstations can detect and install updates locally with zero external internet traffic!</li>
-                <li><b>Silent Background Polling:</b> The app quietly checks for updates on launch without disrupting teachers or students.</li>
+                <li><b>UNC Network Share Updates:</b> Configure a shared folder (e.g. <span style="{code}">\\\\fileserver\\Installs\\OhrHaKsav</span>) containing <span style="{code}">version.json</span> and <span style="{code}">OhrHaKsav_Setup_v{ver}.exe</span> (or a lightweight delta patch zip). Workstations verify SHA-256 integrity and install locally with zero internet traffic.</li>
+                <li><b>Windows 11 Domain Start Menu Repair:</b> Use <b>Help → Add / Repair Windows Start Menu Shortcut</b> on domain PCs with Folder Redirection.</li>
             </ul>
         </div>
         """)
 
-    def _populate_hebrew_content(self):
+    def _populate_hebrew_content(self, p: dict, ver: str):
+        kbd = self._kbd_style(p)
+        code = f"background-color: {p['code_bg']}; color: {p['code_text']}; padding: 1px 4px; border-radius: 3px;"
+
         # 1. צעדים ראשונים
-        self.browser_quickstart.setHtml("""
-        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.7; color: #1e293b; direction: rtl; text-align: right;">
-            <h2 style="color: #1e3a8a; margin-top: 0;">🚀 3 צעדים מהירים לפענוח ועריכת מחברות</h2>
-            <p><b>אור הכתב</b> תוכנן במיוחד עבור לומדי תורה, מגידי שיעורים, רבנים ומחברי ספרים כדי להפוך מחברות שיעורים ודפי חידושי תורה בכתב יד לקבצים דיגיטליים ערוכים ומסודרים — 100% אופליין ללא תלות באינטרנט.</p>
-            
+        self.browser_quickstart.setHtml(f"""
+        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.7; color: {p['text']}; direction: rtl; text-align: right;">
+            <h2 style="color: {p['heading']}; margin-top: 0;">🚀 3 צעדים מהירים לפענוח ועריכת מחברות</h2>
+            <p><b>אור הכתב</b> הופך מחברות שיעורים, דפי חידושי תורה וקבצי PDF מרובי עמודים למסמכים דיגיטליים ערוכים — <b>100% אופליין</b> ללא תלות באינטרנט.</p>
+
             <table style="width: 100%; border-collapse: separate; border-spacing: 0 10px;">
                 <tr>
-                    <td style="width: 48px; vertical-align: top;">
-                        <div style="background-color: #2563eb; color: white; width: 36px; height: 36px; border-radius: 18px; text-align: center; line-height: 36px; font-weight: bold; font-size: 16px;">1</div>
+                    <td style="width: 44px; vertical-align: top;">
+                        <div style="background-color: #2563eb; color: #ffffff; width: 34px; height: 34px; border-radius: 17px; text-align: center; line-height: 34px; font-weight: bold; font-size: 15px;">1</div>
                     </td>
-                    <td style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px;">
-                        <b style="font-size: 14px; color: #0f172a;">הוספת דפי המחברת (Ctrl+O)</b><br>
-                        לחצו על <b>📁 הוסף דפים</b> או גררו קובצי תמונות ישירות לסרגל הצד הימני. התוכנה תומכת בתמונות מסמארטפון ומסורק (JPG, PNG, WEBP, TIFF). ניתן להעלות מחברת שלמה בבת אחת.
-                    </td>
-                </tr>
-                <tr>
-                    <td style="width: 48px; vertical-align: top;">
-                        <div style="background-color: #059669; color: white; width: 36px; height: 36px; border-radius: 18px; text-align: center; line-height: 36px; font-weight: bold; font-size: 16px;">2</div>
-                    </td>
-                    <td style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px;">
-                        <b style="font-size: 14px; color: #0f172a;">סריקה וזיהוי נוירוני (F5 או Shift+F5)</b><br>
-                        לחצו על כפתור <b>⚡ סרוק</b> כדי לפענח את הדף הנוכחי, או בחרו <i>סרוק את כל הדפים</i> לסריקה מרוכזת של המחברת. המנוע הנוירוני מזהה כתב יד אשכנזי וספרדי ברמת דיוק גבוהה.
+                    <td style="background-color: {p['card_bg']}; border: 1px solid {p['card_border']}; border-radius: 8px; padding: 12px;">
+                        <b style="font-size: 14px; color: {p['subheading']};">הוספת תמונות או קבצי PDF (Ctrl+O)</b><br>
+                        לחצו על <b>📁 הוסף עמודים</b> או גררו תמונות וקבצי <b>PDF, JPG, PNG, WEBP, TIFF</b> ישירות לחלון. צילום של מחברת פתוחה ניתן לפצל בלחיצה לסדר עברי (ימין ← שמאל) בעזרת <b>📖 פצל 2 עמ'</b>.
                     </td>
                 </tr>
                 <tr>
-                    <td style="width: 48px; vertical-align: top;">
-                        <div style="background-color: #d97706; color: white; width: 36px; height: 36px; border-radius: 18px; text-align: center; line-height: 36px; font-weight: bold; font-size: 16px;">3</div>
+                    <td style="width: 44px; vertical-align: top;">
+                        <div style="background-color: #059669; color: #ffffff; width: 34px; height: 34px; border-radius: 17px; text-align: center; line-height: 34px; font-weight: bold; font-size: 15px;">2</div>
                     </td>
-                    <td style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px;">
-                        <b style="font-size: 14px; color: #0f172a;">הגהה ויצוא למסמך Word (Ctrl+E)</b><br>
-                        הטקסט המפוענח מוצג לצד התמונה המקורית. בצעו הגהה קלה בעורך, ולחצו על <b>📄 יצוא ➔ Microsoft Word (.docx)</b> לקבלת קובץ וורד מעוצב בכיוון ימין-לשמאל, מוכן להדפסה, קונטרס או שיתוף.
+                    <td style="background-color: {p['card_bg']}; border: 1px solid {p['card_border']}; border-radius: 8px; padding: 12px;">
+                        <b style="font-size: 14px; color: {p['subheading']};">בחירת שפה וסריקת OCR אופליין (F5 / Shift+F5)</b><br>
+                        בחרו בסרגל העליון בין <b>🌐 עברית</b>, <b>🌐 עברית + אנגלית</b> (מזהה שתי שפות יחד אפילו באותה שורה), או <b>🌐 אנגלית</b>. לחצו <b>⚡ סריקה</b> לעמוד הנוכחי או <i>סרוק הכל</i> — וניתן לעצור בכל רגע באמצעות <b>⏹ בטל סריקה</b>.
+                    </td>
+                </tr>
+                <tr>
+                    <td style="width: 44px; vertical-align: top;">
+                        <div style="background-color: #d97706; color: #ffffff; width: 34px; height: 34px; border-radius: 17px; text-align: center; line-height: 34px; font-weight: bold; font-size: 15px;">3</div>
+                    </td>
+                    <td style="background-color: {p['card_bg']}; border: 1px solid {p['card_border']}; border-radius: 8px; padding: 12px;">
+                        <b style="font-size: 14px; color: {p['subheading']};">הגהה, לימוד וייצוא ל-Word (Ctrl+L / Ctrl+E)</b><br>
+                        לחצו <span style="{kbd}">F8</span> כדי לדלג לשורות מסופקות, תקנו טעויות (או לחצו קליק ימני על מילה כדי ללמד אותה ישירות), אשרו כללים ב-<b>🎓 שמור ולמד</b>, וייצאו למסמך <b>Word (.docx)</b> (כולל עימוד ספר בשני טורים) או <b>טקסט (.txt)</b>.
                     </td>
                 </tr>
             </table>
 
-            <div style="background-color: #eff6ff; border-right: 4px solid #3b82f6; padding: 10px 14px; border-radius: 4px; margin-top: 15px;">
-                <b>💡 טיפ לדיוק מירבי:</b> ודאו שהדף מצולם ישר ומואר היטב. אם התמונה צולמה על הצד, לחצו על <kbd>Ctrl+]</kbd> לסיבוב הדף. אם הדיו חלש, לחצו על <kbd>Ctrl+I</kbd> להפעלת משפר הניגודיות!
+            <div style="background-color: {p['callout_bg']}; border-right: 4px solid {p['callout_border']}; padding: 10px 14px; border-radius: 4px; margin-top: 12px;">
+                <b>💡 טיפ שימושי:</b> החזיקו <span style="{kbd}">Ctrl</span> + גלגלת עכבר לזום מדויק (גלגלת רגילה גוללת מעלה ומטה). לחצו <span style="{kbd}">Ctrl+R</span> כדי לסמן מסגרת סביב הגהה בצד ולסרוק רק את האזור הזה!
             </div>
         </div>
         """)
 
-        # 2. אימון המערכת וזיכרון טעויות
-        self.browser_training.setHtml("""
-        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.7; color: #1e293b; direction: rtl; text-align: right;">
-            <h2 style="color: #0f766e; margin-top: 0;">🧠 אימון המערכת ובנק הזיכרון לכתב יד</h2>
-            <p>לכל כותב יש אופי ייחודי בכתב היד (לדוגמה: למ"ד מסולסלת, דל"ת הדומה לרי"ש, או קיצורים אישיים). 'אור הכתב' כולל <b>מנוע זיכרון לומד</b> המתעדכן מהתיקונים שלכם, כך שהמערכת לעולם אינה חוזרת על אותה טעות פעמיים!</p>
-            
-            <h3 style="color: #0f172a; margin-bottom: 6px;">כיצד מאמנים את המערכת ב-3 שלבים:</h3>
+        # 2. אימון המערכת וזיכרון
+        self.browser_training.setHtml(f"""
+        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.7; color: {p['text']}; direction: rtl; text-align: right;">
+            <h2 style="color: {p['success']}; margin-top: 0;">🧠 מנוע הזיכרון והלמידה העצמית לכתב יד</h2>
+            <p>לכל כותב יש סגנון ייחודי וקיצורים אישיים. מרכז הזיכרון של 'אור הכתב' לומד מההגהות שלכם בשליטה מלאה ושקיפות מוחלטת.</p>
+
+            <h3 style="color: {p['subheading']}; margin-bottom: 6px;">4 דרכים פשוטות לאמן את הפרופיל שלך:</h3>
             <ol style="padding-right: 20px;">
-                <li style="margin-bottom: 8px;"><b>בצעו הגהה בעורך:</b> כאשר המערכת שוגה במילה מסוימת (למשל, זיהתה <code>בדש</code> במקום <code>בס"ד</code>, או <code>חשה</code> במקום <code>משה</code>), פשוט תקנו את המילה בעורך הטקסט משמאל.</li>
-                <li style="margin-bottom: 8px;"><b>לחצו על '💾 שמור ולמד טעויות' (<kbd>Ctrl+L</kbd>):</b> מנוע הלמידה משווה מיד בין הפלט הגולמי של הסריקה לבין הטקסט המתוקן שלכם בכל העמודים שנערכו, מחלץ את צמדי התיקון, ושומר אותם בפרופיל הפעיל שלכם.</li>
-                <li style="margin-bottom: 8px;"><b>תיקון אוטומטי בסריקות הבאות:</b> בסריקות הבאות של כתב יד זה, המערכת תחליף ותתקן את הטעויות באופן אוטומטי עוד לפני שהטקסט מופיע על המסך! התגית הירוקה למטה תציג כמה תיקונים הוחלו.</li>
-                <li style="margin-bottom: 8px;"><b>הגנה חכמה בסגירה ובייצוא:</b> לעולם לא תשכחו להטמיע! בעת סגירת התוכנה או ייצוא המסמך ל-Word, המערכת מזהה אוטומטית תיקונים שטרם נשמרו, ומציעה להטמיע את כל התיקונים מכל העמודים במאגר הזיכרון בלחיצה אחת!</li>
+                <li style="margin-bottom: 8px;"><b>סקירה ושמירה מהירה (<span style="{kbd}">Ctrl+L</span>):</b> תקנו טעויות בעורך ולחצו <b>🎓 שמור ולמד</b>. חלון הסקירה מציג רק את התיקונים <i>החדשים</i> שלכם יחד עם הקשר המשפט, מאפשר להחליף פרופיל יעד, להסיר סימון משינויים חד-פעמיים, ולהחיל מיד את הכללים החדשים על שאר העמודים שכבר נסרקו!</li>
+                <li style="margin-bottom: 8px;"><b>לימוד ישיר בקליק ימני:</b> סמנו מילה שגויה בעורך, לחצו קליק ימני ובחרו <b>🎓 למד תיקון OCR עבור הטקסט המסומן...</b> לשמירה ותיקון מיידי.</li>
+                <li style="margin-bottom: 8px;"><b>לימוד מתוך חיפוש והחלפה (<span style="{kbd}">Ctrl+H</span>):</b> סמנו את <b>🎓 למד גם ככלל OCR</b> בעת החלפת טעות חוזרת בעמוד או בכל המחברת.</li>
+                <li style="margin-bottom: 8px;"><b>הוספה מהירה ועריכה ישירה במרכז הזיכרון (<span style="{kbd}">Ctrl+M</span>):</b> הוסיפו כללים משורת ההוספה המהירה, לחצו פעמיים על כל תא לעריכה ישירה, סננו בין <i>הכללים שלמדתי</i> ל<i>ברירות מחדל</i>, או מחקו מספר שורות יחד.</li>
             </ol>
 
-            <h3 style="color: #0f172a; margin-top: 18px; margin-bottom: 6px;">עבודה עם פרופילים מרובים:</h3>
-            <p>כתב ידו של מגיד השיעור שונה מכתב ידו של החברותא. ניתן להפריד בין הכותבים באמצעות <b>פרופילים אישיים</b>:</p>
+            <h3 style="color: {p['subheading']}; margin-top: 16px; margin-bottom: 6px;">שקיפות מלאה וביטול בלחיצה אחת:</h3>
             <ul>
-                <li><b>החלפת פרופיל:</b> לחצו על תפריט הפרופיל בסרגל העליון (למשל <code>👤 כללי (ברירת מחדל)</code>) כדי לבחור או ליצור פרופיל חדש.</li>
-                <li><b>פרופיל ייעודי לכל כותב:</b> צרו פרופילים כמו <i>"שיעורי הרב"</i>, <i>"מחברת חברותא"</i>, או <i>"כתב ידי האישי"</i>.</li>
-                <li><b>שילוב פרופילים (Stacking):</b> במנהל הפרופילים ניתן לסמן מספר פרופילים יחד כדי להחיל את כללי הלמידה שלהם בו-זמנית!</li>
+                <li><b>תגית תיקונים אוטומטיים לחיצה:</b> כאשר הוחלו כללים בעמוד, לחצו על התגית הירוקה <b>✨ N תיקונים אוטומטיים ▾</b> מעל העורך כדי לראות כל זוג <span style="{code}">זיהוי OCR ← תיקון</span> וללחוץ <b>↩ בטל וכבה</b> על כל כלל לא רצוי!</li>
+                <li><b>לשונית 🕘 היסטוריה וביטול:</b> פתחו את <b>מרכז הזיכרון (<span style="{kbd}">Ctrl+M</span>) ← היסטוריה וביטול</b> כדי לצפות בסשנים האחרונים ולבטל את קבוצת הלמידה האחרונה בלחיצה אחת.</li>
+                <li><b>ללא שמירות שקטות מאחורי הגב:</b> ייצוא או סגירת התוכנה לעולם לא ישמרו כללים ללא אישורכם — תמיד תקבלו אפשרות לסקור או לדלג.</li>
             </ul>
-
-            <h3 style="color: #0f172a; margin-top: 18px; margin-bottom: 6px;">סטודיו הזיכרון המלא (<kbd>Ctrl+M</kbd>):</h3>
-            <p>לחצו על כפתור <b>🧠 בנק הזיכרון</b> בסרגל הכלים לפתיחת מנהל הזיכרון המלא שבו תוכלו:</p>
-            <ul>
-                <li><b>חיפוש וצפייה:</b> לראות את כל צמדי המילים שנלמדו ולחפש לפי מילה מקורית או תיקון.</li>
-                <li><b>הוספת כללים ידנית:</b> להוסיף צמדי תיקון מראש מבלי להמתין לסריקה.</li>
-                <li><b>גיבוי ויצוא:</b> לייצא פרופיל לקובץ <code>.json</code> כדי לגבות את הנתונים או להעביר למחשב אחר / לשתף עם מורים אחרים.</li>
-                <li><b>יבוא:</b> לטעון מאגרי מילים ופרופילים מוכנים.</li>
-            </ul>
-
-            <h3 style="color: #0f172a; margin-top: 18px; margin-bottom: 6px;">ראשי תיבות תורניים (<kbd>Ctrl+Shift+A</kbd>):</h3>
-            <p>התוכנה כוללת מאגר של למעלה מ-50 ראשי תיבות תורניים נפוצים (רמב"ם, רש"י, תוס', נפק"מ, קמ"ל, עכ"ל). לחצו בעורך על <b>ראשי תיבות</b> לפתיחת הקיצורים לפירושם המלא בלחיצה אחת!</p>
         </div>
         """)
 
         # 3. כלי הסטודיו
-        self.browser_tools.setHtml("""
-        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.7; color: #1e293b; direction: rtl; text-align: right;">
-            <h2 style="color: #1e3a8a; margin-top: 0;">🛠️ כלי הסטודיו ומבנה הממשק</h2>
-            <p>סביבת העבודה מחולקת לשלושה חלקים מסונכרנים לעבודה נוחה ומהירה:</p>
+        self.browser_tools.setHtml(f"""
+        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.7; color: {p['text']}; direction: rtl; text-align: right;">
+            <h2 style="color: {p['heading']}; margin-top: 0;">🛠️ כלי הסטודיו ומבנה הממשק</h2>
 
-            <h3 style="color: #0f172a; margin-bottom: 6px;">1. סרגל הצד (דפי המחברת)</h3>
+            <h3 style="color: {p['subheading']}; margin-bottom: 6px;">1. סרגל עמודי המחברת</h3>
             <ul>
-                <li><b>רשימת הדפים:</b> מציגה את כל הדפים שנטענו עם חיווי מצב (<i>נסרק בהצלחה</i> / <i>ממתין לסריקה</i>).</li>
-                <li><b>הוספה / מחיקה:</b> אפשרות להוסיף תמונות נוספות או למחוק דפים מיותרים.</li>
-                <li><b>מעבר מהיר:</b> לחיצה על כל דף ברשימה מעבירה מיד את התצוגה והעורך לאותו דף.</li>
+                <li><b>תמיכה ב-PDF ובתמונות:</b> צירוף תמונות או קבצי PDF מרובי עמודים (נפרסים אוטומטית לעמודים חדים).</li>
+                <li><b>סידור מחדש ושמירת פרויקט (.ksav):</b> גרירה לסידור עמודים, שמירה ופתיחה של מחברות שלמות כולל עריכות ופרופיל כותב (<span style="{kbd}">Ctrl+Alt+S</span> / <span style="{kbd}">Ctrl+Shift+O</span>).</li>
             </ul>
 
-            <h3 style="color: #0f172a; margin-top: 16px; margin-bottom: 6px;">2. צג התמונה ברזולוציה גבוהה</h3>
+            <h3 style="color: {p['subheading']}; margin-top: 14px; margin-bottom: 6px;">2. צג התמונה ברזולוציה גבוהה</h3>
             <ul>
-                <li><b>חיתוך שולחן אוטומטי:</b> בעת צילום דף המונח על שולחן כהה, המערכת מזהה וגוזרת את שולי השולחן אוטומטית לפני הסריקה!</li>
-                <li><b>סיבוב התמונה (<kbd>Ctrl+]</kbd> / <kbd>Ctrl+[</kbd>):</b> סיבוב 90 מעלות ימינה או שמאלה עבור דפים שצולמו לרוחב.</li>
-                <li><b>משפר ניגודיות ודיו (<kbd>Ctrl+I</kbd>):</b> מבליט שורות עפרון חלשות או דיו בהיר על גבי דפי שורות ומשפר משמעותית את הזיהוי.</li>
-                <li><b>זום ותנועה:</b> שימוש בגלגלת העכבר, במקשי <kbd>Ctrl++</kbd> / <kbd>Ctrl+-</kbd>, או התאמה מלאה לחלון ב-<kbd>Ctrl+0</kbd>.</li>
+                <li><b>ניקוי דף אוטומטי:</b> יישור פרספקטיבה, חיתוך שולחן כהה וניקוי חורי תיוק, קו שוליים אדום ושורות תכלת.</li>
+                <li><b>סריקת אזור (<span style="{kbd}">Ctrl+R</span>):</b> לחצו על <b>✂ אזור</b> וסמנו מלבן סביב הגהה בצד או פסקה (לחיצה על <span style="{kbd}">Esc</span> מבטלת).</li>
+                <li><b>פיצול מחברת פתוחה (📖 פצל 2 עמ'):</b> מפצל צילום כפול לעמוד ימני ואחריו עמוד שמאלי.</li>
+                <li><b>משפר דיו (<span style="{kbd}">Ctrl+I</span>), התאמה לרוחב וזום חי:</b> הדגשת עפרון חלש, תצוגת אחוזי זום, התאמה לחלון ולרוחב.</li>
             </ul>
 
-            <h3 style="color: #0f172a; margin-top: 16px; margin-bottom: 6px;">3. עורך הטקסט וההגהה (מימין לשמאל)</h3>
+            <h3 style="color: {p['subheading']}; margin-top: 14px; margin-bottom: 6px;">3. עורך הטקסט וההגהה</h3>
             <ul>
-                <li><b>תמיכה מלאה בעברית RTL:</b> כתיבה טבעית מימין לשמאל עם ניווט סמן מותאם ותמיכה בניקוד.</li>
-                <li><b>כפתורי כותרת מהירים:</b> הוספה מהירה של <code>בס"ד</code> או <code>בעז"ה</code> בראש המסמך בלחיצת כפתור אחת.</li>
-                <li><b>החלפה לכתב רש"י:</b> אפשרות להציג את הטקסט בגופן כתב רש"י מסורתי.</li>
-                <li><b>סרגל סטטיסטיקה חי:</b> הצגת מונה מילים, תווים ושורות חי בסרגל התחתון (<kbd>Ctrl+Shift+S</kbd>).</li>
+                <li><b>כיוון RTL / LTR אוטומטי:</b> כתיבה טבעית בעברית מימין לשמאל, ומעבר אוטומטי ל-LTR במצב <b>🌐 אנגלית</b>.</li>
+                <li><b>דילוג לשורות מסופקות (<span style="{kbd}">F8</span>):</b> הדגשה צהובה עדינה לשורות שבהן המנוע פחות בטוח.</li>
+                <li><b>חיפוש והחלפה (<span style="{kbd}">Ctrl+F</span> / <span style="{kbd}">Ctrl+H</span>):</b> בעמוד הנוכחי (עם ביטול <span style="{kbd}">Ctrl+Z</span> מלא) או בכל המחברת, כולל לימוד כלל בלחיצה.</li>
+                <li><b>ייצוא מעוצב ל-Word (<span style="{kbd}">Ctrl+E</span>):</b> טור אחד, זרימה רציפה, או עימוד ספר בשני טורים.</li>
             </ul>
         </div>
         """)
 
         # 4. קיצורי מקשים
-        self.browser_shortcuts.setHtml("""
-        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.7; color: #1e293b; direction: rtl; text-align: right;">
-            <h2 style="color: #1e3a8a; margin-top: 0;">⌨️ טבלת קיצורי מקשים מלאה</h2>
-            <p>לייעול העבודה ללא צורך בעכבר, ניתן להשתמש בקיצורי המקשים הבאים:</p>
-            
-            <table style="width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px;">
+        rows = [
+            ("הוספת דפים / PDF", "Ctrl+O", "צירוף תמונות או קבצי PDF מרובי עמודים"),
+            ("פתיחה / שמירת פרויקט (.ksav)", "Ctrl+Shift+O / Ctrl+Alt+S", "פתיחה או שמירה של מחברת שלמה"),
+            ("סריקת העמוד הנוכחי", "F5", "הפעלת OCR אופליין על העמוד הפעיל"),
+            ("סריקת כל העמודים", "Shift+F5", "סריקה ברצף של כל העמודים שטרם נסרקו"),
+            ("סריקה מחדש של הכל", "Ctrl+Shift+F5", "סריקה מחדש של כל המחברת עם ההגדרות הנוכחיות"),
+            ("סריקת אזור מסומן (הגהה)", "Ctrl+R (Esc לביטול)", "ציור מסגרת סביב הערת שוליים או פסקה"),
+            ("שמירה ולימוד תיקונים", "Ctrl+L", "סקירה ושמירת תיקוני הגהה לזיכרון"),
+            ("מרכז הזיכרון והפרופילים", "Ctrl+M", "ניהול כללים, פרופילים, היסטוריה/ביטול וגיבויים"),
+            ("חיפוש / חיפוש והחלפה", "Ctrl+F / Ctrl+H", "חיפוש והחלפה בעמוד או בכל המחברת"),
+            ("שורה מסופקת הבאה", "F8", "קפיצה לשורת ה-OCR המסופקת הבאה"),
+            ("ייצוא ל-Word (.docx)", "Ctrl+E", "ייצוא מסמך מעוצב כולל אפשרות שני טורים"),
+            ("ייצוא לטקסט (.txt)", "Ctrl+S", "שמירת קובץ טקסט UTF-8"),
+            ("משפר ניגודיות ודיו", "Ctrl+I", "הדגשת עפרון או דיו חלש"),
+            ("סיבוב ימינה / שמאלה", "Ctrl+] / Ctrl+[", "סיבוב 90° עם או נגד כיוון השעון"),
+            ("זום והתאמה לחלון", "Ctrl++ / Ctrl+- / Ctrl+0", "הגדלה, הקטנה והתאמה (או Ctrl+גלגלת עכבר)"),
+            ("הסרת עמוד נבחר", "Delete (ברשימת העמודים)", "הסרת עמוד נבחר עם אישור בטיחות"),
+            ("ערכת נושא כהה / בהירה", "Ctrl+T", "מעבר בין מצב בהיר לכהה"),
+            ("סרגל סטטיסטיקות חי", "Ctrl+Shift+S", "הצגה/הסתרה של מונה מילים ותיקונים"),
+            ("בדיקת עדכונים", "Ctrl+U", "פתיחת חלון העדכונים והגדרות רשת מקומית"),
+            ("מדריך למשתמש", "F1", "פתיחת מדריך אינטראקטיבי זה"),
+        ]
+        tr_html = ""
+        for idx, (act, sc, desc) in enumerate(rows):
+            bg = p["table_alt_bg"] if idx % 2 else p["bg"]
+            tr_html += (
+                f"<tr style='background-color: {bg};'>"
+                f"<td style='padding: 7px 10px; border: 1px solid {p['table_border']};'><b>{html.escape(act)}</b></td>"
+                f"<td style='padding: 7px 10px; border: 1px solid {p['table_border']}; direction: ltr; text-align: center;'><span style='{kbd}'>{html.escape(sc)}</span></td>"
+                f"<td style='padding: 7px 10px; border: 1px solid {p['table_border']};'>{html.escape(desc)}</td>"
+                f"</tr>"
+            )
+
+        self.browser_shortcuts.setHtml(f"""
+        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.6; color: {p['text']}; direction: rtl; text-align: right;">
+            <h2 style="color: {p['heading']}; margin-top: 0;">⌨️ טבלת קיצורי מקשים מלאה</h2>
+            <table style="width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px;">
                 <thead>
-                    <tr style="background-color: #f1f5f9; text-align: right;">
-                        <th style="padding: 8px 12px; border: 1px solid #cbd5e1; width: 35%;">פעולה</th>
-                        <th style="padding: 8px 12px; border: 1px solid #cbd5e1; width: 25%;">קיצור מקשים</th>
-                        <th style="padding: 8px 12px; border: 1px solid #cbd5e1;">תיאור</th>
+                    <tr style="background-color: {p['table_hdr_bg']}; text-align: right;">
+                        <th style="padding: 8px 10px; border: 1px solid {p['table_border']}; width: 32%;">פעולה</th>
+                        <th style="padding: 8px 10px; border: 1px solid {p['table_border']}; width: 26%;">קיצור מקשים</th>
+                        <th style="padding: 8px 10px; border: 1px solid {p['table_border']};">תיאור</th>
                     </tr>
                 </thead>
-                <tbody>
-                    <tr><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>הוספת דפים</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+O</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">טעינת תמונות או סריקות חדשות</td></tr>
-                    <tr style="background-color: #f8fafc;"><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>סריקת הדף הנוכחי</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>F5</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">הפעלת זיהוי כתב יד על הדף הפעיל</td></tr>
-                    <tr><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>סריקת כל הדפים</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Shift+F5</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">סריקה מרוכזת של המחברת כולה</td></tr>
-                    <tr style="background-color: #f8fafc;"><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>שמירה ואימון טעויות</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+L</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">אימון בנק הזיכרון לפי תיקוני ההגהה</td></tr>
-                    <tr><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>סטודיו הזיכרון והמילון</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+M</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">ניהול כללי החלפה ופרופילים אישיים</td></tr>
-                    <tr style="background-color: #f8fafc;"><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>יצוא למסמך Word (.docx)</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+E</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">שמירת מסמך וורד מעוצב מוכן להדפסה</td></tr>
-                    <tr><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>יצוא לקובץ טקסט (.txt)</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+S</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">שמירת קובץ טקסט UTF-8 נקי</td></tr>
-                    <tr style="background-color: #f8fafc;"><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>משפר ניגודיות ודיו</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+I</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">הבלטת כתב עפרון או דיו חלש</td></tr>
-                    <tr><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>סיבוב ימינה</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+]</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">סיבוב התמונה 90 מעלות בכיוון השעון</td></tr>
-                    <tr style="background-color: #f8fafc;"><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>סיבוב שמאלה</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+[</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">סיבוב התמונה 90 מעלות נגד השעון</td></tr>
-                    <tr><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>התאמה מלאה לחלון</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+0</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">התאמת גודל התמונה למסך</td></tr>
-                    <tr style="background-color: #f8fafc;"><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>החלפת ערכת נושא</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+T</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">מעבר בין מצב בהיר למצב כהה</td></tr>
-                    <tr><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>הצגת סרגל מונה מילים</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+Shift+S</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">הצגה/הסתרה של מונה מילים ושורות</td></tr>
-                    <tr style="background-color: #f8fafc;"><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>בדיקת עדכונים</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>Ctrl+U</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">פתיחת חלון בדיקת והתקנת עדכונים</td></tr>
-                    <tr><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><b>מדריך למשתמש ואימון</b></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;"><kbd>F1</kbd></td><td style="padding: 8px 12px; border: 1px solid #cbd5e1;">פתיחת מדריך אינטראקטיבי זה</td></tr>
-                </tbody>
+                <tbody>{tr_html}</tbody>
             </table>
         </div>
         """)
 
         # 5. אופליין ואבטחה
-        self.browser_offline.setHtml("""
-        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.7; color: #1e293b; direction: rtl; text-align: right;">
-            <h2 style="color: #059669; margin-top: 0;">🌐 פרטיות אופליין מלאה וניהול רשת מוסדי</h2>
-            
-            <h3 style="color: #0f172a; margin-bottom: 6px;">אפס תלות בענן ואבטחת מידע מלאה</h3>
-            <p>'אור הכתב' פותח במיוחד עבור סביבות ישיבתיות ומוסדיות, ללא צורך בחיבור לאינטרנט:</p>
+        self.browser_offline.setHtml(f"""
+        <div style="font-family: 'Segoe UI', Arial, sans-serif; line-height: 1.7; color: {p['text']}; direction: rtl; text-align: right;">
+            <h2 style="color: {p['success']}; margin-top: 0;">🌐 פרטיות אופליין מלאה וניהול רשת מוסדי</h2>
+
+            <h3 style="color: {p['subheading']}; margin-bottom: 6px;">אפס תלות בענן ואבטחת מידע מלאה</h3>
             <ul>
-                <li><b>ביצוע מקומי בלבד:</b> רשת ה-PyTorch הנוירונית, מילוני השפה ומאגרי הזיכרון רצים 100% על מעבד המחשב שלכם (CPU).</li>
-                <li><b>ללא מעקב וללא ענן:</b> אף תמונה, טקסט מנוסח או תיקון הגהה אינם נשלחים לשום שרת חיצוני.</li>
-                <li><b>בידוד נתוני משתמש:</b> כל הפרופילים והכללים שנלמדו נשמרים בתיקיית המשתמש המוגנת ב-<code>%APPDATA%\\OhrHaKsav</code>, כך ששדרוג גרסה לעולם אינו מוחק את הנתונים והאימונים שלכם!</li>
+                <li><b>הרצה מקומית בלבד:</b> הן מודל ה-PyTorch לעברית והן מנוע ה-OCR לאנגלית רצים 100% על המעבד המקומי.</li>
+                <li><b>מצב Air-Gap מחמיר:</b> ניתן להפעיל ב-<b>עזרה ← בדוק עדכונים ← הגדרות</b> (או דרך <span style="{code}">OHR_HAKSAV_OFFLINE_ONLY=1</span>) כדי לחסום לחלוטין כל גישה יוצאת לאינטרנט.</li>
+                <li><b>מחיקת פרטיות (Privacy Wipe):</b> במחשבים משותפים, בחרו <b>קובץ ← מחיקת פרטיות</b> לניקוי דפים פתוחים וקבצי מטמון זמניים תוך שמירה מלאה על הפרופילים.</li>
+                <li><b>בידוד נתוני משתמש:</b> כל הפרופילים והכללים נשמרים ב-<span style="{code}">%APPDATA%\\OhrHaKsav</span> ואינם נמחקים בשדרוג.</li>
             </ul>
 
-            <h3 style="color: #0f172a; margin-top: 18px; margin-bottom: 6px;">הפצה ברשת ארגונית ושרתי Windows Server</h3>
-            <p>עבור מנהלי רשת במוסדות חינוך, מרפ"ד, חדרי מחשבים וישיבות:</p>
+            <h3 style="color: {p['subheading']}; margin-top: 16px; margin-bottom: 6px;">הפצה ברשת ארגונית (Windows Server)</h3>
             <ul>
-                <li><b>בדיקת חיבור מהירה (8ms):</b> מנגנון בדיקת העדכונים בודק קישוריות מיד. במחשבים ללא גישה לאינטרנט, הוא עובר מיד למצב אופליין ללא השהיות או קריסות.</li>
-                <li><b>עדכונים מתיקיית שרת מקומית (UNC):</b> בלשונית <i>הגדרות ומקור עדכון</i>, ניתן להגדיר נתיב שרת מקומי (כגון <code>\\\\fileserver\\Installs\\OhrHaKsav</code>). כאשר מנהל הרשת מניח בתיקייה זו את <code>version.json</code> ואת קובץ ההתקנה <code>OhrHaKsav_Setup_v1.4.4.exe</code>, כל המחשבים ברשת המקומית יזהו את העדכון ויוכלו להתקינו מקומית ללא אינטרנט!</li>
-                <li><b>בדיקה שקטה ברקע:</b> בעת הפעלת התוכנה מתבצעת בדיקה מהירה ברקע המציגה באנר עדין בלבד כאשר ישנו עדכון חדש.</li>
+                <li><b>עדכונים משיתוף רשת מקומי (UNC):</b> הגדירו תיקיית שרת (כגון <span style="{code}">\\\\fileserver\\Installs\\OhrHaKsav</span>) המכילה <span style="{code}">version.json</span> ואת <span style="{code}">OhrHaKsav_Setup_v{ver}.exe</span> (או קובץ Patch מהיר) — כל התחנות יאמתו SHA-256 ויתעדכנו מקומית ללא אינטרנט.</li>
+                <li><b>תיקון קיצור דרך בתפריט ההתחלה:</b> במחשבי דומיין עם Folder Redirection ניתן להשתמש ב-<b>עזרה ← הוסף / תקן קיצור דרך בתפריט ההתחלה</b>.</li>
             </ul>
         </div>
         """)

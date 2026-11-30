@@ -184,13 +184,33 @@ class HTRVT(nn.Module):
         """Input pixel widths -> CTC time steps, matching the CNN's stride."""
         return torch.div(widths, self.cnn.width_stride, rounding_mode="floor").clamp(min=1)
 
-    def forward(self, images: torch.Tensor) -> torch.Tensor:
-        """(B, 1, H, W) -> log-probabilities (B, T, n_classes)."""
+    def forward(
+        self,
+        images: torch.Tensor,
+        widths: torch.Tensor | None = None,
+        lengths: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """(B, 1, H, W) -> log-probabilities (B, T, n_classes).
+
+        When `widths` (pixel widths) or `lengths` (valid CTC time steps) are provided,
+        passes `src_key_padding_mask` to the Transformer encoder so shorter lines in a
+        padded batch never attend to trailing zero-padded columns.
+        """
         x = self.cnn(images)
         x = self.proj(x)
         x = self.mask(x)
         x = self.drop(self.pos(x))
-        x = self.encoder(x)
+
+        src_key_padding_mask = None
+        if lengths is not None or widths is not None:
+            valid_lens = lengths if lengths is not None else self.output_lengths(widths)
+            t = x.size(1)
+            valid_lens = valid_lens.to(device=x.device).clamp(min=1, max=t)
+            if bool((valid_lens < t).any()):
+                positions = torch.arange(t, device=x.device).unsqueeze(0)
+                src_key_padding_mask = positions >= valid_lens.unsqueeze(1)
+
+        x = self.encoder(x, src_key_padding_mask=src_key_padding_mask)
         x = self.norm(x)
         return F.log_softmax(self.head(x), dim=-1)
 

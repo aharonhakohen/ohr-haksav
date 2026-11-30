@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import inspect
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -29,38 +31,53 @@ if str(ROOT_DIR) not in sys.path:
 
 from core.bilingual_ocr import english_model_exists, normalize_language_mode
 from core.docx_exporter import export_notes_to_docx
+from core.logger import log
 from core.ocr_engine import OCREngine
-from web.rules import StatelessLearningEngine, extract_corrections, normalize_user_rules
+from core.resources import get_app_version
+from web.rules import (
+    StatelessLearningEngine,
+    extract_corrections_with_context,
+    normalize_user_rules,
+)
 
 WEB_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
 
-
-def _load_app_version() -> str:
-    version_file = ROOT_DIR / "version.json"
-    if version_file.is_file():
-        try:
-            data = json.loads(version_file.read_text(encoding="utf-8"))
-            return str(data.get("version", "1.4.4"))
-        except Exception:
-            pass
-    return "1.4.4"
-
-
-APP_VERSION = _load_app_version()
+APP_VERSION = get_app_version()
 TORAH_TOOLS_HUB_URL = os.environ.get(
     "TORAH_TOOLS_HUB_URL",
-    "https://davka-converter-805981380730.us-east1.run.app/",
+    "https://davka-converter-dp5en5zirq-ue.a.run.app/",
 ).strip()
 OHR_HAKSAV_WINDOWS_URL = os.environ.get(
     "OHR_HAKSAV_WINDOWS_URL",
     "https://github.com/aharonhakohen/ohr-haksav/releases/latest",
 ).strip()
 
+MAX_FILES_PER_REQUEST = 20
 MAX_FILE_BYTES = 25 * 1024 * 1024  # 25 MB per uploaded file
+MAX_TOTAL_UPLOAD_BYTES = 80 * 1024 * 1024  # 80 MB total per request
 MAX_TOTAL_PAGES = 20
+MAX_IMAGE_PIXELS = 25_000_000  # 25 MP cap; oversized photos downscaled cleanly
+MAX_DECODE_PIXELS = 100_000_000  # Reject >100 MP decompression bombs before decoding
+MAX_PDF_RENDER_SIDE = 2400  # Cap PDF render max dimension (~5.7 MP max per page)
+MAX_EXTRACT_TEXT_CHARS = 250_000
+MAX_EXPORT_PAGES = 100
+UPLOAD_CHUNK_BYTES = 1024 * 1024  # 1 MB streaming read chunks
+
 ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
 ALLOWED_UPLOAD_EXTS = ALLOWED_IMAGE_EXTS | {".pdf"}
+ALLOWED_EXPORT_FONTS = frozenset(
+    {
+        "David",
+        "FrankRuehl",
+        "Arial",
+        "Times New Roman",
+        "Calibri",
+        "Miriam",
+        "Narkisim",
+        "Tahoma",
+    }
+)
 
 app = FastAPI(
     title="Ohr HaKsav Online Studio",
@@ -68,9 +85,20 @@ app = FastAPI(
     description="Online Hebrew handwriting OCR and Torah proofreading studio powered by Ohr HaKsav.",
 )
 
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next: Any) -> Any:
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
+
+
 _ocr_engine: Optional[OCREngine] = None
 _engine_init_lock = threading.Lock()
 _ocr_run_lock = threading.Lock()
+_scan_semaphore = threading.BoundedSemaphore(2)
 
 
 def _get_ocr_engine() -> OCREngine:
@@ -94,6 +122,23 @@ def _model_checkpoint_exists() -> bool:
         / ".cache/huggingface/hub/models--itayinbar--Mishkefet-v1/snapshots/16380452d62839f369c36f17312c94d5d1af1768/mishkefet-v1.pt",
     ]
     return any(p is not None and p.is_file() for p in candidates)
+
+
+def _safe_filename(fname: str) -> str:
+    return Path(fname or "upload").name[:120]
+
+
+def _downscale_if_oversized(img: Image.Image) -> Image.Image:
+    w, h = img.size
+    if w <= 0 or h <= 0:
+        return img
+    pixels = w * h
+    if pixels <= MAX_IMAGE_PIXELS:
+        return img
+    scale = math.sqrt(MAX_IMAGE_PIXELS / float(pixels))
+    new_w = max(1, int(round(w * scale)))
+    new_h = max(1, int(round(h * scale)))
+    return img.resize((new_w, new_h), Image.LANCZOS)
 
 
 def _encode_preview_data_url(img: Image.Image, max_dim: int = 1600, quality: int = 82) -> str:
@@ -132,13 +177,50 @@ def _normalize_box(box: Any, img_w: int, img_h: int) -> Optional[Dict[str, float
         return None
 
 
+def _build_recognize_kwargs(
+    engine: Any,
+    stateless_le: StatelessLearningEngine,
+    progress_callback: Any,
+    active_lang: str,
+    clean_looseleaf: bool,
+    clean_shadows: bool,
+    high_accuracy: bool,
+    cancel_event: threading.Event,
+) -> Dict[str, Any]:
+    """Build per-request kwargs for engine.recognize_page with inspect.signature fallback for mocks."""
+    kwargs: Dict[str, Any] = {
+        "learning_engine": stateless_le,
+        "progress_callback": progress_callback,
+        "auto_crop_desk": True,
+        "auto_orient": False,
+        "verify_180": (active_lang != "en"),
+        "language_mode": active_lang,
+    }
+    optional_kwargs: Dict[str, Any] = {
+        "clean_looseleaf": bool(clean_looseleaf),
+        "clean_shadows_lines": bool(clean_shadows),
+        "high_accuracy": bool(high_accuracy),
+        "cancel_event": cancel_event,
+    }
+    try:
+        sig = inspect.signature(engine.recognize_page)
+        params = sig.parameters
+        accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+        for key, val in optional_kwargs.items():
+            if accepts_var_kw or key in params:
+                kwargs[key] = val
+    except (TypeError, ValueError):
+        pass
+    return kwargs
+
+
 def _prepare_pages_from_uploads(
     uploads: List[Tuple[str, bytes, int]],
     engine: OCREngine,
     split_spread: bool,
     auto_orient: bool,
 ) -> List[Tuple[str, Image.Image]]:
-    """Decode uploaded images/PDFs, apply user rotation, optional RTL spread split, and auto-orient."""
+    """Decode uploaded images/PDFs, enforce pixel/page caps, rotate, optionally split spreads, and orient."""
     pages: List[Tuple[str, Image.Image]] = []
 
     def _enqueue_oriented(title: str, pil_img: Image.Image) -> None:
@@ -147,37 +229,56 @@ def _prepare_pages_from_uploads(
                 status_code=400,
                 detail=f"Maximum of {MAX_TOTAL_PAGES} pages per web scan exceeded. Use the offline Windows app for larger batches.",
             )
-        img_out = pil_img
+        img_out = _downscale_if_oversized(pil_img)
         if auto_orient:
             img_out, _ = engine.auto_orient_if_sideways(img_out)
         pages.append((title, img_out))
 
     for fname, raw, rot_deg in uploads:
-        ext = Path(fname).suffix.lower()
-        stem = Path(fname).stem or "page"
+        safe_name = _safe_filename(fname)
+        ext = Path(safe_name).suffix.lower()
+        stem = Path(safe_name).stem or "page"
         if ext not in ALLOWED_UPLOAD_EXTS:
-            raise HTTPException(status_code=400, detail=f"Unsupported file type: {fname}")
+            raise HTTPException(status_code=400, detail=f"Unsupported file type: {safe_name}")
 
         if ext == ".pdf":
             try:
                 pdf_doc = fitz.open(stream=raw, filetype="pdf")
-            except Exception as exc:
-                raise HTTPException(status_code=400, detail=f"Failed to read PDF {fname}: {exc}") from exc
+            except Exception:
+                log.exception("Failed to open uploaded PDF '%s'", safe_name)
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Could not read PDF '{safe_name}'. Please verify it is a valid, unencrypted PDF.",
+                )
 
             try:
-                if len(pdf_doc) == 0:
-                    raise HTTPException(status_code=400, detail=f"PDF {fname} has no pages")
-                mat = fitz.Matrix(200.0 / 72.0, 200.0 / 72.0)
-                for p_idx in range(len(pdf_doc)):
+                num_pdf_pages = len(pdf_doc)
+                if num_pdf_pages == 0:
+                    raise HTTPException(status_code=400, detail=f"PDF '{safe_name}' has no pages.")
+                if num_pdf_pages > MAX_TOTAL_PAGES or (len(pages) + num_pdf_pages) > MAX_TOTAL_PAGES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Maximum of {MAX_TOTAL_PAGES} pages per web scan exceeded. Use the offline Windows app for larger batches.",
+                    )
+
+                base_scale = 200.0 / 72.0
+                for p_idx in range(num_pdf_pages):
                     if len(pages) >= MAX_TOTAL_PAGES:
                         raise HTTPException(
                             status_code=400,
                             detail=f"Maximum of {MAX_TOTAL_PAGES} pages per web scan exceeded. Use the offline Windows app for larger batches.",
                         )
-                    pix = pdf_doc[p_idx].get_pixmap(matrix=mat, alpha=False)
+                    page_obj = pdf_doc[p_idx]
+                    rect = page_obj.rect
+                    max_pt = max(float(rect.width), float(rect.height), 1.0)
+                    # Cap rendering scale per page so huge MediaBox PDFs never exceed MAX_PDF_RENDER_SIDE
+                    render_scale = max(0.05, min(base_scale, MAX_PDF_RENDER_SIDE / max_pt))
+                    mat = fitz.Matrix(render_scale, render_scale)
+                    pix = page_obj.get_pixmap(matrix=mat, alpha=False)
                     img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                    img = _downscale_if_oversized(img)
                     img = _apply_cw_rotation(img, rot_deg)
-                    base_title = f"{stem} (Page {p_idx + 1})" if len(pdf_doc) > 1 else stem
+                    base_title = f"{stem} (Page {p_idx + 1})" if num_pdf_pages > 1 else stem
                     if split_spread:
                         spread = engine.detect_and_split_two_page_spread(img, force=False)
                         if spread is not None:
@@ -186,15 +287,44 @@ def _prepare_pages_from_uploads(
                             _enqueue_oriented(f"{base_title} (Left)", left_pg)
                             continue
                     _enqueue_oriented(base_title, img)
+            except HTTPException:
+                raise
+            except Exception:
+                log.exception("Failed while rendering PDF '%s'", safe_name)
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Could not render pages from PDF '{safe_name}'.",
+                )
             finally:
                 pdf_doc.close()
         else:
             try:
                 with Image.open(io.BytesIO(raw)) as opened:
+                    w, h = opened.size
+                    if w <= 0 or h <= 0:
+                        raise ValueError("Invalid image dimensions")
+                    if (w * h) > MAX_DECODE_PIXELS:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Image '{safe_name}' resolution is too large to process safely.",
+                        )
                     img = ImageOps.exif_transpose(opened).convert("RGB")
-            except Exception as exc:
-                raise HTTPException(status_code=400, detail=f"Failed to read image {fname}: {exc}") from exc
+            except HTTPException:
+                raise
+            except Image.DecompressionBombError:
+                log.warning("Rejected decompression-bomb image '%s'", safe_name)
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Image '{safe_name}' resolution is too large to process safely.",
+                )
+            except Exception:
+                log.exception("Failed to read uploaded image '%s'", safe_name)
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Could not read image '{safe_name}'. Please upload a valid JPG, PNG, WebP, BMP, or TIFF file.",
+                )
 
+            img = _downscale_if_oversized(img)
             img = _apply_cw_rotation(img, rot_deg)
             if split_spread:
                 spread = engine.detect_and_split_two_page_spread(img, force=False)
@@ -208,23 +338,96 @@ def _prepare_pages_from_uploads(
     return pages
 
 
+def _build_docx_bytes(
+    pages_dicts: List[Dict[str, Any]],
+    document_title: str,
+    document_subtitle: str,
+    author_name: str,
+    font_name: str,
+    layout_mode: str,
+    include_page_headers: bool,
+) -> bytes:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_path = Path(tmpdir) / "OhrHaKsav_Notes.docx"
+        export_notes_to_docx(
+            pages=pages_dicts,
+            output_path=str(out_path),
+            document_title=document_title,
+            document_subtitle=document_subtitle,
+            author_name=author_name,
+            font_name=font_name,
+            layout_mode=layout_mode,
+            include_page_headers=include_page_headers,
+        )
+        return out_path.read_bytes()
+
+
+def _reapply_rules_sync(
+    pages: List[Dict[str, Any]],
+    user_rules: Any,
+    language_mode: str,
+) -> Dict[str, Any]:
+    stateless_le = StatelessLearningEngine(normalize_user_rules(user_rules))
+    active_lang = normalize_language_mode(language_mode)
+    results: List[Dict[str, Any]] = []
+    total_corrections = 0
+    pages_changed = 0
+
+    for idx, pg in enumerate(pages):
+        raw_text = str(pg.get("raw_text") or "")
+        current_text = str(pg.get("text") or "")
+        source_text = raw_text if raw_text else current_text
+        new_text, applied = stateless_le.apply_to_document(source_text, language_mode=active_lang)
+        changed = new_text != current_text
+        if changed:
+            pages_changed += 1
+        total_corrections += len(applied)
+        results.append(
+            {
+                "page_index": pg.get("page_index", idx),
+                "text": new_text,
+                "corrections_applied": len(applied),
+                "applied": [list(pair) for pair in applied],
+                "changed": changed,
+            }
+        )
+
+    return {
+        "pages": results,
+        "total_corrections": total_corrections,
+        "pages_changed": pages_changed,
+    }
+
+
 class ExtractRulesRequest(BaseModel):
-    raw_text: str = ""
-    corrected_text: str = ""
+    raw_text: str = Field("", max_length=MAX_EXTRACT_TEXT_CHARS)
+    corrected_text: str = Field("", max_length=MAX_EXTRACT_TEXT_CHARS)
+
+
+class ReapplyPageItem(BaseModel):
+    page_index: Optional[int] = None
+    raw_text: str = Field("", max_length=MAX_EXTRACT_TEXT_CHARS)
+    text: str = Field("", max_length=MAX_EXTRACT_TEXT_CHARS)
+
+
+class ReapplyRulesRequest(BaseModel):
+    pages: List[ReapplyPageItem] = Field(..., min_length=1, max_length=MAX_EXPORT_PAGES)
+    user_rules: Any = Field(default_factory=list)
+    language_mode: str = "he"
 
 
 class ExportPageItem(BaseModel):
     page_num: int = 1
-    title: str = ""
-    text: str = ""
-    date: str = ""
+    title: str = Field("", max_length=300)
+    text: str = Field("", max_length=MAX_EXTRACT_TEXT_CHARS)
+    date: str = Field("", max_length=120)
 
 
 class ExportDocxRequest(BaseModel):
-    pages: List[ExportPageItem] = Field(..., min_length=1)
-    document_title: str = "שיעורי תורה וחידושים"
-    document_subtitle: str = ""
-    author_name: str = ""
+    pages: List[ExportPageItem] = Field(..., min_length=1, max_length=MAX_EXPORT_PAGES)
+    document_title: str = Field("שיעורי תורה וחידושים", max_length=240)
+    document_subtitle: str = Field("", max_length=240)
+    author_name: str = Field("", max_length=200)
     font_name: str = "David"
     layout_mode: Literal["standard", "continuous", "two_column"] = "standard"
     include_page_headers: bool = True
@@ -259,29 +462,51 @@ async def health() -> JSONResponse:
 
 @app.post("/api/ocr/extract-rules")
 async def api_extract_rules(payload: ExtractRulesRequest) -> JSONResponse:
-    pairs = extract_corrections(payload.raw_text, payload.corrected_text)
+    pairs = await asyncio.to_thread(
+        extract_corrections_with_context,
+        payload.raw_text,
+        payload.corrected_text,
+    )
     return JSONResponse({"pairs": pairs})
+
+
+@app.post("/api/ocr/reapply-rules")
+async def api_reapply_rules(payload: ReapplyRulesRequest) -> JSONResponse:
+    pages_dicts = [p.model_dump() for p in payload.pages]
+    result = await asyncio.to_thread(
+        _reapply_rules_sync,
+        pages_dicts,
+        payload.user_rules,
+        payload.language_mode,
+    )
+    return JSONResponse(result)
 
 
 @app.post("/api/ocr/export-docx")
 async def api_export_docx(payload: ExportDocxRequest) -> StreamingResponse:
+    safe_font = payload.font_name if payload.font_name in ALLOWED_EXPORT_FONTS else "David"
     pages_dicts = [p.model_dump() for p in payload.pages]
-    with tempfile.TemporaryDirectory() as tmpdir:
-        out_path = Path(tmpdir) / "OhrHaKsav_Notes.docx"
-        export_notes_to_docx(
-            pages=pages_dicts,
-            output_path=str(out_path),
-            document_title=payload.document_title,
-            document_subtitle=payload.document_subtitle,
-            author_name=payload.author_name,
-            font_name=payload.font_name or "David",
-            layout_mode=payload.layout_mode,
-            include_page_headers=payload.include_page_headers,
+
+    try:
+        docx_bytes = await asyncio.to_thread(
+            _build_docx_bytes,
+            pages_dicts,
+            payload.document_title,
+            payload.document_subtitle,
+            payload.author_name,
+            safe_font,
+            payload.layout_mode,
+            payload.include_page_headers,
         )
-        docx_bytes = out_path.read_bytes()
+    except Exception:
+        log.exception("Failed to export Word document")
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to generate Word document. Please try again.",
+        )
 
     ascii_clean = re.sub(r"[^A-Za-z0-9._-]+", "_", payload.document_title).strip("_") or "OhrHaKsav_Notes"
-    utf8_title = (payload.document_title.strip() or "OhrHaKsav_Notes").replace('"', "")
+    utf8_title = (payload.document_title.strip() or "OhrHaKsav_Notes").replace('"', "").replace("\r", "").replace("\n", "")
     content_disp = (
         f'attachment; filename="{ascii_clean}.docx"; '
         f"filename*=UTF-8''{quote(utf8_title + '.docx')}"
@@ -295,6 +520,7 @@ async def api_export_docx(payload: ExportDocxRequest) -> StreamingResponse:
 
 @app.post("/api/ocr/scan-stream")
 async def scan_stream(
+    request: Request,
     files: List[UploadFile] = File(...),
     rotations: str = Form("[]"),
     clean_looseleaf: bool = Form(True),
@@ -308,173 +534,264 @@ async def scan_stream(
     """Stream real-time NDJSON progress and per-page OCR + bounding-box results."""
     if not files:
         raise HTTPException(status_code=400, detail="No files uploaded")
+    if len(files) > MAX_FILES_PER_REQUEST:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Maximum of {MAX_FILES_PER_REQUEST} files per scan request exceeded.",
+        )
 
+    if not _scan_semaphore.acquire(blocking=False):
+        raise HTTPException(
+            status_code=429,
+            detail="Server busy scanning another notebook — please try again in a few seconds",
+        )
+
+    handed_off_to_stream = False
     try:
-        parsed_rotations = json.loads(rotations) if rotations.strip() else []
-        if not isinstance(parsed_rotations, list):
+        try:
+            parsed_rotations = json.loads(rotations) if rotations.strip() else []
+            if not isinstance(parsed_rotations, list):
+                parsed_rotations = []
+        except json.JSONDecodeError:
             parsed_rotations = []
-    except json.JSONDecodeError:
-        parsed_rotations = []
 
-    uploads: List[Tuple[str, bytes, int]] = []
-    for idx, up in enumerate(files):
-        fname = up.filename or f"page_{idx + 1}.jpg"
-        ext = Path(fname).suffix.lower()
-        if ext not in ALLOWED_UPLOAD_EXTS:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unsupported file '{fname}'. Upload JPG, PNG, WebP, BMP, TIFF, or PDF.",
-            )
-        raw = await up.read()
-        if not raw:
-            raise HTTPException(status_code=400, detail=f"File '{fname}' is empty")
-        if len(raw) > MAX_FILE_BYTES:
-            raise HTTPException(status_code=413, detail=f"'{fname}' exceeds 25 MB limit")
-
-        rot_val = 0
-        if idx < len(parsed_rotations):
-            try:
-                rot_val = int(parsed_rotations[idx]) % 360
-            except (TypeError, ValueError):
-                rot_val = 0
-        uploads.append((fname, raw, rot_val))
-
-    stateless_le = StatelessLearningEngine(normalize_user_rules(user_rules))
-    engine = _get_ocr_engine()
-    prepared_pages = _prepare_pages_from_uploads(
-        uploads=uploads,
-        engine=engine,
-        split_spread=split_spread,
-        auto_orient=auto_orient,
-    )
-    if not prepared_pages:
-        raise HTTPException(status_code=400, detail="No pages found in uploaded files")
-
-    async def event_stream() -> AsyncGenerator[bytes, None]:
-        loop = asyncio.get_running_loop()
-        queue: asyncio.Queue[Dict[str, Any] | None] = asyncio.Queue()
-
-        def emit(payload: Dict[str, Any]) -> None:
-            loop.call_soon_threadsafe(queue.put_nowait, payload)
-
-        def worker() -> None:
-            try:
-                total_pages = len(prepared_pages)
-                active_lang = normalize_language_mode(ocr_language)
-                stage_msg = {
-                    "he": "Loading Hebrew handwriting recognition model...",
-                    "he+en": "Loading Hebrew + English bilingual OCR models...",
-                    "en": "Loading offline English OCR model...",
-                }.get(active_lang, "Loading OCR model...")
-                emit(
-                    {
-                        "type": "progress",
-                        "pct": 5,
-                        "stage": stage_msg,
-                        "page_index": 0,
-                        "total_pages": total_pages,
-                    }
+        uploads: List[Tuple[str, bytes, int]] = []
+        total_upload_bytes = 0
+        for idx, up in enumerate(files):
+            fname = _safe_filename(up.filename or f"page_{idx + 1}.jpg")
+            ext = Path(fname).suffix.lower()
+            if ext not in ALLOWED_UPLOAD_EXTS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Unsupported file '{fname}'. Upload JPG, PNG, WebP, BMP, TIFF, or PDF.",
                 )
 
-                with _ocr_run_lock:
-                    if active_lang in ("he", "he+en"):
-                        engine.load_model()
-                    if active_lang in ("en", "he+en"):
-                        engine.load_english_model()
-                    engine.set_language_mode(active_lang)
-                    engine.clean_looseleaf = bool(clean_looseleaf)
-                    engine.clean_shadows_lines = bool(clean_shadows)
-                    engine.check_upside_down = True
-                    engine.set_accuracy_mode(bool(high_accuracy))
+            chunks: List[bytes] = []
+            file_bytes = 0
+            try:
+                while True:
+                    chunk = await up.read(UPLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    file_bytes += len(chunk)
+                    total_upload_bytes += len(chunk)
+                    if file_bytes > MAX_FILE_BYTES:
+                        raise HTTPException(status_code=413, detail=f"'{fname}' exceeds 25 MB limit")
+                    if total_upload_bytes > MAX_TOTAL_UPLOAD_BYTES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail="Total upload size exceeds the 80 MB per-scan limit.",
+                        )
+                    chunks.append(chunk)
+            finally:
+                await up.close()
 
-                    for page_idx, (page_title, pil_img) in enumerate(prepared_pages):
-                        slice_start = 8 + int(round((page_idx / total_pages) * 90))
-                        slice_span = max(1, int(round(90.0 / total_pages)))
+            raw = b"".join(chunks)
+            if not raw:
+                raise HTTPException(status_code=400, detail=f"File '{fname}' is empty")
 
-                        def on_page_progress(done: int, total: int, label: str) -> None:
-                            frac = done / float(max(1, total))
-                            pct = min(98, slice_start + int(round(frac * slice_span)))
+            rot_val = 0
+            if idx < len(parsed_rotations):
+                try:
+                    rot_val = int(parsed_rotations[idx]) % 360
+                except (TypeError, ValueError):
+                    rot_val = 0
+            uploads.append((fname, raw, rot_val))
+
+        stateless_le = StatelessLearningEngine(normalize_user_rules(user_rules))
+        engine = _get_ocr_engine()
+        prepared_pages = await asyncio.to_thread(
+            _prepare_pages_from_uploads,
+            uploads,
+            engine,
+            split_spread,
+            auto_orient,
+        )
+        if not prepared_pages:
+            raise HTTPException(status_code=400, detail="No pages found in uploaded files")
+
+        async def event_stream() -> AsyncGenerator[bytes, None]:
+            loop = asyncio.get_running_loop()
+            queue: asyncio.Queue[Dict[str, Any] | None] = asyncio.Queue()
+            cancel_event = threading.Event()
+
+            def emit(payload: Dict[str, Any]) -> None:
+                if cancel_event.is_set():
+                    return
+                try:
+                    loop.call_soon_threadsafe(queue.put_nowait, payload)
+                except RuntimeError:
+                    pass
+
+            def worker() -> None:
+                try:
+                    total_pages = len(prepared_pages)
+                    active_lang = normalize_language_mode(ocr_language)
+                    stage_msg = {
+                        "he": "Loading Hebrew handwriting recognition model...",
+                        "he+en": "Loading Hebrew + English bilingual OCR models...",
+                        "en": "Loading offline English OCR model...",
+                    }.get(active_lang, "Loading OCR model...")
+                    emit(
+                        {
+                            "type": "progress",
+                            "pct": 5,
+                            "stage": stage_msg,
+                            "page_index": 0,
+                            "total_pages": total_pages,
+                        }
+                    )
+
+                    if cancel_event.is_set():
+                        return
+
+                    with _ocr_run_lock:
+                        if cancel_event.is_set():
+                            return
+                        if active_lang in ("he", "he+en"):
+                            engine.load_model()
+                        if active_lang in ("en", "he+en"):
+                            engine.load_english_model()
+                        if hasattr(engine, "set_language_mode"):
+                            engine.set_language_mode(active_lang)
+                        engine.clean_looseleaf = bool(clean_looseleaf)
+                        engine.clean_shadows_lines = bool(clean_shadows)
+                        engine.check_upside_down = True
+                        if hasattr(engine, "set_accuracy_mode"):
+                            engine.set_accuracy_mode(bool(high_accuracy))
+
+                        for page_idx, (page_title, pil_img) in enumerate(prepared_pages):
+                            if cancel_event.is_set():
+                                break
+
+                            slice_start = 8 + int(round((page_idx / total_pages) * 90))
+                            slice_span = max(1, int(round(90.0 / total_pages)))
+
+                            def on_page_progress(done: int, total: int, label: str) -> None:
+                                if cancel_event.is_set():
+                                    return
+                                frac = done / float(max(1, total))
+                                pct = min(98, slice_start + int(round(frac * slice_span)))
+                                emit(
+                                    {
+                                        "type": "progress",
+                                        "pct": pct,
+                                        "stage": f"Page {page_idx + 1}/{total_pages} ({page_title}): {label}",
+                                        "page_index": page_idx,
+                                        "total_pages": total_pages,
+                                    }
+                                )
+
+                            on_page_progress(0, 100, "Preparing page...")
+                            rec_kwargs = _build_recognize_kwargs(
+                                engine=engine,
+                                stateless_le=stateless_le,
+                                progress_callback=on_page_progress,
+                                active_lang=active_lang,
+                                clean_looseleaf=clean_looseleaf,
+                                clean_shadows=clean_shadows,
+                                high_accuracy=high_accuracy,
+                                cancel_event=cancel_event,
+                            )
+                            result = engine.recognize_page(pil_img, **rec_kwargs)
+                            if cancel_event.is_set() or not isinstance(result, dict):
+                                break
+
+                            img_w, img_h = result.get("image_size", pil_img.size)
+                            formatted_lines: List[Dict[str, Any]] = []
+                            raw_lines: List[str] = []
+                            for line in result.get("lines", []):
+                                raw_lines.append(line.get("raw_text", ""))
+                                formatted_lines.append(
+                                    {
+                                        "index": line.get("index", len(formatted_lines)),
+                                        "text": line.get("text", ""),
+                                        "raw_text": line.get("raw_text", ""),
+                                        "confidence": round(float(line.get("confidence", 1.0)), 4),
+                                        "box": line.get("box"),
+                                        "nbox": _normalize_box(line.get("box"), img_w, img_h),
+                                        "language": line.get("language", active_lang if active_lang != "he+en" else "he"),
+                                        "applied": [list(pair) for pair in line.get("applied", [])],
+                                    }
+                                )
+
                             emit(
                                 {
-                                    "type": "progress",
-                                    "pct": pct,
-                                    "stage": f"Page {page_idx + 1}/{total_pages} ({page_title}): {label}",
+                                    "type": "page_result",
                                     "page_index": page_idx,
-                                    "total_pages": total_pages,
+                                    "page_num": page_idx + 1,
+                                    "title": page_title,
+                                    "language_mode": active_lang,
+                                    "image_data_url": _encode_preview_data_url(pil_img),
+                                    "image_width": img_w,
+                                    "image_height": img_h,
+                                    "lines": formatted_lines,
+                                    "full_text": result.get("full_text", ""),
+                                    "raw_text": "\n".join(t for t in raw_lines if t),
+                                    "corrections_applied": int(result.get("corrections_applied", 0)),
                                 }
                             )
 
-                        on_page_progress(0, 100, "Preparing page...")
-                        result = engine.recognize_page(
-                            pil_img,
-                            learning_engine=stateless_le,
-                            progress_callback=on_page_progress,
-                            auto_crop_desk=True,
-                            auto_orient=False,
-                            verify_180=(active_lang != "en"),
-                            language_mode=active_lang,
-                        )
-
-                        img_w, img_h = result.get("image_size", pil_img.size)
-                        formatted_lines: List[Dict[str, Any]] = []
-                        raw_lines: List[str] = []
-                        for line in result.get("lines", []):
-                            raw_lines.append(line.get("raw_text", ""))
-                            formatted_lines.append(
-                                {
-                                    "index": line.get("index", len(formatted_lines)),
-                                    "text": line.get("text", ""),
-                                    "raw_text": line.get("raw_text", ""),
-                                    "confidence": round(float(line.get("confidence", 1.0)), 4),
-                                    "box": line.get("box"),
-                                    "nbox": _normalize_box(line.get("box"), img_w, img_h),
-                                    "applied": [list(pair) for pair in line.get("applied", [])],
-                                }
-                            )
-
+                    if not cancel_event.is_set():
                         emit(
                             {
-                                "type": "page_result",
-                                "page_index": page_idx,
-                                "page_num": page_idx + 1,
-                                "title": page_title,
-                                "image_data_url": _encode_preview_data_url(pil_img),
-                                "image_width": img_w,
-                                "image_height": img_h,
-                                "lines": formatted_lines,
-                                "full_text": result.get("full_text", ""),
-                                "raw_text": "\n".join(t for t in raw_lines if t),
-                                "corrections_applied": int(result.get("corrections_applied", 0)),
+                                "type": "done",
+                                "pct": 100,
+                                "stage": "Scan complete!",
+                                "total_pages": len(prepared_pages),
                             }
                         )
+                except HTTPException as exc:
+                    emit({"type": "error", "detail": str(exc.detail)})
+                except FileNotFoundError:
+                    log.exception("OCR model checkpoint missing during web scan")
+                    emit(
+                        {
+                            "type": "error",
+                            "detail": "OCR recognition model is currently unavailable on this server.",
+                        }
+                    )
+                except Exception:
+                    log.exception("Unexpected error during web OCR scan")
+                    emit(
+                        {
+                            "type": "error",
+                            "detail": "OCR scan failed due to an unexpected server error. Please try again.",
+                        }
+                    )
+                finally:
+                    try:
+                        loop.call_soon_threadsafe(queue.put_nowait, None)
+                    except RuntimeError:
+                        pass
 
-                emit(
-                    {
-                        "type": "done",
-                        "pct": 100,
-                        "stage": "Scan complete!",
-                        "total_pages": len(prepared_pages),
-                    }
-                )
-            except HTTPException as exc:
-                emit({"type": "error", "detail": str(exc.detail)})
-            except Exception as exc:
-                emit({"type": "error", "detail": f"OCR scan failed: {exc}"})
+            task = asyncio.create_task(asyncio.to_thread(worker))
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        cancel_event.set()
+                        break
+                    try:
+                        item = await asyncio.wait_for(queue.get(), timeout=0.5)
+                    except asyncio.TimeoutError:
+                        continue
+                    if item is None:
+                        break
+                    yield (json.dumps(item, ensure_ascii=False) + "\n").encode("utf-8")
             finally:
-                loop.call_soon_threadsafe(queue.put_nowait, None)
+                cancel_event.set()
+                try:
+                    await task
+                except Exception:
+                    pass
+                _scan_semaphore.release()
 
-        task = asyncio.create_task(asyncio.to_thread(worker))
-        try:
-            while True:
-                item = await queue.get()
-                if item is None:
-                    break
-                yield (json.dumps(item, ensure_ascii=False) + "\n").encode("utf-8")
-        finally:
-            await task
-
-    return StreamingResponse(
-        event_stream(),
-        media_type="application/x-ndjson",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+        handed_off_to_stream = True
+        return StreamingResponse(
+            event_stream(),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+    finally:
+        if not handed_off_to_stream:
+            _scan_semaphore.release()
