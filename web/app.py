@@ -29,7 +29,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from core.bilingual_ocr import english_model_exists, normalize_language_mode
+from core.bilingual_ocr import english_model_exists, get_english_model_variant, normalize_language_mode
 from core.docx_exporter import export_notes_to_docx
 from core.logger import log
 from core.ocr_engine import OCREngine
@@ -124,8 +124,56 @@ def _model_checkpoint_exists() -> bool:
     return any(p is not None and p.is_file() for p in candidates)
 
 
+_GENERIC_CAMERA_STEM_RE = re.compile(
+    r"^(?:"
+    r"\d{10,}"
+    r"|[0-9a-fA-F]{16,}"
+    r"|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+    r"|(?:img|pxl|dsc|dcim|photo|media|screenshot|capture|whatsapp[\s_-]?image|signal)[-_ ]?\d{6,}.*"
+    r"|(?:image|photo|blob|upload|capture)"
+    r")$",
+    re.IGNORECASE,
+)
+
+
 def _safe_filename(fname: str) -> str:
     return Path(fname or "upload").name[:120]
+
+
+def _humanize_page_title(raw_stem: str, page_number: int) -> str:
+    """Replaces ugly mobile-camera/share numeric or UUID stems with a clean 'Page N' title."""
+    cleaned = (raw_stem or "").strip()
+    if not cleaned or _GENERIC_CAMERA_STEM_RE.match(cleaned):
+        return f"Page {page_number}"
+    return cleaned
+
+
+def _decode_data_url_image(data_url: str, max_bytes: int = 12 * 1024 * 1024) -> Image.Image:
+    """Safely decodes a base64 data:image/... URL into an RGB PIL Image with size/pixel caps."""
+    if not isinstance(data_url, str) or not data_url.startswith("data:image/"):
+        raise HTTPException(status_code=400, detail="Invalid page image payload.")
+    comma_idx = data_url.find(",")
+    if comma_idx < 0 or ";base64" not in data_url[:comma_idx].lower():
+        raise HTTPException(status_code=400, detail="Unsupported image encoding; expected base64 data URL.")
+    b64_part = data_url[comma_idx + 1 :].strip()
+    if len(b64_part) > int(max_bytes * 1.4):
+        raise HTTPException(status_code=413, detail="Page image payload exceeds maximum allowed size.")
+    try:
+        raw = base64.b64decode(b64_part, validate=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not decode base64 page image.")
+    if not raw or len(raw) > max_bytes:
+        raise HTTPException(status_code=413, detail="Page image payload is empty or too large.")
+    try:
+        with Image.open(io.BytesIO(raw)) as opened:
+            w, h = opened.size
+            if w <= 0 or h <= 0 or (w * h) > MAX_DECODE_PIXELS:
+                raise HTTPException(status_code=400, detail="Invalid or oversized page image dimensions.")
+            return ImageOps.exif_transpose(opened).convert("RGB")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not open page image for region scan.")
 
 
 def _downscale_if_oversized(img: Image.Image) -> Image.Image:
@@ -193,7 +241,7 @@ def _build_recognize_kwargs(
         "progress_callback": progress_callback,
         "auto_crop_desk": True,
         "auto_orient": False,
-        "verify_180": (active_lang != "en"),
+        "verify_180": True,
         "language_mode": active_lang,
     }
     optional_kwargs: Dict[str, Any] = {
@@ -237,7 +285,9 @@ def _prepare_pages_from_uploads(
     for fname, raw, rot_deg in uploads:
         safe_name = _safe_filename(fname)
         ext = Path(safe_name).suffix.lower()
-        stem = Path(safe_name).stem or "page"
+        raw_stem = Path(safe_name).stem or ""
+        is_generic_stem = not raw_stem.strip() or bool(_GENERIC_CAMERA_STEM_RE.match(raw_stem.strip()))
+        stem = _humanize_page_title(raw_stem, len(pages) + 1)
         if ext not in ALLOWED_UPLOAD_EXTS:
             raise HTTPException(status_code=400, detail=f"Unsupported file type: {safe_name}")
 
@@ -278,7 +328,10 @@ def _prepare_pages_from_uploads(
                     img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
                     img = _downscale_if_oversized(img)
                     img = _apply_cw_rotation(img, rot_deg)
-                    base_title = f"{stem} (Page {p_idx + 1})" if num_pdf_pages > 1 else stem
+                    if num_pdf_pages > 1:
+                        base_title = f"Page {len(pages) + 1}" if is_generic_stem else f"{stem} (Page {p_idx + 1})"
+                    else:
+                        base_title = stem
                     if split_spread:
                         spread = engine.detect_and_split_two_page_spread(img, force=False)
                         if spread is not None:
@@ -416,6 +469,23 @@ class ReapplyRulesRequest(BaseModel):
     language_mode: str = "he"
 
 
+class NormalizedBox(BaseModel):
+    x: float = Field(..., ge=0.0, le=1.0)
+    y: float = Field(..., ge=0.0, le=1.0)
+    w: float = Field(..., gt=0.0, le=1.0)
+    h: float = Field(..., gt=0.0, le=1.0)
+
+
+class ScanRegionRequest(BaseModel):
+    image_data_url: str = Field(..., min_length=30)
+    nbox: NormalizedBox
+    ocr_language: str = "he+en"
+    clean_looseleaf: bool = True
+    clean_shadows: bool = False
+    high_accuracy: bool = False
+    user_rules: Any = Field(default_factory=list)
+
+
 class ExportPageItem(BaseModel):
     page_num: int = 1
     title: str = Field("", max_length=300)
@@ -456,8 +526,107 @@ async def health() -> JSONResponse:
             "model_loaded": _ocr_engine is not None and _ocr_engine.is_ready(),
             "model_available": _model_checkpoint_exists(),
             "english_model_available": english_model_exists(),
+            "english_model_variant": get_english_model_variant(),
         }
     )
+
+
+def _scan_region_sync(payload: ScanRegionRequest) -> Dict[str, Any]:
+    pil_img = _decode_data_url_image(payload.image_data_url)
+    img_w, img_h = pil_img.size
+    nb = payload.nbox
+    px = max(0, min(img_w - 1, int(round(nb.x * img_w))))
+    py = max(0, min(img_h - 1, int(round(nb.y * img_h))))
+    pw = max(8, min(img_w - px, int(round(nb.w * img_w))))
+    ph = max(8, min(img_h - py, int(round(nb.h * img_h))))
+
+    active_lang = normalize_language_mode(payload.ocr_language)
+    stateless_le = StatelessLearningEngine(normalize_user_rules(payload.user_rules))
+    engine = _get_ocr_engine()
+
+    with _ocr_run_lock:
+        if active_lang in ("he", "he+en"):
+            engine.load_model()
+        if active_lang == "en":
+            engine.load_english_model()
+        if hasattr(engine, "set_language_mode"):
+            engine.set_language_mode(active_lang)
+        if hasattr(engine, "set_accuracy_mode"):
+            engine.set_accuracy_mode(bool(payload.high_accuracy))
+
+        result = engine.recognize_region(
+            pil_img,
+            (px, py, pw, ph),
+            learning_engine=stateless_le,
+            language_mode=active_lang,
+            clean_looseleaf=bool(payload.clean_looseleaf),
+            clean_shadows_lines=bool(payload.clean_shadows),
+            high_accuracy=bool(payload.high_accuracy),
+        )
+
+    formatted_lines: List[Dict[str, Any]] = []
+    raw_lines: List[str] = []
+    for line in result.get("lines", []):
+        raw_lines.append(line.get("raw_text", ""))
+        sub_box = line.get("box")
+        if isinstance(sub_box, dict):
+            full_box = {
+                "x": int(sub_box.get("x", 0)) + px,
+                "y": int(sub_box.get("y", 0)) + py,
+                "w": int(sub_box.get("w", 0)),
+                "h": int(sub_box.get("h", 0)),
+            }
+        else:
+            full_box = {"x": px, "y": py, "w": pw, "h": ph}
+        formatted_lines.append(
+            {
+                "index": len(formatted_lines),
+                "text": line.get("text", ""),
+                "raw_text": line.get("raw_text", ""),
+                "confidence": round(float(line.get("confidence", 1.0)), 4),
+                "box": full_box,
+                "nbox": _normalize_box(full_box, img_w, img_h),
+                "language": line.get("language", active_lang if active_lang != "he+en" else "he"),
+                "applied": [list(pair) for pair in line.get("applied", [])],
+            }
+        )
+
+    return {
+        "text": result.get("full_text", ""),
+        "raw_text": "\n".join(t for t in raw_lines if t),
+        "lines": formatted_lines,
+        "language_mode": active_lang,
+        "corrections_applied": int(result.get("corrections_applied", 0)),
+    }
+
+
+@app.post("/api/ocr/scan-region")
+async def api_scan_region(payload: ScanRegionRequest) -> JSONResponse:
+    """Re-scans a user-drawn normalized region on an already-scanned page image."""
+    if not _scan_semaphore.acquire(blocking=False):
+        raise HTTPException(
+            status_code=429,
+            detail="Server busy scanning another notebook — please try again in a few seconds",
+        )
+    try:
+        result = await asyncio.to_thread(_scan_region_sync, payload)
+        return JSONResponse(result)
+    except HTTPException:
+        raise
+    except FileNotFoundError:
+        log.exception("OCR model checkpoint missing during region scan")
+        raise HTTPException(
+            status_code=503,
+            detail="OCR recognition model is currently unavailable on this server.",
+        )
+    except Exception:
+        log.exception("Unexpected error during web region OCR scan")
+        raise HTTPException(
+            status_code=500,
+            detail="Region scan failed due to an unexpected server error. Please try again.",
+        )
+    finally:
+        _scan_semaphore.release()
 
 
 @app.post("/api/ocr/extract-rules")

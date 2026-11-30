@@ -503,10 +503,14 @@ class OCREngine:
                         if orig_w > 0.3 * w and orig_h > 0.3 * h:
                             ix = max(2, int(orig_w * 0.008))
                             iy = max(2, int(orig_h * 0.008))
-                            cx1 = min(w - 1, orig_x + ix)
-                            cy1 = min(h - 1, orig_y + iy)
-                            cx2 = max(cx1 + 50, orig_x + orig_w - ix)
-                            cy2 = max(cy1 + 50, orig_y + orig_h - iy)
+                            ix_l = ix if orig_x > 2 else 0
+                            iy_t = iy if orig_y > 2 else 0
+                            ix_r = ix if (orig_x + orig_w) < (w - 2) else 0
+                            iy_b = iy if (orig_y + orig_h) < (h - 2) else 0
+                            cx1 = min(w - 1, orig_x + ix_l)
+                            cy1 = min(h - 1, orig_y + iy_t)
+                            cx2 = max(cx1 + 50, orig_x + orig_w - ix_r)
+                            cy2 = max(cy1 + 50, orig_y + orig_h - iy_b)
                             coord_info = {
                                 "mode": "crop",
                                 "offset_x": cx1,
@@ -515,6 +519,79 @@ class OCREngine:
                                 "inset_y": 0,
                             }
                             return img.crop((cx1, cy1, cx2, cy2)), coord_info
+
+            # Single-edge / partial-border dark desk strip trimming (e.g., wood table visible on only 1-2 sides)
+            center_roi = small_gray[int(sh * 0.20) : int(sh * 0.80), int(sw * 0.20) : int(sw * 0.80)]
+            center_p50 = float(np.percentile(center_roi, 50)) if center_roi.size > 0 else 0.0
+            if center_p50 >= 120.0 and sw >= 60 and sh >= 60:
+                col_p75 = np.percentile(small_gray, 75, axis=0)
+                row_p75 = np.percentile(small_gray, 75, axis=1)
+                dark_gap = 28.0
+                max_tx = max(4, int(sw * 0.18))
+                max_ty = max(4, int(sh * 0.18))
+                probe_x = max(3, int(round(sw * 0.008)))
+                probe_y = max(3, int(round(sh * 0.008)))
+                pad_x = max(2, int(round(sw * 0.004)))
+                pad_y = max(2, int(round(sh * 0.004)))
+
+                trim_l = 0
+                if float(np.median(col_p75[:probe_x])) < (center_p50 - dark_gap):
+                    edge_ref = float(np.median(col_p75[:probe_x]))
+                    thresh = edge_ref + (center_p50 - edge_ref) * 0.45
+                    while trim_l < max_tx and col_p75[trim_l] < thresh:
+                        trim_l += 1
+                    if trim_l > 0:
+                        trim_l = min(max_tx, trim_l + pad_x)
+
+                trim_r = 0
+                if float(np.median(col_p75[-probe_x:])) < (center_p50 - dark_gap):
+                    edge_ref = float(np.median(col_p75[-probe_x:]))
+                    thresh = edge_ref + (center_p50 - edge_ref) * 0.45
+                    while trim_r < max_tx and col_p75[sw - 1 - trim_r] < thresh:
+                        trim_r += 1
+                    if trim_r > 0:
+                        trim_r = min(max_tx, trim_r + pad_x)
+
+                trim_t = 0
+                if float(np.median(row_p75[:probe_y])) < (center_p50 - dark_gap):
+                    edge_ref = float(np.median(row_p75[:probe_y]))
+                    thresh = edge_ref + (center_p50 - edge_ref) * 0.45
+                    while trim_t < max_ty and row_p75[trim_t] < thresh:
+                        trim_t += 1
+                    if trim_t > 0:
+                        trim_t = min(max_ty, trim_t + pad_y)
+
+                trim_b = 0
+                if float(np.median(row_p75[-probe_y:])) < (center_p50 - dark_gap):
+                    edge_ref = float(np.median(row_p75[-probe_y:]))
+                    thresh = edge_ref + (center_p50 - edge_ref) * 0.45
+                    while trim_b < max_ty and row_p75[sh - 1 - trim_b] < thresh:
+                        trim_b += 1
+                    if trim_b > 0:
+                        trim_b = min(max_ty, trim_b + pad_y)
+
+                if trim_l > 0 or trim_r > 0 or trim_t > 0 or trim_b > 0:
+                    cx1 = int(round(trim_l / scale))
+                    cy1 = int(round(trim_t / scale))
+                    cx2 = w - int(round(trim_r / scale))
+                    cy2 = h - int(round(trim_b / scale))
+                    if (cx2 - cx1) >= int(w * 0.72) and (cy2 - cy1) >= int(h * 0.72):
+                        coord_info = {
+                            "mode": "crop",
+                            "offset_x": cx1,
+                            "offset_y": cy1,
+                            "inset_x": 0,
+                            "inset_y": 0,
+                        }
+                        try:
+                            from core.logger import log
+                            log.info(
+                                f"Single-edge desk trim applied: {w}x{h} -> {cx2 - cx1}x{cy2 - cy1} "
+                                f"(L={cx1}, R={w - cx2}, T={cy1}, B={h - cy2})"
+                            )
+                        except Exception:
+                            pass
+                        return img.crop((cx1, cy1, cx2, cy2)), coord_info
         except Exception:
             pass
         return img, coord_info
@@ -1128,7 +1205,7 @@ class OCREngine:
         y2 = max(y1 + 5, min(y + h, ih))
         crop = img.crop((x1, y1, x2, y2))
 
-        return self.recognize_page(
+        res = self.recognize_page(
             crop,
             learning_engine=learning_engine,
             auto_crop_desk=False,
@@ -1140,6 +1217,75 @@ class OCREngine:
             high_accuracy=high_accuracy,
             cancel_event=cancel_event,
         )
+        # Fallback for tight user-drawn single-word / margin-note crops that segment_page() skipped
+        if not res.get("lines") and not res.get("cancelled"):
+            try:
+                from core.bilingual_ocr import normalize_language_mode, recognize_lines_bilingual
+
+                active_lang = normalize_language_mode(language_mode or self.language_mode)
+                eff_high_acc = self.high_accuracy_mode if high_accuracy is None else bool(high_accuracy)
+                if active_lang in ("he", "he+en"):
+                    self.load_model()
+                if active_lang == "en":
+                    self.load_english_model()
+                elif active_lang == "he+en":
+                    self._ensure_english_recognizer_stub()
+
+                proc_crop, _ = self.preprocess_image_with_meta(
+                    crop,
+                    auto_crop_desk=False,
+                    auto_orient=False,
+                    clean_shadows_lines=clean_shadows_lines,
+                    clean_looseleaf=clean_looseleaf,
+                )
+                hebrew_read_kwargs: Dict[str, Any] = {"beam_width": 0, "word_lm": None, "word_weight": 0.0}
+                if eff_high_acc and active_lang in ("he", "he+en"):
+                    word_lm = self._sync_word_lm_with_learning(learning_engine)
+                    hebrew_read_kwargs = {
+                        "beam_width": self.HIGH_ACC_BEAM_WIDTH,
+                        "word_lm": word_lm,
+                        "word_weight": self.HIGH_ACC_WORD_WEIGHT if word_lm is not None else 0.0,
+                    }
+                texts, confs, langs = recognize_lines_bilingual(
+                    crops=[proc_crop],
+                    hebrew_recognizer=self._recognizer,
+                    english_recognizer=self._english_recognizer,
+                    lexicon=self._ensure_hebrew_lexicon(),
+                    language_mode=active_lang,
+                    hebrew_read_kwargs=hebrew_read_kwargs,
+                    english_read_kwargs={"num_beams": 3 if eff_high_acc else 1},
+                    cancel_event=cancel_event,
+                )
+                raw_txt = (texts[0] or "").strip() if texts else ""
+                conf = float(confs[0]) if confs else 0.0
+                lang = langs[0] if langs else active_lang
+                if raw_txt:
+                    clean_txt = raw_txt
+                    applied: List[Any] = []
+                    if learning_engine:
+                        try:
+                            clean_txt, applied = learning_engine.apply_corrections(raw_txt, line_lang=lang)
+                        except TypeError:
+                            if lang != "en":
+                                clean_txt, applied = learning_engine.apply_corrections(raw_txt)
+                    cw, ch = crop.size
+                    res["lines"] = [
+                        {
+                            "index": 0,
+                            "text": clean_txt,
+                            "raw_text": raw_txt,
+                            "confidence": conf,
+                            "box": {"x": 0, "y": 0, "w": cw, "h": ch},
+                            "skew": 0.0,
+                            "language": lang,
+                            "applied": applied,
+                        }
+                    ]
+                    res["full_text"] = clean_txt
+                    res["corrections_applied"] = len(applied)
+            except Exception:
+                pass
+        return res
 
     @staticmethod
     def _is_cancelled(cancel_event: Optional[Any]) -> bool:

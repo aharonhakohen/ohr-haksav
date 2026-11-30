@@ -17,7 +17,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from web.app import app
+from web.app import _build_recognize_kwargs, _encode_preview_data_url, _humanize_page_title, app
 from web.rules import StatelessLearningEngine, extract_corrections, normalize_user_rules
 
 
@@ -149,3 +149,88 @@ def test_scan_stream_end_to_end() -> None:
     assert isinstance(page_ev["lines"], list)
     assert isinstance(page_ev["full_text"], str)
     assert page_ev["image_width"] > 0 and page_ev["image_height"] > 0
+
+
+def test_humanize_mobile_camera_page_titles_and_verify_180_english() -> None:
+    """Numeric camera shares become 'Page N', user titles stay intact, and English verify_180 is enabled."""
+    assert _humanize_page_title("17960600063811269097836975124732", 1) == "Page 1"
+    assert _humanize_page_title("IMG_20261130_123456", 2) == "Page 2"
+    assert _humanize_page_title("PXL_20261130_173412345", 3) == "Page 3"
+    assert _humanize_page_title("d75bae88-4c1a-4b92-8e1f-1234567890ab", 4) == "Page 4"
+    assert _humanize_page_title("image", 1) == "Page 1"
+    # Meaningful filenames remain untouched
+    assert _humanize_page_title("Parshas_Bereishis", 1) == "Parshas_Bereishis"
+    assert _humanize_page_title("Shiur 1", 2) == "Shiur 1"
+
+    import threading
+    from core.ocr_engine import OCREngine
+
+    kwargs = _build_recognize_kwargs(
+        engine=OCREngine(),
+        stateless_le=StatelessLearningEngine([]),
+        progress_callback=None,
+        active_lang="en",
+        clean_looseleaf=True,
+        clean_shadows=False,
+        high_accuracy=False,
+        cancel_event=threading.Event(),
+    )
+    assert kwargs["verify_180"] is True
+
+
+def test_web_scan_region_endpoint_and_ui_controls() -> None:
+    """POST /api/ocr/scan-region re-scans a normalized region and Web UI exposes Remove Line & Region controls."""
+    client = TestClient(app)
+
+    res_health = client.get("/api/health")
+    assert res_health.status_code == 200
+    assert "english_model_variant" in res_health.json()
+
+    res_home = client.get("/")
+    assert res_home.status_code == 200
+    for token in ("regionScanBtn", "activeBoxDeleteBtn", "removeLineBtn", "undoRemoveLineBtn", "/api/ocr/scan-region"):
+        assert token in res_home.text
+
+    # Invalid image payload fails cleanly with HTTP 400
+    bad = client.post(
+        "/api/ocr/scan-region",
+        json={
+            "image_data_url": "https://example.com/not-a-data-url.jpg",
+            "nbox": {"x": 0.1, "y": 0.1, "w": 0.5, "h": 0.2},
+            "ocr_language": "en",
+        },
+    )
+    assert bad.status_code == 400
+
+    # Valid region scan over synthetic English page image
+    from PIL import ImageFont
+
+    img = Image.new("RGB", (900, 400), (245, 245, 242))
+    draw = ImageDraw.Draw(img)
+    font = None
+    for fpath in (r"C:\Windows\Fonts\arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"):
+        if Path(fpath).exists():
+            font = ImageFont.truetype(fpath, 40)
+            break
+    draw.text((120, 140), "Hello Region", fill="black", font=font)
+    data_url = _encode_preview_data_url(img)
+
+    res = client.post(
+        "/api/ocr/scan-region",
+        json={
+            "image_data_url": data_url,
+            "nbox": {"x": 0.08, "y": 0.25, "w": 0.65, "h": 0.35},
+            "ocr_language": "en",
+            "clean_looseleaf": False,
+            "clean_shadows": False,
+            "high_accuracy": False,
+            "user_rules": [],
+        },
+    )
+    assert res.status_code == 200
+    payload = res.json()
+    assert payload["language_mode"] == "en"
+    assert "hello" in payload["text"].lower()
+    assert len(payload["lines"]) >= 1
+    nb = payload["lines"][0]["nbox"]
+    assert nb is not None and 0.0 <= nb["x"] <= 1.0 and nb["w"] > 0

@@ -2,7 +2,8 @@
 """
 Helper script to download Ohr HaKsav offline neural OCR model weights:
   - Mishkefet-v1 (Hebrew handwriting) -> model_assets/mishkefet-v1.pt
-  - TrOCR-small-handwritten (English handwritten & printed) -> model_assets/trocr-small-handwritten/
+  - TrOCR-small-handwritten (Fast English handwritten & printed) -> model_assets/trocr-small-handwritten/
+  - TrOCR-base-handwritten (Optional Enhanced English accuracy) -> model_assets/trocr-base-handwritten/
 """
 
 import argparse
@@ -13,9 +14,11 @@ import urllib.request
 
 MODEL_URL = "https://github.com/aharonhakohen/ohr-haksav/releases/download/v1.0.0/mishkefet-v1.pt"
 ENGLISH_MODEL_ID = "microsoft/trocr-small-handwritten"
+ENGLISH_BASE_MODEL_ID = "microsoft/trocr-base-handwritten"
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET_PATH = os.path.join(BASE_DIR, "model_assets", "mishkefet-v1.pt")
 ENGLISH_TARGET_DIR = os.path.join(BASE_DIR, "model_assets", "trocr-small-handwritten")
+ENGLISH_BASE_TARGET_DIR = os.path.join(BASE_DIR, "model_assets", "trocr-base-handwritten")
 
 
 def reporthook(count, block_size, total_size):
@@ -68,15 +71,57 @@ def ensure_english_model():
         return False
 
 
+def ensure_english_base_model():
+    cfg_path = os.path.join(ENGLISH_BASE_TARGET_DIR, "config.json")
+    tok_ready = os.path.isfile(os.path.join(ENGLISH_BASE_TARGET_DIR, "tokenizer.json")) or (
+        os.path.isfile(os.path.join(ENGLISH_BASE_TARGET_DIR, "vocab.json"))
+        and os.path.isfile(os.path.join(ENGLISH_BASE_TARGET_DIR, "merges.txt"))
+    )
+    weights_ready = os.path.isfile(os.path.join(ENGLISH_BASE_TARGET_DIR, "model.safetensors")) or os.path.isfile(
+        os.path.join(ENGLISH_BASE_TARGET_DIR, "pytorch_model.bin")
+    )
+    if os.path.isfile(cfg_path) and tok_ready and weights_ready:
+        print(f"Enhanced offline English TrOCR-base weights already present at {ENGLISH_BASE_TARGET_DIR}")
+        return True
+
+    print(f"Downloading Enhanced offline English OCR model ({ENGLISH_BASE_MODEL_ID}, ~334M params)...")
+    print(f"Target: {ENGLISH_BASE_TARGET_DIR}")
+    os.makedirs(ENGLISH_BASE_TARGET_DIR, exist_ok=True)
+    try:
+        from transformers import AutoTokenizer, VisionEncoderDecoderModel
+
+        tokenizer = AutoTokenizer.from_pretrained(ENGLISH_BASE_MODEL_ID)
+        tokenizer.save_pretrained(ENGLISH_BASE_TARGET_DIR)
+        model = VisionEncoderDecoderModel.from_pretrained(ENGLISH_BASE_MODEL_ID)
+        model.save_pretrained(ENGLISH_BASE_TARGET_DIR)
+        print("Enhanced offline English TrOCR-base model saved successfully!")
+        return True
+    except Exception as e:
+        print(f"Failed to download Enhanced English TrOCR-base model: {e}")
+        return False
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Download Ohr HaKsav offline OCR models.")
-    parser.add_argument("--english", action="store_true", help="Also download the offline English TrOCR model.")
-    parser.add_argument("--english-only", action="store_true", help="Download only the offline English TrOCR model.")
+    parser.add_argument("--english", action="store_true", help="Also download the fast English TrOCR-small model.")
+    parser.add_argument("--english-only", action="store_true", help="Download only the fast English TrOCR-small model.")
+    parser.add_argument(
+        "--english-base",
+        action="store_true",
+        help="Also download the Enhanced English TrOCR-base-handwritten model (~334M params, higher accuracy on messy/all-caps handwriting).",
+    )
+    parser.add_argument(
+        "--english-base-only",
+        action="store_true",
+        help="Download only the Enhanced English TrOCR-base-handwritten model.",
+    )
     args = parser.parse_args()
 
     ok = True
-    if not args.english_only:
+    if not args.english_only and not args.english_base_only:
         ok = ensure_model() and ok
     if args.english or args.english_only:
         ok = ensure_english_model() and ok
+    if args.english_base or args.english_base_only:
+        ok = ensure_english_base_model() and ok
     sys.exit(0 if ok else 1)

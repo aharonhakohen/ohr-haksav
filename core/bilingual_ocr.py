@@ -33,6 +33,8 @@ from core.resources import get_app_data_dir
 VALID_LANGUAGE_MODES = ("he", "he+en", "en")
 DEFAULT_ENGLISH_MODEL_ID = "microsoft/trocr-small-handwritten"
 ENGLISH_MODEL_DIRNAME = "trocr-small-handwritten"
+ENHANCED_ENGLISH_MODEL_ID = "microsoft/trocr-base-handwritten"
+ENHANCED_ENGLISH_MODEL_DIRNAME = "trocr-base-handwritten"
 
 _HEBREW_CHAR_RE = re.compile(r"[\u0590-\u05FF]")
 _LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
@@ -124,7 +126,136 @@ _COMMON_ENGLISH_WORDS = frozenset({
     "must", "may", "might", "shall", "even", "still", "well", "back", "there", "however", "therefore",
     "since", "although", "though", "without", "within", "according", "example", "different", "similar",
     "point", "points", "person", "people", "man", "men", "woman", "child", "house", "home", "place",
-    "hand", "head", "word", "words", "number", "fact", "way", "thing", "things", "life", "money",
+    "hand", "head", "word", "words", "number", "numbers", "fact", "way", "thing", "things", "life", "money",
+    # Everyday, creative writing, form, classroom & general English vocabulary (for beam LM rescoring)
+    "able", "accept", "account", "across", "act", "action", "add", "address", "age", "agree", "air",
+    "allow", "almost", "alone", "along", "already", "always", "among", "amount", "animal", "another",
+    "anyone", "anything", "appear", "apply", "area", "around", "art", "article", "author", "available",
+    "award", "away", "baby", "base", "basic", "beautiful", "begin", "beginning", "behind", "believe",
+    "belong", "best", "better", "black", "blank", "blue", "board", "body", "born", "bottom", "box",
+    "boy", "break", "bring", "brother", "build", "building", "business", "buy", "card", "care",
+    "carry", "catch", "cause", "center", "certain", "chance", "change", "character", "check", "choice",
+    "choose", "chosen", "circle", "city", "clear", "close", "color", "column", "common", "community",
+    "company", "compare", "complete", "consider", "contain", "contest", "continue", "control", "copy",
+    "correct", "cost", "country", "couple", "course", "cover", "create", "creative", "cut", "dark",
+    "data", "daughter", "dead", "deal", "dear", "decide", "decision", "deep", "describe", "design",
+    "detail", "develop", "die", "difference", "difficult", "direct", "direction", "discover", "discuss",
+    "doctor", "dog", "door", "double", "draw", "dream", "dress", "drink", "drive", "drop", "early",
+    "earth", "east", "easy", "eat", "edge", "edit", "education", "effect", "effort", "either", "else",
+    "email", "empty", "end", "energy", "enjoy", "enough", "enter", "entire", "entry", "equal", "error",
+    "especially", "essay", "event", "ever", "every", "everyone", "everything", "evidence", "exact",
+    "expect", "experience", "express", "extra", "eye", "face", "fail", "fair", "fall", "family", "far",
+    "fast", "father", "favorite", "fear", "feature", "feeling", "felt", "field", "fight", "figure",
+    "file", "fill", "final", "finally", "fine", "finger", "finish", "fire", "firm", "fish", "fit",
+    "floor", "fly", "focus", "follow", "following", "food", "foot", "force", "foreign", "forget",
+    "form", "former", "forward", "found", "free", "friend", "front", "full", "fun", "future", "game",
+    "garden", "general", "gift", "girl", "glass", "goal", "god", "gold", "gone", "government", "grade",
+    "green", "ground", "group", "grow", "guess", "guide", "hair", "half", "hall", "happen", "happy",
+    "hard", "hat", "hear", "heard", "heart", "heat", "heavy", "help", "herself", "hide", "himself",
+    "history", "hit", "hobby", "holiday", "honest", "hope", "horse", "hospital", "hot", "hour", "huge",
+    "human", "hundred", "husband", "idea", "identify", "image", "imagine", "important", "improve",
+    "include", "including", "increase", "indeed", "index", "individual", "industry", "information",
+    "inside", "instead", "interest", "interesting", "international", "interview", "introduce", "invite",
+    "involve", "island", "issue", "item", "job", "join", "journey", "joy", "judge", "jump", "keep",
+    "kept", "key", "kid", "kill", "kind", "king", "kitchen", "knew", "knowledge", "land", "language",
+    "large", "late", "later", "laugh", "lay", "lead", "leader", "learn", "least", "leg", "length",
+    "less", "lesson", "let", "letter", "level", "library", "lie", "light", "like", "likely", "limit",
+    "link", "list", "listen", "little", "live", "local", "lock", "lonely", "lose", "loss", "lost", "lot",
+    "loud", "love", "lovely", "luck", "lucky", "lunch", "machine", "magazine", "magic", "mail", "main",
+    "major", "manage", "manager", "many", "map", "march", "mark", "market", "marry", "master", "match",
+    "material", "math", "matter", "maybe", "meal", "mean", "measure", "media", "medical", "meet",
+    "meeting", "member", "memory", "mention", "message", "method", "middle", "mile", "milk", "million",
+    "mind", "mine", "minute", "mirror", "miss", "mistake", "mix", "model", "modern", "moment", "monday",
+    "morning", "mother", "mountain", "mouse", "mouth", "move", "movement", "movie", "much", "music",
+    "myself", "mystery", "narrow", "nation", "national", "natural", "nature", "near", "nearly",
+    "necessary", "neck", "negative", "neighbor", "neither", "network", "never", "news", "newspaper",
+    "nice", "night", "nobody", "noise", "none", "noon", "normal", "north", "nose", "nothing", "notice",
+    "novel", "object", "observe", "obtain", "obvious", "occasion", "occur", "ocean", "october", "offer",
+    "office", "officer", "official", "often", "oil", "okay", "open", "operate", "opinion", "opportunity",
+    "opposite", "option", "orange", "order", "ordinary", "organize", "origin", "original", "otherwise",
+    "ought", "ourselves", "outside", "overall", "owner", "pack", "package", "pain", "paint", "pair",
+    "palace", "paper", "paragraph", "parent", "park", "particular", "partner", "party", "pass",
+    "passage", "past", "path", "patient", "pattern", "pause", "pay", "peace", "pen", "pencil", "percent",
+    "perfect", "perform", "perhaps", "period", "permit", "personal", "phone", "photo", "phrase", "pick",
+    "picture", "piece", "pink", "plan", "plane", "planet", "plant", "plastic", "plate", "play", "player",
+    "pleasant", "please", "pleasure", "plenty", "plus", "pocket", "poem", "poet", "poetry", "police",
+    "policy", "polite", "pool", "poor", "popular", "position", "positive", "possible", "post", "pot",
+    "pound", "pour", "power", "powerful", "practice", "praise", "pray", "prayer", "prefer", "prepare",
+    "present", "president", "press", "pressure", "pretty", "prevent", "previous", "price", "pride",
+    "primary", "prince", "princess", "principal", "principle", "print", "private", "prize", "probably",
+    "problem", "process", "produce", "product", "professional", "professor", "program", "progress",
+    "project", "promise", "proper", "property", "protect", "proud", "prove", "provide", "public", "pull",
+    "pupil", "purple", "purpose", "push", "put", "quality", "quarter", "queen", "quick", "quickly",
+    "quiet", "quite", "quote", "race", "radio", "rain", "raise", "ran", "range", "rank", "rapid", "rare",
+    "rate", "rather", "reach", "react", "read", "reader", "reading", "ready", "real", "realize",
+    "really", "receive", "recent", "recently", "recognize", "recommend", "record", "red", "reduce",
+    "refer", "reference", "reflect", "refuse", "regard", "region", "register", "regular", "relate",
+    "relation", "relative", "relax", "release", "relief", "religion", "remain", "remark", "remember",
+    "remind", "remove", "rent", "repair", "repeat", "replace", "reply", "report", "represent", "request",
+    "require", "research", "reserve", "resident", "respect", "respond", "response", "rest", "restaurant",
+    "result", "return", "reveal", "reward", "rhythm", "rice", "rich", "rid", "ride", "ring", "rise",
+    "risk", "river", "road", "rock", "role", "roll", "roof", "room", "root", "rope", "rose", "rough",
+    "round", "route", "row", "royal", "rub", "ruin", "run", "running", "rush", "sad", "safe", "safety",
+    "sail", "sake", "salad", "salary", "sale", "salt", "sample", "sand", "sandwich", "sat", "satisfy",
+    "saturday", "save", "saw", "say", "scale", "scan", "scene", "schedule", "scheme", "scholar",
+    "school", "science", "scientific", "scientist", "score", "screen", "script", "sea", "search",
+    "season", "seat", "secret", "secretary", "secure", "seed", "seek", "seen", "select", "selection",
+    "self", "sell", "send", "senior", "sense", "sent", "sentence", "separate", "september", "series",
+    "serious", "servant", "serve", "service", "session", "set", "settle", "several", "severe", "shade",
+    "shadow", "shake", "shape", "share", "sharp", "sheet", "shelf", "shell", "shelter", "shift", "shine",
+    "ship", "shirt", "shock", "shoe", "shoot", "shop", "shore", "shot", "shoulder", "shout", "show",
+    "shower", "shut", "sick", "side", "sight", "sign", "signal", "signature", "silence", "silent",
+    "silk", "silly", "silver", "simple", "simply", "sing", "single", "sink", "sir", "sister", "sit",
+    "site", "situation", "size", "skill", "skin", "skirt", "sky", "sleep", "slice", "slide", "slight",
+    "slip", "slow", "slowly", "smart", "smell", "smile", "smoke", "smooth", "snake", "snow", "soap",
+    "social", "society", "sock", "soft", "soil", "soldier", "solid", "solution", "solve", "somebody",
+    "somehow", "someone", "something", "sometimes", "somewhat", "somewhere", "son", "song", "soon",
+    "sorry", "sort", "soul", "sound", "soup", "source", "south", "southern", "space", "spare", "speak",
+    "speaker", "special", "specific", "speech", "speed", "spell", "spend", "spent", "spin", "spirit",
+    "spite", "split", "spoke", "spoken", "spoon", "sport", "spot", "spread", "spring", "square", "staff",
+    "stage", "stair", "stamp", "stand", "standard", "star", "stare", "start", "state", "statement",
+    "station", "status", "stay", "steady", "steal", "steam", "steel", "steep", "step", "stick", "stiff",
+    "stock", "stomach", "stone", "stood", "stop", "store", "storm", "story", "stories", "stove",
+    "straight", "strange", "stranger", "strategy", "stream", "street", "strength", "stress", "stretch",
+    "strict", "strike", "string", "strip", "stroke", "strong", "structure", "struggle", "student",
+    "studio", "study", "stuff", "style", "subject", "submit", "substance", "succeed", "success",
+    "successful", "sudden", "suddenly", "suffer", "sugar", "suggest", "suggestion", "suit", "suitable",
+    "sum", "summer", "sun", "sunday", "sunny", "sunset", "super", "supper", "supply", "support",
+    "suppose", "sure", "surely", "surface", "surprise", "surround", "survey", "survive", "suspect",
+    "sweet", "swim", "swing", "switch", "symbol", "system", "table", "tail", "taken", "tale", "talent",
+    "talk", "tall", "tank", "tap", "tape", "target", "task", "taste", "tax", "tea", "teach", "teacher",
+    "team", "tear", "technical", "technique", "technology", "teen", "teeth", "telephone", "television",
+    "temperature", "temple", "temporary", "tend", "tennis", "tent", "term", "terrible", "territory",
+    "thank", "thanks", "theater", "theme", "themselves", "theory", "therefore", "thick", "thief", "thin",
+    "thinking", "thirsty", "thirteen", "thirty", "thousand", "thread", "threat", "throat", "throughout",
+    "throw", "thumb", "thursday", "thus", "ticket", "tide", "tidy", "tie", "tiger", "tight", "till",
+    "tin", "tiny", "tip", "tire", "tired", "title", "today", "toe", "together", "toilet", "told",
+    "tomato", "tomorrow", "ton", "tone", "tongue", "tonight", "too", "took", "tool", "tooth", "top",
+    "topic", "total", "totally", "touch", "tough", "tour", "tourist", "toward", "towards", "towel",
+    "tower", "town", "toy", "trace", "track", "trade", "tradition", "traditional", "traffic", "tragedy",
+    "trail", "train", "training", "transfer", "translate", "transport", "trap", "trash", "travel",
+    "tray", "treasure", "treat", "treatment", "tree", "tremendous", "trend", "trial", "triangle",
+    "tribe", "trick", "trip", "troop", "trouble", "truck", "truly", "trunk", "trust", "truth", "tube",
+    "tuesday", "tune", "tunnel", "turn", "twelve", "twenty", "twice", "twin", "twist", "type", "typical",
+    "ugly", "ultimate", "umbrella", "unable", "uncle", "understand", "understood", "unfortunately",
+    "uniform", "union", "unique", "unit", "unite", "united", "universe", "university", "unknown",
+    "unless", "unlike", "unlikely", "unusual", "update", "upon", "upper", "upset", "upstairs", "urban",
+    "urge", "urgent", "usage", "useful", "useless", "user", "usual", "usually", "vacation", "valley",
+    "valuable", "value", "van", "variety", "various", "vary", "vast", "vegetable", "vehicle", "version",
+    "versus", "vessel", "veteran", "via", "victim", "victory", "video", "view", "village", "violate",
+    "violence", "violent", "violin", "virtual", "virtue", "visible", "vision", "visit", "visitor",
+    "visual", "vital", "vivid", "vocabulary", "voice", "volume", "volunteer", "vote", "voter", "voting",
+    "voyage", "wage", "wagon", "waist", "wait", "waiter", "wake", "walk", "wall", "wallet", "wander",
+    "war", "warm", "warn", "warning", "wash", "waste", "watch", "water", "wave", "weak", "wealth",
+    "weapon", "wear", "weather", "web", "website", "wedding", "wednesday", "weekend", "weekly", "weigh",
+    "weight", "weird", "welcome", "welfare", "west", "western", "wet", "whale", "whatever", "wheat",
+    "wheel", "whenever", "whereas", "wherever", "whether", "whisper", "whistle", "white", "whoever",
+    "whole", "whose", "wide", "widely", "width", "wife", "wild", "wildlife", "willing", "win", "wind",
+    "window", "wine", "wing", "winner", "winter", "wipe", "wire", "wisdom", "wise", "wish", "witness",
+    "wolf", "women", "wonder", "wonderful", "wood", "wooden", "wool", "worker", "working", "workshop",
+    "worldwide", "worry", "worse", "worship", "worst", "worth", "worthy", "wound", "wrap", "wrist",
+    "write", "writer", "writing", "written", "wrong", "wrote", "yard", "yeah", "yearly", "yell",
+    "yellow", "yesterday", "yet", "yield", "young", "youth", "zero", "zone",
     # Common Torah / Yeshiva English transliterations
     "torah", "gemara", "mishna", "mishnah", "rashi", "tosfos", "tosafos", "rambam", "ramban",
     "rashba", "ritva", "ran", "rosh", "rif", "tur", "shulchan", "aruch", "halacha", "halachah",
@@ -172,13 +303,55 @@ def _is_strict_offline() -> bool:
     return False
 
 
+def _is_known_english_word(word: str) -> bool:
+    """Fast O(1) English word lookup with simple morphological suffix checks."""
+    if not word:
+        return False
+    lower = word.lower()
+    if lower in _COMMON_ENGLISH_WORDS:
+        return True
+    if len(lower) >= 4:
+        if lower.endswith("s") and lower[:-1] in _COMMON_ENGLISH_WORDS:
+            return True
+        if lower.endswith("es") and lower[:-2] in _COMMON_ENGLISH_WORDS:
+            return True
+        if lower.endswith("ies") and (lower[:-3] + "y") in _COMMON_ENGLISH_WORDS:
+            return True
+        if lower.endswith("ed"):
+            if lower[:-2] in _COMMON_ENGLISH_WORDS or lower[:-1] in _COMMON_ENGLISH_WORDS:
+                return True
+        if lower.endswith("ing") and len(lower) >= 5:
+            stem = lower[:-3]
+            if stem in _COMMON_ENGLISH_WORDS or (stem + "e") in _COMMON_ENGLISH_WORDS:
+                return True
+        if lower.endswith("ly") and lower[:-2] in _COMMON_ENGLISH_WORDS:
+            return True
+        if lower.endswith("er") and (lower[:-2] in _COMMON_ENGLISH_WORDS or lower[:-1] in _COMMON_ENGLISH_WORDS):
+            return True
+        if lower.endswith("est") and (lower[:-3] in _COMMON_ENGLISH_WORDS or lower[:-2] in _COMMON_ENGLISH_WORDS):
+            return True
+    return False
+
+
+def _has_trocr_tokenizer(d: str) -> bool:
+    """Returns True if directory `d` holds either a SentencePiece or HuggingFace BPE tokenizer."""
+    return (
+        os.path.isfile(os.path.join(d, "sentencepiece.bpe.model"))
+        or os.path.isfile(os.path.join(d, "tokenizer.json"))
+        or (
+            os.path.isfile(os.path.join(d, "vocab.json"))
+            and os.path.isfile(os.path.join(d, "merges.txt"))
+        )
+    )
+
+
 def _is_valid_trocr_dir(d: Optional[str]) -> bool:
-    """Checks whether `d` directly contains all required offline TrOCR model files."""
+    """Checks whether `d` directly contains all required offline TrOCR model files (small or base)."""
     if not d or not os.path.isdir(d):
         return False
     return (
         os.path.isfile(os.path.join(d, "config.json"))
-        and os.path.isfile(os.path.join(d, "sentencepiece.bpe.model"))
+        and _has_trocr_tokenizer(d)
         and (
             os.path.isfile(os.path.join(d, "model.safetensors"))
             or os.path.isfile(os.path.join(d, "pytorch_model.bin"))
@@ -186,47 +359,110 @@ def _is_valid_trocr_dir(d: Optional[str]) -> bool:
     )
 
 
-def resolve_english_model_dir(base_model_dir: Optional[str] = None) -> str:
-    """Finds the local offline TrOCR English model directory (supporting direct custom folders)."""
+def _detect_trocr_variant(model_dir: Optional[str]) -> str:
+    """Detects whether a TrOCR model directory represents 'base' (enhanced) or 'small'."""
+    if not model_dir:
+        return "small"
+    norm_name = os.path.basename(os.path.normpath(model_dir)).lower()
+    if "base" in norm_name or "large" in norm_name:
+        return "base"
+    if os.path.isdir(model_dir):
+        if os.path.isfile(os.path.join(model_dir, "sentencepiece.bpe.model")):
+            return "small"
+        if os.path.isfile(os.path.join(model_dir, "vocab.json")) or os.path.isfile(
+            os.path.join(model_dir, "tokenizer.json")
+        ):
+            return "base"
+    return "small"
+
+
+def _get_preferred_english_variant() -> str:
+    """Returns user/env English model preference: 'auto' (use base if installed else small), 'base', or 'small'."""
+    env_pref = os.environ.get("OHR_HAKSAV_ENGLISH_MODEL", "").strip().lower()
+    if env_pref in ("base", "enhanced", "large", "trocr-base-handwritten"):
+        return "base"
+    if env_pref in ("small", "default", "fast", "trocr-small-handwritten"):
+        return "small"
+    try:
+        cfg_path = os.path.join(get_app_data_dir(), "ui_settings.json")
+        if os.path.isfile(cfg_path):
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            val = str(cfg.get("english_model_variant", "auto")).strip().lower()
+            if val in ("base", "enhanced"):
+                return "base"
+            if val in ("small", "fast"):
+                return "small"
+    except Exception:
+        pass
+    return "auto"
+
+
+def resolve_english_model_dir(
+    base_model_dir: Optional[str] = None,
+    prefer_enhanced: Optional[bool] = None,
+) -> str:
+    """Finds the local offline TrOCR English model directory (supporting both trocr-base and trocr-small)."""
     env_dir = os.environ.get("OHR_HAKSAV_ENGLISH_MODEL_DIR")
     if env_dir and (_is_valid_trocr_dir(env_dir) or os.path.isfile(os.path.join(env_dir, "config.json"))):
         return env_dir
 
+    pref = "base" if prefer_enhanced is True else ("small" if prefer_enhanced is False else _get_preferred_english_variant())
+    dirnames = (
+        [ENGLISH_MODEL_DIRNAME, ENHANCED_ENGLISH_MODEL_DIRNAME]
+        if pref == "small"
+        else [ENHANCED_ENGLISH_MODEL_DIRNAME, ENGLISH_MODEL_DIRNAME]
+    )
+
     candidates: List[str] = []
     if base_model_dir:
-        # Support passing the model directory directly even if its basename isn't 'trocr-small-handwritten'
+        # Support passing a direct model folder even if its basename isn't standard
         if _is_valid_trocr_dir(base_model_dir) or (
             os.path.isfile(os.path.join(base_model_dir, "config.json"))
-            and os.path.isfile(os.path.join(base_model_dir, "sentencepiece.bpe.model"))
+            and _has_trocr_tokenizer(base_model_dir)
         ):
             return base_model_dir
-        candidates.append(os.path.join(base_model_dir, ENGLISH_MODEL_DIRNAME))
+        for dn in dirnames:
+            candidates.append(os.path.join(base_model_dir, dn))
 
     if getattr(sys, "frozen", False):
         root_dir = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
     else:
         root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-    candidates.extend([
-        os.path.join(root_dir, "model_assets", ENGLISH_MODEL_DIRNAME),
-        os.path.join(root_dir, "models", ENGLISH_MODEL_DIRNAME),
-    ])
+    for dn in dirnames:
+        candidates.append(os.path.join(root_dir, "model_assets", dn))
+        candidates.append(os.path.join(root_dir, "models", dn))
 
     for cand in candidates:
         if _is_valid_trocr_dir(cand) or os.path.isfile(os.path.join(cand, "config.json")):
             return cand
-    return candidates[0]
+
+    # Default target download path depends on explicit preference
+    default_dirname = ENHANCED_ENGLISH_MODEL_DIRNAME if pref == "base" else ENGLISH_MODEL_DIRNAME
+    if base_model_dir:
+        return os.path.join(base_model_dir, default_dirname)
+    return os.path.join(root_dir, "model_assets", default_dirname)
 
 
 def english_model_exists(base_model_dir: Optional[str] = None) -> bool:
-    """Returns True if the local offline English TrOCR model files are present."""
+    """Returns True if any local offline English TrOCR model (base or small) is present."""
     if base_model_dir:
         return (
             _is_valid_trocr_dir(base_model_dir)
+            or _is_valid_trocr_dir(os.path.join(base_model_dir, ENHANCED_ENGLISH_MODEL_DIRNAME))
             or _is_valid_trocr_dir(os.path.join(base_model_dir, ENGLISH_MODEL_DIRNAME))
         )
     d = resolve_english_model_dir()
     return _is_valid_trocr_dir(d)
+
+
+def get_english_model_variant(base_model_dir: Optional[str] = None) -> Optional[str]:
+    """Returns active local English TrOCR variant ('base', 'small'), or None if not installed."""
+    d = resolve_english_model_dir(base_model_dir=base_model_dir)
+    if not _is_valid_trocr_dir(d):
+        return None
+    return _detect_trocr_variant(d)
 
 
 class HebrewLexicon:
@@ -451,8 +687,11 @@ def _preprocess_trocr_image(img: Image.Image) -> torch.Tensor:
 
 class EnglishRecognizer:
     """
-    Offline English handwriting + printed text line recognizer powered by
-    Microsoft TrOCR-small-handwritten (~62M params, CPU-friendly, ~100ms/line).
+    Offline English handwriting + printed text line recognizer powered by Microsoft TrOCR:
+      - Default: microsoft/trocr-small-handwritten (~62M params, SentencePiece, CPU-friendly)
+      - Optional Enhanced: microsoft/trocr-base-handwritten (~334M params, RoBERTa BPE, higher accuracy
+        on messy or ALL-CAPS handwriting when installed in model_assets/trocr-base-handwritten/)
+    Supports beam search with lightweight offline English word-frequency LM rescoring.
     """
 
     def __init__(
@@ -460,8 +699,11 @@ class EnglishRecognizer:
         model_dir: Optional[str] = None,
         device: Optional[str] = None,
         allow_download: Optional[bool] = None,
+        prefer_enhanced: Optional[bool] = None,
     ):
-        self.model_dir = model_dir or resolve_english_model_dir()
+        self.model_dir = model_dir or resolve_english_model_dir(prefer_enhanced=prefer_enhanced)
+        self.model_variant = _detect_trocr_variant(self.model_dir)
+        self.model_id = ENHANCED_ENGLISH_MODEL_ID if self.model_variant == "base" else DEFAULT_ENGLISH_MODEL_ID
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         if allow_download is None:
             self.allow_download = not _is_strict_offline()
@@ -469,52 +711,84 @@ class EnglishRecognizer:
             self.allow_download = bool(allow_download)
         self._model = None
         self._sp = None
+        self._hf_tokenizer = None
         self._is_loaded = False
 
     def is_ready(self) -> bool:
-        return self._is_loaded and self._model is not None and self._sp is not None
+        return (
+            self._is_loaded
+            and self._model is not None
+            and (self._sp is not None or self._hf_tokenizer is not None)
+        )
 
     def load(self) -> None:
         if self.is_ready():
             return
 
         try:
-            import sentencepiece as spm
             from transformers import VisionEncoderDecoderModel
         except ImportError as exc:
             raise ImportError(
-                "Bilingual Hebrew + English OCR requires 'transformers' and 'sentencepiece'. "
-                "Install them with: pip install transformers sentencepiece"
+                "Bilingual Hebrew + English OCR requires 'transformers'. "
+                "Install it with: pip install transformers sentencepiece"
             ) from exc
 
         local_ready = _is_valid_trocr_dir(self.model_dir)
         if not local_ready:
             effective_allow_download = self.allow_download and not _is_strict_offline()
             if not effective_allow_download:
+                dl_flag = "--english-base" if self.model_variant == "base" else "--english"
                 raise FileNotFoundError(
                     f"Offline English OCR model not found at: {self.model_dir}. "
-                    f"Run 'python scripts/download_model.py --english' to download it."
+                    f"Run 'python scripts/download_model.py {dl_flag}' to download it."
                 )
             os.makedirs(self.model_dir, exist_ok=True)
-            from huggingface_hub import hf_hub_download
-            import shutil
+            if self.model_variant == "base":
+                from transformers import AutoTokenizer
 
-            sp_dl = hf_hub_download(DEFAULT_ENGLISH_MODEL_ID, "sentencepiece.bpe.model")
-            shutil.copy2(sp_dl, os.path.join(self.model_dir, "sentencepiece.bpe.model"))
-            model = VisionEncoderDecoderModel.from_pretrained(DEFAULT_ENGLISH_MODEL_ID)
-            model.save_pretrained(self.model_dir)
+                tok = AutoTokenizer.from_pretrained(self.model_id)
+                tok.save_pretrained(self.model_dir)
+                model = VisionEncoderDecoderModel.from_pretrained(self.model_id)
+                model.save_pretrained(self.model_dir)
+            else:
+                from huggingface_hub import hf_hub_download
+                import shutil
+
+                sp_dl = hf_hub_download(self.model_id, "sentencepiece.bpe.model")
+                shutil.copy2(sp_dl, os.path.join(self.model_dir, "sentencepiece.bpe.model"))
+                model = VisionEncoderDecoderModel.from_pretrained(self.model_id)
+                model.save_pretrained(self.model_dir)
         else:
             model = VisionEncoderDecoderModel.from_pretrained(self.model_dir, local_files_only=True)
 
         sp_path = os.path.join(self.model_dir, "sentencepiece.bpe.model")
-        self._sp = spm.SentencePieceProcessor(model_file=sp_path)
+        if os.path.isfile(sp_path):
+            try:
+                import sentencepiece as spm
+            except ImportError as exc:
+                raise ImportError(
+                    "TrOCR-small requires 'sentencepiece'. Install it with: pip install sentencepiece"
+                ) from exc
+            self._sp = spm.SentencePieceProcessor(model_file=sp_path)
+            self._hf_tokenizer = None
+            self.model_variant = "small"
+        else:
+            from transformers import AutoTokenizer
+
+            self._hf_tokenizer = AutoTokenizer.from_pretrained(self.model_dir, local_files_only=True)
+            self._sp = None
+            self.model_variant = "base"
+
         self._model = model.to(self.device).eval()
         self._is_loaded = True
 
     def _decode_ids(self, ids: List[int]) -> str:
-        # Fairseq/XLMRoberta ID mapping: 0=<s>, 1=<pad>, 2=</s>, 3=<unk>, sp_id = id - 1 for id >= 4
-        sp_ids = [i - 1 for i in ids if i >= 4]
-        text = self._sp.decode(sp_ids).strip()
+        if self._hf_tokenizer is not None:
+            text = self._hf_tokenizer.decode(ids, skip_special_tokens=True).strip()
+        else:
+            # Fairseq/XLMRoberta ID mapping: 0=<s>, 1=<pad>, 2=</s>, 3=<unk>, sp_id = id - 1 for id >= 4
+            sp_ids = [i - 1 for i in ids if i >= 4]
+            text = self._sp.decode(sp_ids).strip()
         # Clean stray leading/trailing underscore artifacts TrOCR occasionally emits on blank margins
         text = re.sub(r"\s*_{2,}\s*", " ", text)
         # Clean IAM-dataset whitespace artifacts before punctuation and contractions (e.g. "yes ," -> "yes,", "don 't" -> "don't")
@@ -534,8 +808,9 @@ class EnglishRecognizer:
         max_new_tokens: int = 64,
         no_repeat_ngram_size: int = 3,
         num_beams: int = 1,
+        rescore_beams: bool = True,
     ) -> Any:
-        """Recognizes a list of line or word crops in batches."""
+        """Recognizes a list of line or word crops in batches (with optional English beam LM rescoring)."""
         if not images:
             return ([], []) if return_confidence else []
 
@@ -543,6 +818,7 @@ class EnglishRecognizer:
         texts: List[str] = []
         confs: List[float] = []
         eff_beams = max(1, int(num_beams or 1))
+        n_return = eff_beams if (eff_beams > 1 and rescore_beams) else 1
 
         for start in range(0, len(images), batch_size):
             chunk = images[start : start + batch_size]
@@ -557,6 +833,7 @@ class EnglishRecognizer:
                 gen_kwargs["no_repeat_ngram_size"] = int(no_repeat_ngram_size)
             if eff_beams > 1:
                 gen_kwargs["num_beams"] = eff_beams
+                gen_kwargs["num_return_sequences"] = n_return
                 gen_kwargs["early_stopping"] = True
 
             out = self._model.generate(batch_px, **gen_kwargs)
@@ -565,6 +842,21 @@ class EnglishRecognizer:
             seq_scores = getattr(out, "sequences_scores", None)
 
             for b_idx in range(len(chunk)):
+                if eff_beams > 1 and seq_scores is not None and n_return > 1:
+                    cands: List[Tuple[str, float]] = []
+                    base_row = b_idx * n_return
+                    for k in range(n_return):
+                        row_idx = base_row + k
+                        if row_idx >= len(seqs):
+                            break
+                        cand_txt = self._decode_ids(seqs[row_idx].tolist())
+                        cand_logp = float(seq_scores[row_idx].item())
+                        cands.append((cand_txt, cand_logp))
+                    best_txt, best_conf = _select_best_english_beam(cands)
+                    texts.append(best_txt)
+                    confs.append(best_conf)
+                    continue
+
                 seq_ids = seqs[b_idx].tolist()
                 decoded = self._decode_ids(seq_ids)
                 texts.append(decoded)
@@ -707,7 +999,7 @@ def _is_plausible_english_token(token: str) -> Tuple[bool, bool]:
     if re.fullmatch(r"\d+[abAB]?([.,:-]\d+[abAB]?)?", clean):
         return True, True
     lower = clean.lower()
-    if lower in _COMMON_ENGLISH_WORDS:
+    if _is_known_english_word(lower):
         return True, True
     # Must be mostly ASCII letters (allow apostrophes/hyphens like "don't", "well-known")
     if not re.fullmatch(r"[A-Za-z][A-Za-z'\-]*", clean):
@@ -719,6 +1011,60 @@ def _is_plausible_english_token(token: str) -> Tuple[bool, bool]:
     # Reject bizarre repeated consonants or 5+ consecutive consonants
     bad_cluster = bool(re.search(r"[^aeiouyAEIOUY'\-]{5,}", clean))
     return False, (has_vowel and not bad_cluster)
+
+
+def _english_beam_lm_bonus(text: str) -> float:
+    """Computes a bounded [-1.0, +1.0] English lexicon/plausibility score for beam rescoring."""
+    stripped = (text or "").strip()
+    if not stripped or not _ALNUM_EN_RE.search(stripped) or _is_degenerate_repetition(stripped):
+        return -2.0
+    tokens = [tok for tok in re.split(r"\s+", stripped) if tok]
+    if not tokens:
+        return -2.0
+    known = 0
+    plaus = 0
+    for tok in tokens:
+        is_k, is_p = _is_plausible_english_token(tok)
+        if is_k:
+            known += 1
+        if is_p:
+            plaus += 1
+    known_ratio = known / float(len(tokens))
+    plaus_ratio = plaus / float(len(tokens))
+    lex_score = 0.55 * known_ratio + 0.45 * plaus_ratio
+    return (2.0 * lex_score) - 1.0
+
+
+def _select_best_english_beam(
+    candidates: List[Tuple[str, float]],
+    lm_weight: float = 0.22,
+) -> Tuple[str, float]:
+    """
+    Rescores TrOCR beam candidates [(text, acoustic_logp), ...] with lightweight offline English
+    word-frequency scoring, breaking near-ties in favor of valid English words while rejecting
+    degenerate repetition loops whenever a clean alternative beam exists.
+    Returns (best_text, confidence_in_0_1).
+    """
+    if not candidates:
+        return "", 0.0
+
+    best_text = candidates[0][0]
+    best_logp = candidates[0][1]
+    best_combined = float("-inf")
+
+    for cand_text, logp in candidates:
+        stripped = (cand_text or "").strip()
+        if not stripped or not _ALNUM_EN_RE.search(stripped) or _is_degenerate_repetition(stripped):
+            combined = logp - 5.0
+        else:
+            combined = logp + lm_weight * _english_beam_lm_bonus(stripped)
+        if combined > best_combined:
+            best_combined = combined
+            best_text = cand_text
+            best_logp = logp
+
+    conf = float(np.clip(np.exp(best_logp), 0.0, 1.0))
+    return best_text, conf
 
 
 def score_english_hypothesis(text: str, confidence: float) -> Tuple[float, float]:

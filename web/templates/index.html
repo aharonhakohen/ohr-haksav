@@ -817,6 +817,105 @@
       stroke-dasharray: none;
     }
 
+    .image-viewport.region-selecting {
+      cursor: crosshair;
+      touch-action: none;
+      user-select: none;
+    }
+
+    .region-select-rect {
+      fill: rgba(37, 99, 235, 0.14);
+      stroke: #2563eb;
+      stroke-width: 2.2;
+      stroke-dasharray: 6 4;
+      vector-effect: non-scaling-stroke;
+      pointer-events: none;
+    }
+
+    .box-delete-floating {
+      position: absolute;
+      z-index: 8;
+      width: 22px;
+      height: 22px;
+      border-radius: 999px;
+      border: 1.5px solid #ffffff;
+      background: #dc2626;
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      cursor: pointer;
+      transform: translate(-50%, -50%);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+      transition: transform 0.12s ease, background 0.12s ease;
+    }
+
+    .box-delete-floating:hover {
+      background: #b91c1c;
+      transform: translate(-50%, -50%) scale(1.12);
+    }
+
+    .box-delete-floating.hidden {
+      display: none !important;
+    }
+
+    .btn-danger-xs {
+      padding: 3px 8px;
+      font-size: 0.78rem;
+      border-radius: 7px;
+      border: 1px solid rgba(220, 38, 38, 0.35);
+      background: rgba(220, 38, 38, 0.08);
+      color: #dc2626;
+      font-weight: 600;
+    }
+
+    .btn-danger-xs:hover {
+      background: rgba(220, 38, 38, 0.16);
+    }
+
+    .btn.active-region {
+      background: #2563eb !important;
+      color: #ffffff !important;
+      border-color: #1d4ed8 !important;
+    }
+
+    .region-result-bar {
+      padding: 8px 11px;
+      background: var(--surface-soft);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 0.83rem;
+    }
+
+    .region-result-bar.hidden {
+      display: none !important;
+    }
+
+    .region-result-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .region-result-input {
+      flex: 1;
+      min-width: 140px;
+      padding: 5px 9px;
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      background: var(--input-bg);
+      color: var(--text-main);
+      font-size: 0.86rem;
+      font-family: "Frank Ruhl Libre", "David", "Segoe UI", sans-serif;
+    }
+
     /* Inline Find & Replace Bar */
     .find-replace-bar {
       padding: 8px 11px;
@@ -1410,6 +1509,7 @@
             <span class="pane-label" data-i18n="orig_page">Original Page</span>
             <div class="toolbar-group">
               <button type="button" id="toggleMobileImageBtn" class="btn btn-ghost btn-xs mobile-only-btn">Hide Page Image</button>
+              <button type="button" id="regionScanBtn" class="btn btn-ghost btn-xs" title="Drag across any area on the page to re-scan just that region">✂ Region</button>
               <button type="button" id="inkEnhanceBtn" class="btn btn-ghost btn-xs" title="Boost handwriting ink contrast (CSS filter)">✒ Ink</button>
               <button type="button" id="zoomOutBtn" class="btn btn-ghost btn-xs" title="Zoom out (or Ctrl+Wheel)">−</button>
               <button type="button" id="zoomFitBtn" class="btn btn-ghost btn-xs" title="Fit to pane">Fit</button>
@@ -1421,10 +1521,24 @@
               </label>
             </div>
           </div>
+          <div id="regionResultBar" class="region-result-bar hidden">
+            <div class="region-result-row">
+              <strong id="regionStatusLabel">Region Scan:</strong>
+              <input type="text" id="regionResultInput" class="region-result-input" dir="auto" placeholder="Drag a box on the image to re-scan a specific word or area...">
+            </div>
+            <div class="region-result-row">
+              <button type="button" id="regionReplaceLineBtn" class="btn btn-primary btn-xs hidden">Replace Selected Line</button>
+              <button type="button" id="regionInsertBtn" class="btn btn-ghost btn-xs">Insert at Cursor</button>
+              <button type="button" id="regionAppendBtn" class="btn btn-ghost btn-xs">Append Line</button>
+              <button type="button" id="regionCopyBtn" class="btn btn-ghost btn-xs">📋 Copy</button>
+              <button type="button" id="regionDismissBtn" class="btn btn-ghost btn-xs" style="margin-left:auto;">✕</button>
+            </div>
+          </div>
           <div id="imageViewport" class="image-viewport" title="Drag to pan · Ctrl+Wheel to zoom">
             <div id="imageStage" class="image-stage">
               <img id="studioImg" alt="Scanned notebook page">
               <svg id="overlaySvg" class="overlay-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
+              <button type="button" id="activeBoxDeleteBtn" class="box-delete-floating hidden" title="Remove this noisy line and box" aria-label="Remove selected line">×</button>
             </div>
           </div>
         </div>
@@ -1437,6 +1551,8 @@
               <span id="activeLinePill" class="line-pill hidden">Line 1</span>
             </span>
             <div class="toolbar-group">
+              <button type="button" id="removeLineBtn" class="btn btn-danger-xs hidden" title="Remove selected noisy line and box">✕ Remove Line</button>
+              <button type="button" id="undoRemoveLineBtn" class="btn btn-ghost btn-xs hidden" title="Undo last removed line">↩ Undo</button>
               <button type="button" id="uncertainJumpBtn" class="btn btn-amber-pill hidden" title="Jump to next uncertain line (F8)">⚠ 0 Uncertain (F8)</button>
               <button type="button" id="toggleFindBtn" class="btn btn-ghost btn-xs" title="Find & Replace (Ctrl+F / Ctrl+H)">🔍 Find</button>
               <button type="button" id="fontDecBtn" class="btn btn-ghost btn-xs" title="Smaller text">A−</button>
@@ -1811,6 +1927,18 @@
       const imageStage = document.getElementById("imageStage");
       const studioImg = document.getElementById("studioImg");
       const overlaySvg = document.getElementById("overlaySvg");
+      const activeBoxDeleteBtn = document.getElementById("activeBoxDeleteBtn");
+      const regionScanBtn = document.getElementById("regionScanBtn");
+      const regionResultBar = document.getElementById("regionResultBar");
+      const regionStatusLabel = document.getElementById("regionStatusLabel");
+      const regionResultInput = document.getElementById("regionResultInput");
+      const regionReplaceLineBtn = document.getElementById("regionReplaceLineBtn");
+      const regionInsertBtn = document.getElementById("regionInsertBtn");
+      const regionAppendBtn = document.getElementById("regionAppendBtn");
+      const regionCopyBtn = document.getElementById("regionCopyBtn");
+      const regionDismissBtn = document.getElementById("regionDismissBtn");
+      const removeLineBtn = document.getElementById("removeLineBtn");
+      const undoRemoveLineBtn = document.getElementById("undoRemoveLineBtn");
       const inkEnhanceBtn = document.getElementById("inkEnhanceBtn");
       const zoomOutBtn = document.getElementById("zoomOutBtn");
       const zoomFitBtn = document.getElementById("zoomFitBtn");
@@ -2553,10 +2681,14 @@
         applyImageZoom();
       }, { passive: false });
 
-      // Drag-to-pan without breaking SVG box clicks
+      // Drag-to-pan without breaking SVG box clicks (paused during Region Select mode)
       let panState = null;
+      let regionScanMode = false;
+      let regionDragState = null;
+      let lastRegionResult = null;
+
       imageViewport.addEventListener("mousedown", function (e) {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || regionScanMode) return;
         panState = {
           startX: e.clientX,
           startY: e.clientY,
@@ -2586,12 +2718,330 @@
         imageViewport.classList.remove("is-panning");
       });
 
+      function updateUndoRemoveUI() {
+        const page = scannedPages[activePageIdx];
+        const hasUndo = Boolean(page && Array.isArray(page._removedStack) && page._removedStack.length > 0);
+        if (undoRemoveLineBtn) undoRemoveLineBtn.classList.toggle("hidden", !hasUndo);
+      }
+
+      function positionActiveBoxDeleteBtn() {
+        const page = scannedPages[activePageIdx];
+        if (!activeBoxDeleteBtn) return;
+        if (
+          !page ||
+          !toggleBoxes.checked ||
+          regionScanMode ||
+          activeLineIdx < 0 ||
+          !Array.isArray(page.lines) ||
+          activeLineIdx >= page.lines.length
+        ) {
+          activeBoxDeleteBtn.classList.add("hidden");
+          return;
+        }
+        const nb = page.lines[activeLineIdx] && page.lines[activeLineIdx].nbox;
+        if (!nb || nb.w <= 0 || nb.h <= 0) {
+          activeBoxDeleteBtn.classList.add("hidden");
+          return;
+        }
+        activeBoxDeleteBtn.style.left = Math.min(98, (nb.x + nb.w) * 100) + "%";
+        activeBoxDeleteBtn.style.top = Math.max(2, nb.y * 100) + "%";
+        activeBoxDeleteBtn.classList.remove("hidden");
+      }
+
+      function removeLineAtIndex(lineIdx) {
+        const page = scannedPages[activePageIdx];
+        if (!page || !Array.isArray(page.lines) || lineIdx < 0 || lineIdx >= page.lines.length) return;
+        if (!Array.isArray(page._removedStack)) page._removedStack = [];
+        page._removedStack.push({
+          lines: page.lines.map(function (ln) { return Object.assign({}, ln); }),
+          text: editorTextarea.value,
+          removedIdx: lineIdx
+        });
+        if (page._removedStack.length > 10) page._removedStack.shift();
+
+        page.lines.splice(lineIdx, 1);
+        page.lines.forEach(function (ln, i) { ln.index = i; });
+
+        const textLines = editorTextarea.value.split("\n");
+        if (lineIdx < textLines.length) {
+          textLines.splice(lineIdx, 1);
+          editorTextarea.value = textLines.join("\n");
+          page.text = editorTextarea.value;
+        }
+
+        activeLineIdx = -1;
+        renderOverlayBoxes();
+        highlightActiveBox(false);
+        updateUncertainBadge();
+        renderPageTabs();
+        updatePendingLearnUI();
+        updateUndoRemoveUI();
+        updateFindMatches();
+        showToast("Removed line " + (lineIdx + 1) + ". Click Undo to restore.");
+      }
+
+      function undoLastRemovedLine() {
+        const page = scannedPages[activePageIdx];
+        if (!page || !Array.isArray(page._removedStack) || !page._removedStack.length) return;
+        const snap = page._removedStack.pop();
+        page.lines = snap.lines;
+        editorTextarea.value = snap.text;
+        page.text = snap.text;
+        activeLineIdx = snap.removedIdx;
+        renderOverlayBoxes();
+        highlightActiveBox(false);
+        updateUncertainBadge();
+        renderPageTabs();
+        updatePendingLearnUI();
+        updateUndoRemoveUI();
+        updateFindMatches();
+        showToast("Restored removed line.");
+      }
+
+      if (activeBoxDeleteBtn) {
+        activeBoxDeleteBtn.addEventListener("click", function (e) {
+          e.stopPropagation();
+          if (activeLineIdx >= 0) removeLineAtIndex(activeLineIdx);
+        });
+      }
+      if (removeLineBtn) {
+        removeLineBtn.addEventListener("click", function () {
+          if (activeLineIdx >= 0) removeLineAtIndex(activeLineIdx);
+        });
+      }
+      if (undoRemoveLineBtn) {
+        undoRemoveLineBtn.addEventListener("click", undoLastRemovedLine);
+      }
+
+      function setRegionScanMode(enabled) {
+        regionScanMode = Boolean(enabled);
+        if (regionScanBtn) regionScanBtn.classList.toggle("active-region", regionScanMode);
+        imageViewport.classList.toggle("region-selecting", regionScanMode);
+        if (regionScanMode) {
+          overlaySvg.style.display = "block";
+          if (activeBoxDeleteBtn) activeBoxDeleteBtn.classList.add("hidden");
+          showToast("Drag a rectangle over any word or region on the page to re-scan it.");
+        } else {
+          if (regionDragState && regionDragState.rectEl) {
+            regionDragState.rectEl.remove();
+          }
+          regionDragState = null;
+          renderOverlayBoxes();
+          positionActiveBoxDeleteBtn();
+        }
+      }
+
+      if (regionScanBtn) {
+        regionScanBtn.addEventListener("click", function () {
+          setRegionScanMode(!regionScanMode);
+        });
+      }
+
+      function _clientToNormCoords(clientX, clientY) {
+        const rect = studioImg.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+        const x = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+        const y = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+        return { x: x, y: y };
+      }
+
+      async function runRegionRescan(nbox) {
+        const page = scannedPages[activePageIdx];
+        if (!page || !page.image_data_url) return;
+
+        regionResultBar.classList.remove("hidden");
+        regionStatusLabel.textContent = "Scanning region...";
+        regionResultInput.value = "";
+        regionResultInput.disabled = true;
+        regionReplaceLineBtn.classList.toggle("hidden", activeLineIdx < 0);
+        lastRegionResult = null;
+
+        try {
+          const res = await fetch("/api/ocr/scan-region", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              image_data_url: page.image_data_url,
+              nbox: nbox,
+              ocr_language: page.language_mode || (optLanguage ? optLanguage.value : "he+en"),
+              clean_looseleaf: Boolean(optLooseleaf && optLooseleaf.checked),
+              clean_shadows: Boolean(optShadows && optShadows.checked),
+              high_accuracy: Boolean(optBeam && optBeam.checked),
+              user_rules: loadUserRules()
+            })
+          });
+          if (!res.ok) {
+            let msg = "Region scan failed (" + res.status + ")";
+            try {
+              const ej = await res.json();
+              if (ej && ej.detail) msg = ej.detail;
+            } catch (_) {}
+            throw new Error(msg);
+          }
+          const data = await res.json();
+          lastRegionResult = data;
+          const scannedText = (data.text || "").trim();
+          regionResultInput.disabled = false;
+          regionResultInput.value = scannedText;
+          regionStatusLabel.textContent = scannedText ? "Region Result:" : "No text found in region:";
+          regionReplaceLineBtn.classList.toggle("hidden", activeLineIdx < 0 || !scannedText);
+          if (!scannedText) {
+            showToast("No handwriting detected in that box — try drawing slightly wider margins.");
+          }
+        } catch (err) {
+          regionResultInput.disabled = false;
+          regionStatusLabel.textContent = "Region Error:";
+          showToast(err && err.message ? err.message : "Region scan failed.");
+        }
+      }
+
+      imageStage.addEventListener("pointerdown", function (e) {
+        if (!regionScanMode) return;
+        if (e.button !== 0 && e.pointerType === "mouse") return;
+        const pt = _clientToNormCoords(e.clientX, e.clientY);
+        if (!pt) return;
+        e.preventDefault();
+        try { imageStage.setPointerCapture(e.pointerId); } catch (_) {}
+        const selRect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+        selRect.setAttribute("class", "region-select-rect");
+        selRect.setAttribute("x", String(pt.x * 1000));
+        selRect.setAttribute("y", String(pt.y * 1000));
+        selRect.setAttribute("width", "0");
+        selRect.setAttribute("height", "0");
+        overlaySvg.style.display = "block";
+        overlaySvg.appendChild(selRect);
+        regionDragState = {
+          pointerId: e.pointerId,
+          startX: pt.x,
+          startY: pt.y,
+          curX: pt.x,
+          curY: pt.y,
+          rectEl: selRect
+        };
+      });
+
+      imageStage.addEventListener("pointermove", function (e) {
+        if (!regionDragState || e.pointerId !== regionDragState.pointerId) return;
+        const pt = _clientToNormCoords(e.clientX, e.clientY);
+        if (!pt) return;
+        regionDragState.curX = pt.x;
+        regionDragState.curY = pt.y;
+        const x1 = Math.min(regionDragState.startX, pt.x);
+        const y1 = Math.min(regionDragState.startY, pt.y);
+        const w = Math.abs(pt.x - regionDragState.startX);
+        const h = Math.abs(pt.y - regionDragState.startY);
+        regionDragState.rectEl.setAttribute("x", String(x1 * 1000));
+        regionDragState.rectEl.setAttribute("y", String(y1 * 1000));
+        regionDragState.rectEl.setAttribute("width", String(w * 1000));
+        regionDragState.rectEl.setAttribute("height", String(h * 1000));
+      });
+
+      function finishRegionDrag(e, cancelled) {
+        if (!regionDragState || (e && e.pointerId !== regionDragState.pointerId)) return;
+        const st = regionDragState;
+        regionDragState = null;
+        if (st.rectEl) st.rectEl.remove();
+        if (cancelled) return;
+        const x1 = Math.min(st.startX, st.curX);
+        const y1 = Math.min(st.startY, st.curY);
+        const w = Math.abs(st.curX - st.startX);
+        const h = Math.abs(st.curY - st.startY);
+        if (w < 0.015 || h < 0.015) {
+          showToast("Drag a larger rectangle to re-scan a region.");
+          return;
+        }
+        setRegionScanMode(false);
+        runRegionRescan({ x: x1, y: y1, w: w, h: h });
+      }
+
+      imageStage.addEventListener("pointerup", function (e) { finishRegionDrag(e, false); });
+      imageStage.addEventListener("pointercancel", function (e) { finishRegionDrag(e, true); });
+
+      if (regionReplaceLineBtn) {
+        regionReplaceLineBtn.addEventListener("click", function () {
+          const page = scannedPages[activePageIdx];
+          const txt = (regionResultInput.value || "").trim();
+          if (!page || activeLineIdx < 0 || !txt) return;
+          const textLines = editorTextarea.value.split("\n");
+          if (activeLineIdx < textLines.length) {
+            textLines[activeLineIdx] = txt;
+            editorTextarea.value = textLines.join("\n");
+            page.text = editorTextarea.value;
+          }
+          if (Array.isArray(page.lines) && activeLineIdx < page.lines.length) {
+            page.lines[activeLineIdx].text = txt;
+            if (lastRegionResult && Array.isArray(lastRegionResult.lines) && lastRegionResult.lines.length) {
+              page.lines[activeLineIdx].confidence = lastRegionResult.lines[0].confidence;
+              page.lines[activeLineIdx].language = lastRegionResult.lines[0].language;
+            }
+          }
+          renderOverlayBoxes();
+          highlightActiveBox(false);
+          updateUncertainBadge();
+          updatePendingLearnUI();
+          updateFindMatches();
+          regionResultBar.classList.add("hidden");
+          showToast("Replaced line " + (activeLineIdx + 1) + " with region scan.");
+        });
+      }
+
+      if (regionInsertBtn) {
+        regionInsertBtn.addEventListener("click", function () {
+          const txt = (regionResultInput.value || "").trim();
+          if (!txt) return;
+          insertAtCursor(txt);
+          regionResultBar.classList.add("hidden");
+          showToast("Inserted region text at cursor.");
+        });
+      }
+
+      if (regionAppendBtn) {
+        regionAppendBtn.addEventListener("click", function () {
+          const page = scannedPages[activePageIdx];
+          const txt = (regionResultInput.value || "").trim();
+          if (!page || !txt) return;
+          editorTextarea.value = editorTextarea.value ? (editorTextarea.value + "\n" + txt) : txt;
+          page.text = editorTextarea.value;
+          if (lastRegionResult && Array.isArray(lastRegionResult.lines) && lastRegionResult.lines.length) {
+            lastRegionResult.lines.forEach(function (ln) {
+              page.lines.push(Object.assign({}, ln, { index: page.lines.length, text: txt }));
+            });
+          }
+          renderOverlayBoxes();
+          updateUncertainBadge();
+          renderPageTabs();
+          updatePendingLearnUI();
+          updateFindMatches();
+          regionResultBar.classList.add("hidden");
+          showToast("Appended region scan to page.");
+        });
+      }
+
+      if (regionCopyBtn) {
+        regionCopyBtn.addEventListener("click", function () {
+          const txt = (regionResultInput.value || "").trim();
+          if (!txt) return;
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(txt).then(function () {
+              showToast("Copied region text.");
+            }).catch(function () {});
+          }
+        });
+      }
+
+      if (regionDismissBtn) {
+        regionDismissBtn.addEventListener("click", function () {
+          regionResultBar.classList.add("hidden");
+        });
+      }
+
       // SVG Line Overlay Rendering
       function renderOverlayBoxes() {
         overlaySvg.innerHTML = "";
         const page = scannedPages[activePageIdx];
         if (!page || !toggleBoxes.checked) {
           overlaySvg.style.display = "none";
+          positionActiveBoxDeleteBtn();
           return;
         }
         overlaySvg.style.display = "block";
@@ -2620,11 +3070,12 @@
           rect.appendChild(titleEl);
 
           rect.addEventListener("click", function () {
-            if (Date.now() < suppressBoxClickUntil) return;
+            if (Date.now() < suppressBoxClickUntil || regionScanMode) return;
             selectLineFromImage(idx, false);
           });
           overlaySvg.appendChild(rect);
         });
+        positionActiveBoxDeleteBtn();
       }
 
       function highlightActiveBox(scrollIntoView) {
@@ -2640,13 +3091,20 @@
             }
           }
         });
+        const page = scannedPages[activePageIdx];
         const totalLines = editorTextarea.value ? editorTextarea.value.split("\n").length : 0;
+        const hasActiveBox = Boolean(page && Array.isArray(page.lines) && activeLineIdx >= 0 && activeLineIdx < page.lines.length);
         if (activeLineIdx >= 0 && totalLines > 0) {
           activeLinePill.textContent = "Line " + (activeLineIdx + 1) + " / " + totalLines;
           activeLinePill.classList.remove("hidden");
         } else {
           activeLinePill.classList.add("hidden");
         }
+        if (removeLineBtn) removeLineBtn.classList.toggle("hidden", !hasActiveBox);
+        if (regionReplaceLineBtn && !regionResultBar.classList.contains("hidden")) {
+          regionReplaceLineBtn.classList.toggle("hidden", !hasActiveBox || !(regionResultInput.value || "").trim());
+        }
+        positionActiveBoxDeleteBtn();
       }
 
       function selectLineFromImage(lineIdx, scrollBoxIntoView) {
@@ -2751,6 +3209,10 @@
         updateUncertainBadge();
         updatePendingLearnUI();
         activeLinePill.classList.add("hidden");
+        if (removeLineBtn) removeLineBtn.classList.add("hidden");
+        if (regionResultBar) regionResultBar.classList.add("hidden");
+        setRegionScanMode(false);
+        updateUndoRemoveUI();
         updateFindMatches();
       }
 
@@ -2990,6 +3452,14 @@
         if (e.key === "Escape") {
           if (isAnyModalOpen()) {
             closeAllModals();
+            return;
+          }
+          if (regionScanMode) {
+            setRegionScanMode(false);
+            return;
+          }
+          if (regionResultBar && !regionResultBar.classList.contains("hidden")) {
+            regionResultBar.classList.add("hidden");
             return;
           }
           if (!findReplaceBar.classList.contains("hidden")) {
