@@ -1,5 +1,36 @@
 # Release Notes — Ohr HaKsav (אור הכתב)
 
+## [v1.6.0] — 2026-11-29
+
+### Explanatory Title:
+**Redesigned Learning Studio & UX Overhaul, 2x Faster Bilingual OCR, WordLM Beam Search & Security Hardening**
+
+### Summary in Plain English:
+Version `v1.6.0` is a comprehensive usability, AI accuracy, and reliability upgrade across both the **Windows Desktop App** and the **Online Web Studio**. The self-learning workflow has been redesigned from the ground up so it works *with* you instead of fighting you: Torah abbreviations like `רש"י`, `בס"ד`, and `תוס'` are learned cleanly as atomic words, everyday Hebrew words like `ראש השנה` and `מהו הדין` are never corrupted, scribe profiles stay cleanly isolated by default, and exporting or closing never silently commits unreviewed rules. You can now right-click any word to teach a correction, check **"Also learn as OCR rule"** right inside Find & Replace, click the **"Applied Auto-Fixes"** pill to inspect or undo any auto-fix in 1 click, instantly apply newly learned rules across other scanned pages without re-OCR, and undo mistakes in the new **History & Undo** tab. Under the hood, scans run 2×–3× faster and cleaner with TrOCR KV-caching, WordLM-fused High-Accuracy decoding, sparse & 2-column page segmentation fixes, red/blue pen preservation in the looseleaf cleaner, WCAG AA Light & Dark themes, and proper Hebrew bold/font sizing in exported Word (`.docx`) documents.
+
+### What Changed & How to Use It:
+1. **Redesigned Self-Learning Studio (Desktop & Web)**:
+   - Atomic Hebrew abbreviation tokenization preserves geresh (`'`) and gershayim (`"`) in learned rules.
+   - Right-click any word in the Desktop editor -> **🎓 Teach OCR Correction**, or check **Also learn as OCR rule** inside Find & Replace.
+   - Click the **✨ Applied N auto-fixes** badge to view exact changes and undo/disable any rule in 1 click.
+   - Use **⚡ Apply New Rules to Other Scanned Pages** after learning to update already-scanned pages instantly.
+   - Open **Memory Studio** for the inline **Quick Add Rule** bar, inline table editing, multi-row delete, filter pills, and the new **🕘 History & Undo** tab.
+   - On the Web Studio, **Save & Learn** now reviews edits across *all* scanned pages with inline editing and browser-local named scribe profiles.
+2. **Desktop & Web UX Overhaul**:
+   - Fixed all Light Mode and Dark Mode contrast issues across every dialog + full English/Hebrew UI parity & RTL layouts.
+   - Added **Cancel Scan**, safe `Delete` scoping with confirmation, fixed page-deletion text bug, debounced atomic session saves, Undo-preserving Replace All, and `Ctrl+Wheel` zoom + inviting drag-and-drop empty state.
+   - Web Studio auto-collapses Step 1 after scanning, adds adaptive low-confidence highlights (`F8` jump), mobile sticky collapsible image view, Torah abbreviation quick-insert chips, Find & Replace, CSS Ink Enhancer, Dark Mode, and EN/עברית switcher.
+3. **AI, OCR & Word Export Upgrades**:
+   - Enabled TrOCR KV-caching (`use_cache=True`), eliminated duplicate full-page segmentation, skipped TrOCR on confident Hebrew lines in mixed mode, and batched Stage 2 bilingual spans.
+   - Wired `WordUnigramLM` (`hebrew_words.pkl`) + personal profile vocabulary fusion into High-Accuracy beam search.
+   - Fixed sparse-page and 2-column RTL segmentation, dual-side red margin & pen-preserving looseleaf cleaning, and Complex-Script OOXML (`w:szCs`/`w:bCs`/`w:iCs`) in Word `.docx` exports.
+4. **Security, Updater & Slimmer Packaging**:
+   - Hardened `web/app.py` (streaming upload/PDF/pixel limits, background-thread offloading, HTTP 429 concurrency guard, disconnect cancellation, security headers).
+   - Fixed `UpdateDialog` (never launches on "No", copies UNC shared patches to temp before extracting, escaped PowerShell + PID polling, fail-closed SHA-256) and installer/uninstaller cleanup for redirected domain folders.
+   - Slimmed PyInstaller build & delta patch (`engineVersion: 1.5` lets `v1.5.0` installs upgrade via the slim delta patch) and pinned CPU-only PyTorch in Docker.
+
+---
+
 ## [v1.5.0] — 2026-11-29
 
 ### Explanatory Title:
