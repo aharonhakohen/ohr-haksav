@@ -1,5 +1,15 @@
 # Release Notes — Ohr HaKsav (אור הכתב)
 
+## [v1.6.2] — 2026-11-29
+
+### Explanatory Title:
+**Automatic Hebrew & English OCR by Default (Lazy Loading), Cleaner Toolbar & Terms / Chelek b'Torah Dedication**
+
+### Summary in Plain English:
+Version `v1.6.2` makes Hebrew + English recognition completely automatic by default across both the Desktop app and Online Web Studio, with truly on-demand lazy loading so pure-Hebrew pages never waste RAM or time loading the English model. The language dropdown has been removed from the primary Desktop toolbar for a cleaner workspace (manual overrides remain available under **Scan & OCR > OCR Language**). This release also adds the bilingual **Terms of Use, Privacy Notice, and Free Use *Chelek b'Torah* Dedication** to the Setup Wizard, Desktop About dialog, Online Web Studio footer/modal, and `TERMS.md`.
+
+---
+
 ## [v1.6.1] — 2026-11-29
 
 ### Explanatory Title:
