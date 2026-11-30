@@ -19,7 +19,11 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from core.bilingual_ocr import (
+    EnglishRecognizer,
     HebrewLexicon,
+    _clean_english_output,
+    _is_degenerate_repetition,
+    _preprocess_trocr_image,
     _reassemble_bidi_spans,
     english_model_exists,
     normalize_language_mode,
@@ -27,6 +31,7 @@ from core.bilingual_ocr import (
     score_hebrew_hypothesis,
     split_line_into_word_crops,
 )
+from core.hebocr.page.segment import segment_page
 from core.docx_exporter import export_notes_to_docx
 from core.ocr_engine import OCREngine
 from web import app as web_app
@@ -279,3 +284,139 @@ def test_web_scan_stream_accepts_ocr_language(monkeypatch):
     )
     assert res_en.status_code == 200
     assert captured.get("english_loaded") is True
+
+
+def test_degenerate_english_repetition_and_cleanup():
+    """Runaway TrOCR repetition loops ('000 000 ...') and ultra-low-conf specks must be filtered out."""
+    assert _is_degenerate_repetition("000 " * 40) is True
+    assert _is_degenerate_repetition("400 000 000 000") is True
+    assert _is_degenerate_repetition("0 000 0 000 0 000 0 000") is True
+    assert _is_degenerate_repetition("00000000") is True
+    assert _is_degenerate_repetition("man man man man") is True
+
+    # Real text and numbers must NOT trigger degenerate detection
+    assert _is_degenerate_repetition("See Rashi on Bava Kama 24a") is False
+    assert _is_degenerate_repetition("1,000,000") is False
+    assert _is_degenerate_repetition("100 200 300 400") is False
+    assert _is_degenerate_repetition("60") is False
+    assert _is_degenerate_repetition("WRITE THE 3 NUMBERS WHO") is False
+
+    # _clean_english_output rejects loops, low-conf bare zeros, and tiny low-conf specks
+    assert _clean_english_output("000 " * 20, 0.92) == ("", 0.0)
+    assert _clean_english_output("000", 0.45) == ("", 0.0)
+    assert _clean_english_output("g.", 0.18) == ("", 0.0)
+    assert _clean_english_output("60", 0.85) == ("60", 0.85)
+    assert _clean_english_output("Yes, I read all the stories", 0.78) == ("Yes, I read all the stories", 0.78)
+
+    # score_english_hypothesis must score repetition loops at 0.0 (never 1.0!)
+    assert score_english_hypothesis("000 000 000 000 000", 0.95) == (0.0, 0.0)
+    assert score_english_hypothesis("000", 0.90)[1] == 0.0
+
+
+def test_trocr_decode_cleans_iam_punctuation_spacing():
+    """TrOCR _decode_ids removes IAM-style whitespace before punctuation and contractions."""
+
+    class _StubSP:
+        def __init__(self, out: str):
+            self.out = out
+
+        def decode(self, _ids):
+            return self.out
+
+    rec = EnglishRecognizer()
+    rec._sp = _StubSP("yes , I read All the stories .")
+    assert rec._decode_ids([10]) == "yes, I read All the stories."
+
+    rec._sp = _StubSP("don 't forget ( note ) !")
+    assert rec._decode_ids([10]) == "don't forget (note)!"
+
+
+def test_trocr_preprocessing_normalizes_dim_gray_paper():
+    """Dim shadowed phone-photo paper (~170-190) is normalized cleanly to bright white before TrOCR."""
+    import numpy as np
+
+    font = _get_font(40)
+    img = Image.new("RGB", (600, 120), (178, 178, 174))
+    draw = ImageDraw.Draw(img)
+    draw.text((120, 35), "CREATIVE WRITING", fill=(65, 65, 68), font=font)
+
+    tensor = _preprocess_trocr_image(img)
+    assert tuple(tensor.shape) == (3, 384, 384)
+    # 90th percentile (paper background) should be normalized near bright white (+0.85..+1.0 in [-1, 1])
+    bg_val = float(np.percentile(tensor.numpy(), 90))
+    ink_val = float(np.percentile(tensor.numpy(), 2))
+    assert bg_val > 0.82
+    assert ink_val < -0.10
+
+
+def test_segment_page_filters_blank_fill_in_lines_and_hollow_checkboxes():
+    """Blank fill-in underlines and empty rectangular checkboxes are dropped while real text and letters survive."""
+    font = _get_font(40)
+    img = Image.new("RGB", (1200, 1300), (192, 192, 188))
+    d = ImageDraw.Draw(img)
+    d.text((380, 120), "CREATIVE WRITING", fill=(45, 45, 48), font=font)
+    # Empty drawn checkbox [ ] to the left of text
+    d.rectangle([(80, 260), (190, 325)], outline=(45, 45, 48), width=3)
+    d.text((260, 270), "YES, I READ ALL THE STORIES", fill=(45, 45, 48), font=font)
+    d.text((200, 410), "WRITE THE 3 NUMBERS WHO", fill=(45, 45, 48), font=font)
+    d.text((220, 500), "YOU FELT WERE THE BEST", fill=(45, 45, 48), font=font)
+    # Three slightly slanted blank fill-in lines that must NOT be boxed
+    d.line([(200, 680), (390, 672)], fill=(45, 45, 48), width=3)
+    d.line([(470, 676), (670, 668)], fill=(45, 45, 48), width=4)
+    d.line([(750, 674), (950, 682)], fill=(45, 45, 48), width=3)
+    # Numbered blank line: the '1.' must survive while the blank line is ignored
+    d.text((200, 820), "1.", fill=(45, 45, 48), font=font)
+    d.line([(255, 855), (560, 852)], fill=(45, 45, 48), width=3)
+    # Standalone rounded letters O and 0 must NOT be mistaken for hollow checkboxes
+    d.text((200, 960), "O", fill=(45, 45, 48), font=font)
+    d.text((200, 1080), "0", fill=(45, 45, 48), font=font)
+
+    _, boxes, _ = segment_page(img)
+    # Expect exactly 7 boxes: 4 text lines + '1.' + 'O' + '0' (zero blank lines, zero checkbox!)
+    assert len(boxes) == 7
+    # Verify the 'YES, I READ...' box starts near x=260, NOT x=80 (checkbox not merged in)
+    yes_box = min(boxes, key=lambda b: abs(b.y - 270))
+    assert yes_box.x >= 220
+    # Verify no box sits on the blank fill-in line row (y ~ 668..682)
+    assert all(not (640 <= b.y <= 710) for b in boxes)
+
+
+def test_web_template_english_mode_hides_torah_chips_and_calibrates_cutoff():
+    """Web Studio hides Hebrew Torah quick-insert chips in English-only mode and calibrates TrOCR cutoff."""
+    html = (ROOT_DIR / "web" / "templates" / "index.html").read_text(encoding="utf-8")
+    assert 'torahChipsBar.classList.toggle("hidden", mode === "en")' in html
+    assert "mostlyEnglish" in html
+
+
+@pytest.mark.skipif(
+    not english_model_exists(),
+    reason="Offline English TrOCR weights not present",
+)
+def test_end_to_end_dim_paper_form_no_zero_hallucinations():
+    """Dim gray form with checkbox and blank fill-in lines produces clean English with zero '000' loops."""
+    engine = OCREngine()
+    font = _get_font(40)
+    img = Image.new("RGB", (1200, 950), (190, 190, 186))
+    d = ImageDraw.Draw(img)
+    d.text((380, 120), "CREATIVE WRITING", fill=(55, 55, 58), font=font)
+    d.rectangle([(80, 260), (190, 325)], outline=(55, 55, 58), width=3)
+    d.text((260, 270), "YES, I READ ALL THE STORIES", fill=(55, 55, 58), font=font)
+    d.text((200, 410), "WRITE THE 3 NUMBERS WHO", fill=(55, 55, 58), font=font)
+    d.text((220, 500), "YOU FELT WERE THE BEST", fill=(55, 55, 58), font=font)
+    d.line([(200, 680), (390, 672)], fill=(55, 55, 58), width=3)
+    d.line([(470, 676), (670, 668)], fill=(55, 55, 58), width=4)
+    d.line([(750, 674), (950, 682)], fill=(55, 55, 58), width=3)
+
+    res = engine.recognize_page(
+        img,
+        auto_crop_desk=False,
+        auto_orient=False,
+        verify_180=False,
+        language_mode="en",
+    )
+    text_lower = res["full_text"].lower()
+    assert len(res["lines"]) == 4
+    assert "000" not in text_lower
+    assert "creative writing" in text_lower
+    assert "yes, i read all the stories" in text_lower
+    assert "you felt were the best" in text_lower

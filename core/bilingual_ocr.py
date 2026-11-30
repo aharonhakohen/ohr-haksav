@@ -371,20 +371,61 @@ class HebrewLexicon:
 
 def _preprocess_trocr_image(img: Image.Image) -> torch.Tensor:
     """
-    Pure-PIL preprocessing for TrOCR-small (384x384 RGB normalized to [-1, 1]).
+    Pure-PIL/OpenCV preprocessing for TrOCR-small (384x384 RGB normalized to [-1, 1]).
     Avoids requiring torchvision in lightweight CPU/Docker/PyInstaller builds.
-    Pads narrow single-word crops horizontally with paper-colored white margin before
-    the 384x384 resize so letters do not stretch horizontally.
+    Normalizes dim/uneven phone-photo paper lighting to bright white (~248) before
+    background-relative ink cropping and horizontal padding so gray shadows and bleed-through
+    never break tight cropping or create dark padding edges.
     """
-    im = img.convert("RGB")
-    # Tightly crop excessive blank margins so small text fills the 384x384 input cleanly
-    gray = np.asarray(im.convert("L"))
-    bg = float(np.percentile(gray, 90)) if gray.size > 0 else 255.0
-    ink_mask = gray < max(160.0, bg - 28.0)
+    im_gray = img.convert("L")
+    gray = np.asarray(im_gray, dtype=np.float32)
+    h, w = gray.shape
+
+    # 1. Halo-free illumination flattening: morphological dilation removes pen strokes first,
+    #    so the background estimate tracks only paper lighting/shadows and lifts dim gray paper
+    #    (~170-200) cleanly to bright white (~248) matching TrOCR's IAM training distribution.
+    if h >= 8 and w >= 8:
+        scale = min(1.0, 160.0 / float(max(h, w)))
+        if scale < 1.0:
+            sw = max(4, int(round(w * scale)))
+            sh = max(4, int(round(h * scale)))
+            small = cv2.resize(gray, (sw, sh), interpolation=cv2.INTER_AREA)
+        else:
+            small = gray
+            sh, sw = h, w
+        k_size = max(5, min(15, int(round(min(sh, sw) * 0.45)) | 1))
+        dil_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_size, k_size))
+        dilated = cv2.dilate(small, dil_k)
+        blur_sigma = max(3.0, min(sh, sw) * 0.25)
+        bg_small = cv2.GaussianBlur(dilated, (0, 0), sigmaX=blur_sigma)
+        if scale < 1.0:
+            local_bg = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_LINEAR)
+        else:
+            local_bg = bg_small
+        flat = np.clip(gray / np.maximum(local_bg, 20.0) * 248.0, 0.0, 255.0)
+    else:
+        bg_est = float(np.percentile(gray, 90)) if gray.size > 0 else 255.0
+        flat = np.clip(gray / max(bg_est, 20.0) * 248.0, 0.0, 255.0)
+
+    # Gentle ink contrast stretch ONLY when real faded ink is present (e.g., fine ballpoint/pencil),
+    # never amplifying noise on empty paper and leaving crisp black-on-white scans untouched.
+    bg_flat = float(np.percentile(flat, 90)) if flat.size > 0 else 248.0
+    p_ink = float(np.percentile(flat, 2)) if flat.size > 0 else 0.0
+    if (bg_flat - p_ink) >= 22.0 and p_ink > 35.0:
+        lo = max(0.0, p_ink - 10.0)
+        denom = max(1.0, bg_flat - lo)
+        flat = np.clip((flat - lo) / denom * 250.0, 0.0, 255.0)
+        bg_flat = float(np.percentile(flat, 90))
+
+    im = Image.fromarray(flat.astype(np.uint8)).convert("RGB")
+
+    # 2. Purely background-relative tight crop (never floored at 160, which broke dim phone photos)
+    ink_thresh = bg_flat - max(22.0, bg_flat * 0.12)
+    ink_mask = flat < ink_thresh
     if np.any(ink_mask):
         ys, xs = np.where(ink_mask)
-        pad_x = max(6, int((xs.max() - xs.min()) * 0.03))
-        pad_y = max(4, int((ys.max() - ys.min()) * 0.08))
+        pad_x = max(6, int((xs.max() - xs.min()) * 0.04))
+        pad_y = max(5, int((ys.max() - ys.min()) * 0.14))
         x1 = max(0, int(xs.min()) - pad_x)
         y1 = max(0, int(ys.min()) - pad_y)
         x2 = min(im.width, int(xs.max()) + pad_x + 1)
@@ -392,12 +433,11 @@ def _preprocess_trocr_image(img: Image.Image) -> torch.Tensor:
         if (x2 - x1) >= 8 and (y2 - y1) >= 8:
             im = im.crop((x1, y1, x2, y2))
 
-    # Pad narrow single-word / short crops horizontally so TrOCR's 384x384 square resize
-    # does not stretch characters far wider than training line aspect ratios.
+    # 3. Pad narrow single-word / short crops horizontally with matched normalized paper fill
     cw, ch = im.size
     min_target_w = int(round(ch * 4.0))
     if ch > 0 and cw < min_target_w:
-        bg_fill = int(np.clip(round(bg), 225, 255))
+        bg_fill = int(np.clip(round(bg_flat), 235, 255))
         canvas = Image.new("RGB", (min_target_w, ch), (bg_fill, bg_fill, bg_fill))
         x_off = (min_target_w - cw) // 2
         canvas.paste(im, (x_off, 0))
@@ -476,7 +516,13 @@ class EnglishRecognizer:
         sp_ids = [i - 1 for i in ids if i >= 4]
         text = self._sp.decode(sp_ids).strip()
         # Clean stray leading/trailing underscore artifacts TrOCR occasionally emits on blank margins
-        text = re.sub(r"\s*_{2,}\s*", " ", text).strip()
+        text = re.sub(r"\s*_{2,}\s*", " ", text)
+        # Clean IAM-dataset whitespace artifacts before punctuation and contractions (e.g. "yes ," -> "yes,", "don 't" -> "don't")
+        text = re.sub(r"\s+([,.;:!?])", r"\1", text)
+        text = re.sub(r"([(\[{])\s+", r"\1", text)
+        text = re.sub(r"\s+([)\]}])", r"\1", text)
+        text = re.sub(r"\b([A-Za-z]+)\s+'(s|t|re|ve|ll|d|m)\b", r"\1'\2", text, flags=re.IGNORECASE)
+        text = re.sub(r" {2,}", " ", text).strip()
         return text
 
     @torch.no_grad()
@@ -486,6 +532,8 @@ class EnglishRecognizer:
         batch_size: int = 8,
         return_confidence: bool = False,
         max_new_tokens: int = 64,
+        no_repeat_ngram_size: int = 3,
+        num_beams: int = 1,
     ) -> Any:
         """Recognizes a list of line or word crops in batches."""
         if not images:
@@ -494,34 +542,45 @@ class EnglishRecognizer:
         self.load()
         texts: List[str] = []
         confs: List[float] = []
+        eff_beams = max(1, int(num_beams or 1))
 
         for start in range(0, len(images), batch_size):
             chunk = images[start : start + batch_size]
             batch_px = torch.stack([_preprocess_trocr_image(im) for im in chunk]).to(self.device)
-            out = self._model.generate(
-                batch_px,
-                max_new_tokens=max_new_tokens,
-                use_cache=True,
-                output_scores=True,
-                return_dict_in_generate=True,
-            )
+            gen_kwargs: Dict[str, Any] = {
+                "max_new_tokens": max_new_tokens,
+                "use_cache": True,
+                "output_scores": True,
+                "return_dict_in_generate": True,
+            }
+            if no_repeat_ngram_size and no_repeat_ngram_size > 0:
+                gen_kwargs["no_repeat_ngram_size"] = int(no_repeat_ngram_size)
+            if eff_beams > 1:
+                gen_kwargs["num_beams"] = eff_beams
+                gen_kwargs["early_stopping"] = True
+
+            out = self._model.generate(batch_px, **gen_kwargs)
             seqs = out.sequences.cpu()
-            scores = out.scores  # tuple of (batch, vocab) tensors per generated step
+            scores = out.scores  # tuple of (batch, vocab) tensors when greedy
+            seq_scores = getattr(out, "sequences_scores", None)
 
             for b_idx in range(len(chunk)):
                 seq_ids = seqs[b_idx].tolist()
                 decoded = self._decode_ids(seq_ids)
                 texts.append(decoded)
 
-                # Mean max-probability over emitted non-pad/non-eos tokens
-                step_probs: List[float] = []
-                for step_idx, step_logits in enumerate(scores):
-                    tok_id = seq_ids[step_idx + 1] if (step_idx + 1) < len(seq_ids) else 2
-                    if tok_id in (0, 1, 2):
-                        break
-                    prob = float(torch.softmax(step_logits[b_idx], dim=-1).max().item())
-                    step_probs.append(prob)
-                conf = float(sum(step_probs) / len(step_probs)) if step_probs else 0.0
+                if eff_beams > 1 and seq_scores is not None:
+                    conf = float(torch.exp(seq_scores[b_idx]).clamp(0.0, 1.0).item())
+                else:
+                    # Mean max-probability over emitted non-pad/non-eos tokens
+                    step_probs: List[float] = []
+                    for step_idx, step_logits in enumerate(scores):
+                        tok_id = seq_ids[step_idx + 1] if (step_idx + 1) < len(seq_ids) else 2
+                        if tok_id in (0, 1, 2):
+                            break
+                        prob = float(torch.softmax(step_logits[b_idx], dim=-1).max().item())
+                        step_probs.append(prob)
+                    conf = float(sum(step_probs) / len(step_probs)) if step_probs else 0.0
                 confs.append(conf)
 
         if return_confidence:
@@ -551,12 +610,72 @@ def score_hebrew_hypothesis(text: str, confidence: float, lexicon: HebrewLexicon
     return score, valid_ratio
 
 
+def _is_degenerate_repetition(text: str) -> bool:
+    """Detects TrOCR autoregressive repetition loops (e.g. '000 000 000 000 ...')."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return False
+
+    # Long single-character run (e.g. '00000000', 'mmmmmmmm', '........')
+    if re.search(r"(.)\1{7,}", stripped):
+        return True
+
+    tokens = [tok.lower() for tok in re.split(r"\s+", stripped) if tok]
+    if len(tokens) < 3:
+        return False
+
+    # Consecutive identical token runs: >= 4 of any token, or >= 3 all-zero tokens ('000 000 000')
+    run_len = 1
+    for i in range(1, len(tokens)):
+        if tokens[i] == tokens[i - 1]:
+            run_len += 1
+            if run_len >= 4:
+                return True
+            if run_len >= 3 and re.fullmatch(r"0+", tokens[i]):
+                return True
+        else:
+            run_len = 1
+
+    # Repeated 2-token cycle >= 4 times (e.g. '0 000 0 000 0 000 0 000')
+    if len(tokens) >= 8:
+        for i in range(0, len(tokens) - 7):
+            pair = (tokens[i], tokens[i + 1])
+            if (
+                (tokens[i + 2], tokens[i + 3]) == pair
+                and (tokens[i + 4], tokens[i + 5]) == pair
+                and (tokens[i + 6], tokens[i + 7]) == pair
+            ):
+                return True
+
+    # Dominant single-token collapse across longer hallucinated outputs
+    if len(tokens) >= 6:
+        counts: Dict[str, int] = {}
+        for tok in tokens:
+            counts[tok] = counts.get(tok, 0) + 1
+        max_freq = max(counts.values())
+        if (max_freq / float(len(tokens))) >= 0.65:
+            return True
+        if len(tokens) >= 8 and (len(counts) / float(len(tokens))) <= 0.25:
+            return True
+
+    return False
+
+
 def _clean_english_output(text: str, conf: float) -> Tuple[str, float]:
-    """Filters blank or hallucinated punctuation-only outputs from TrOCR."""
+    """Filters blank, punctuation-only, degenerate repetition-loop, or ultra-low-confidence noise outputs."""
     stripped = (text or "").strip()
     if not stripped:
         return "", 0.0
     if not _ALNUM_EN_RE.search(stripped):
+        return "", 0.0
+    if _is_degenerate_repetition(stripped):
+        return "", 0.0
+    # Reject bare repeated-zero hallucinations (e.g. '000' or '0 000') when confidence is not high
+    if re.fullmatch(r"[0\s.,\-]+", stripped) and stripped.count("0") >= 2 and conf < 0.75:
+        return "", 0.0
+    # Reject 1-2 character ultra-low-confidence specks/hallucinations (e.g. 'g.', 'or', 'mm' at 0.12-0.25)
+    alnum_only = re.sub(r"[^A-Za-z0-9]", "", stripped)
+    if len(alnum_only) <= 2 and conf < 0.28:
         return "", 0.0
     return stripped, conf
 
@@ -580,6 +699,9 @@ def _is_plausible_english_token(token: str) -> Tuple[bool, bool]:
 
     clean = clean_keep_dots.strip(".")
     if not clean:
+        return False, False
+    # Never reward TrOCR's bare multi-zero hallucination token ('00', '000') as a known word
+    if re.fullmatch(r"0{2,}", clean):
         return False, False
     # Numbers / daf citations like "24a", "12b", "123", "3.14"
     if re.fullmatch(r"\d+[abAB]?([.,:-]\d+[abAB]?)?", clean):
@@ -605,7 +727,7 @@ def score_english_hypothesis(text: str, confidence: float) -> Tuple[float, float
     Returns (composite_score, plausible_ratio).
     """
     stripped = text.strip()
-    if not stripped or not _ALNUM_EN_RE.search(stripped):
+    if not stripped or not _ALNUM_EN_RE.search(stripped) or _is_degenerate_repetition(stripped):
         return 0.0, 0.0
 
     tokens = [tok for tok in re.split(r"\s+", stripped) if tok]
@@ -839,6 +961,21 @@ def _call_hebrew_read(
         return hebrew_recognizer.read(images, **kwargs)
 
 
+def _call_english_read(
+    english_recognizer: Any,
+    images: List[Image.Image],
+    english_read_kwargs: Optional[Dict[str, Any]] = None,
+    **kwargs,
+):
+    merged_kwargs = dict(kwargs)
+    if english_read_kwargs:
+        merged_kwargs.update(english_read_kwargs)
+    try:
+        return english_recognizer.read(images, **merged_kwargs)
+    except TypeError:
+        return english_recognizer.read(images, **kwargs)
+
+
 def recognize_lines_bilingual(
     crops: List[Image.Image],
     hebrew_recognizer: Any,
@@ -847,6 +984,7 @@ def recognize_lines_bilingual(
     language_mode: str = "he+en",
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
     hebrew_read_kwargs: Optional[Dict[str, Any]] = None,
+    english_read_kwargs: Optional[Dict[str, Any]] = None,
     cancel_event: Optional[Any] = None,
 ) -> Tuple[List[str], List[float], List[str]]:
     """
@@ -876,7 +1014,12 @@ def recognize_lines_bilingual(
     if mode == "en":
         if progress_callback:
             progress_callback(35, 100, "Reading English lines...")
-        raw_texts, raw_confs = english_recognizer.read(crops, return_confidence=True)
+        raw_texts, raw_confs = _call_english_read(
+            english_recognizer,
+            crops,
+            english_read_kwargs=english_read_kwargs,
+            return_confidence=True,
+        )
         cleaned_texts: List[str] = []
         cleaned_confs: List[float] = []
         for t, c in zip(raw_texts, raw_confs):
@@ -924,7 +1067,12 @@ def recognize_lines_bilingual(
         if progress_callback:
             progress_callback(48, 100, f"Scanning {len(en_needed_indices)} candidate English/mixed line(s)...")
         sub_crops = [crops[i] for i in en_needed_indices]
-        sub_en_texts, sub_en_confs = english_recognizer.read(sub_crops, return_confidence=True)
+        sub_en_texts, sub_en_confs = _call_english_read(
+            english_recognizer,
+            sub_crops,
+            english_read_kwargs=english_read_kwargs,
+            return_confidence=True,
+        )
         for line_idx, et, ec in zip(en_needed_indices, sub_en_texts, sub_en_confs):
             ct, cc = _clean_english_output(et, ec)
             en_texts[line_idx] = ct
@@ -1084,8 +1232,10 @@ def recognize_lines_bilingual(
                     mixed_line_plans[line_idx][span_idx] = (slang, stxt, sconf)
 
             if en_span_jobs and not _cancelled():
-                es_texts, es_confs = english_recognizer.read(
+                es_texts, es_confs = _call_english_read(
+                    english_recognizer,
                     [job[2] for job in en_span_jobs],
+                    english_read_kwargs=english_read_kwargs,
                     return_confidence=True,
                     max_new_tokens=48,
                 )

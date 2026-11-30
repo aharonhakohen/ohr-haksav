@@ -88,6 +88,7 @@ class HebrewTextEditor(QWidget):
         self.lbl_quick.setStyleSheet("font-size: 11.5px; font-weight: bold;")
         self.abbrev_bar.addWidget(self.lbl_quick)
 
+        self._hebrew_abbr_widgets = [self.lbl_quick]
         for abbr, full in [('בס"ד', 'בס"ד'), ('רש"י', 'רש"י'), ('תוס\'', 'תוספות')]:
             btn = QPushButton(abbr)
             btn.setToolTip(full)
@@ -95,6 +96,7 @@ class HebrewTextEditor(QWidget):
             btn.setStyleSheet("padding: 2px 8px; font-size: 11.5px; font-weight: bold;")
             btn.clicked.connect(lambda checked, text=abbr: self.insert_text(text))
             self.abbrev_bar.addWidget(btn)
+            self._hebrew_abbr_widgets.append(btn)
 
         # Categorized Torah Abbreviations Menu
         self.btn_more_abbr = QToolButton()
@@ -146,6 +148,7 @@ class HebrewTextEditor(QWidget):
 
         self.btn_more_abbr.setMenu(self.ab_menu)
         self.abbrev_bar.addWidget(self.btn_more_abbr)
+        self._hebrew_abbr_widgets.append(self.btn_more_abbr)
 
         self.abbrev_bar.addStretch()
 
@@ -337,6 +340,10 @@ class HebrewTextEditor(QWidget):
         opt.setAlignment(align)
         self.text_edit.document().setDefaultTextOption(opt)
 
+        # Hide Hebrew-only Torah abbreviation buttons when editing in English-only (LTR) mode
+        for w in getattr(self, "_hebrew_abbr_widgets", ()):
+            w.setVisible(not self._is_ltr)
+
     def retranslate_ui(self):
         self.lbl_quick.setText(t("editor_quick_abbr"))
         self.btn_more_abbr.setText(t("abbr_menu_title"))
@@ -490,7 +497,10 @@ class HebrewTextEditor(QWidget):
         else:
             if threshold is None:
                 med = sorted(valid)[len(valid) // 2]
-                cutoff = min(0.945, max(0.80, med - 0.02))
+                if self._is_ltr:
+                    cutoff = min(0.88, max(0.68, med - 0.04))
+                else:
+                    cutoff = min(0.945, max(0.80, med - 0.02))
             else:
                 cutoff = threshold
             self._low_conf_lines = [

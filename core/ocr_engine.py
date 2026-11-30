@@ -1280,6 +1280,9 @@ class OCREngine:
             if not crops:
                 line_records = []
             else:
+                english_read_kwargs: Dict[str, Any] = {
+                    "num_beams": 3 if eff_high_acc else 1,
+                }
                 texts, confs, langs = recognize_lines_bilingual(
                     crops=crops,
                     hebrew_recognizer=self._recognizer,
@@ -1288,6 +1291,7 @@ class OCREngine:
                     language_mode=active_lang,
                     progress_callback=progress_callback,
                     hebrew_read_kwargs=hebrew_read_kwargs,
+                    english_read_kwargs=english_read_kwargs,
                     cancel_event=cancel_event,
                 )
                 line_records = [
