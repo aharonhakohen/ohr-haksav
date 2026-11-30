@@ -1,5 +1,33 @@
 # Release Notes — Ohr HaKsav (אור הכתב)
 
+## [v1.6.3] — 2026-11-30
+
+### Explanatory Title:
+**Fix English OCR `000` Hallucinations, Blank Line & Checkbox Filtering, Dim-Paper Normalization, English Beam LM Rescoring & Web Studio Region Tools**
+
+### Summary in Plain English:
+Version `v1.6.3` eliminates runaway `000 000 000 ...` hallucination loops on blank fill-in lines, dramatically improves English handwriting accuracy on dimly lit phone photos, and adds interactive line-removal and drag-to-rescan region tools to the Online Web Studio.
+
+### What Changed & How to Use It:
+1. **Blank Fill-in Lines & Empty Checkboxes Filtered Automatically (`core/hebocr/page/segment.py`)**:
+   - Hand-drawn blank underlines (`_____`) and empty rectangular checkboxes (`[ ]`) are now detected and skipped during page segmentation, stopping blank lines from producing `000 000 ...` or stray words and keeping checkboxes from merging into nearby text lines.
+   - Numbered blanks like `1. _____` still preserve `1.`, and standalone letters (`O`, `0`, `ם`, `ס`) are never dropped.
+2. **Dim-Paper Phone Photo Normalization & Runaway Repetition Guard (`core/bilingual_ocr.py`)**:
+   - Fixed the dim-paper ink-crop bug (`max(160.0, bg - 28.0)`) and added halo-free morphological background flattening so gray/shadowed phone photos lift cleanly to bright white before English TrOCR recognition.
+   - Added `no_repeat_ngram_size=3`, degenerate repetition-loop rejection (`000 000 000 ...`), and automatic IAM punctuation spacing cleanup (`yes ,` → `yes,`, `don 't` → `don't`).
+3. **English Beam Word-Frequency Rescoring & Optional `trocr-base-handwritten` (`core/bilingual_ocr.py`, `scripts/download_model.py`)**:
+   - Enabling **High-Accuracy** mode now runs multi-beam English decoding (`num_beams=3`) rescored with an expanded offline English lexicon so near-tied beams choose real English words (e.g., `NUMBERS` over `NUBRIS`).
+   - Power users can optionally install the larger `microsoft/trocr-base-handwritten` model via `python scripts/download_model.py --english-base` for even higher accuracy on messy or ALL-CAPS English handwriting (auto-detected when installed).
+4. **Single-Edge Dark Desk Trimming, Clean Mobile Titles & English 180° Orientation Check (`core/ocr_engine.py`, `web/app.py`)**:
+   - Dark table strips visible along only 1–2 edges of a photo are trimmed cleanly without clipping edge handwriting.
+   - Web Studio now runs 180° upside-down orientation verification for English-only scans too, and converts long numeric/UUID mobile camera filenames (like `17960600063811269097836975124732`) into clean `Page 1`, `Page 2` titles.
+5. **Web Studio Click-to-Remove Line (+ Undo), Drag-to-Rescan Region & English UI Polish (`web/templates/index.html`, `web/app.py`, `ui/text_editor.py`)**:
+   - Click any overlay box on a scanned page and press its red `×` badge (or **`✕ Remove Line`**) to remove a noisy line and its box—with a 1-click **`↩ Undo`** button.
+   - Click **`✂ Region`** and drag over any word, margin note, or paragraph (mouse or touch) to re-scan just that area, then **Replace Selected Line**, **Insert at Cursor**, **Append Line**, or **Copy**.
+   - Hebrew Torah quick-insert chips (`בס"ד`, `רש"י`, etc.) now hide automatically in English-only (`LTR`) mode across both Web Studio and Desktop, and the Uncertain-line confidence cutoff adapts cleanly for English TrOCR (`0.68`) vs. Hebrew CTC (`0.80`).
+
+---
+
 ## [v1.6.2] — 2026-11-29
 
 ### Explanatory Title:
