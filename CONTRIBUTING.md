@@ -8,8 +8,8 @@ Thank you for your interest in contributing to **Ohr HaKsav**! We welcome contri
 
 1. **Clone the repository:**
    ```bash
-   git clone https://github.com/aharonhakohen/TorahNotesOCR.git
-   cd TorahNotesOCR
+   git clone https://github.com/aharonhakohen/ohr-haksav.git
+   cd ohr-haksav
    ```
 
 2. **Create and activate a virtual environment:**
@@ -27,7 +27,7 @@ Thank you for your interest in contributing to **Ohr HaKsav**! We welcome contri
    ```
 
 4. **Verify model weights:**
-   Ensure `model_assets/mishkefet-v1.pt`, `model_assets/charset.json`, and `model_assets/hebrew_words.pkl` are present. If `mishkefet-v1.pt` was not pulled via Git LFS, run `python scripts/download_model.py`.
+   Ensure `model_assets/mishkefet-v1.pt`, `model_assets/hebrew_words.pkl`, and `model_assets/trocr-small-handwritten/` are present. Run `python scripts/download_model.py --english` to download both offline models if missing.
 
 5. **Run the application:**
    ```bash

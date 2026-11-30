@@ -4,6 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Ohr HaKsav Online — אור הכתב · סטודיו אונליין</title>
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("ohr_haksav_theme");
+        if (t === "dark" || (!t && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches)) {
+          document.documentElement.dataset.theme = "dark";
+        }
+      } catch (_) {}
+    })();
+  </script>
   <style>
     :root {
       --navy: #0f2942;
@@ -15,18 +25,72 @@
       --gold-border: #e7d19f;
       --slate-bg: #f4f6fa;
       --card-bg: #ffffff;
+      --surface-soft: #f7f9fc;
+      --surface-card: #fbfcfe;
+      --surface-toolbar: #f0f4f9;
+      --viewport-bg: #e9eef5;
+      --input-bg: #ffffff;
       --text-main: #182635;
+      --text-editor: #111827;
+      --text-heading: #0f2942;
       --text-muted: #5a6a7e;
+      --notice-text: #5c400b;
       --border: #dde4ee;
       --border-strong: #c4d0e0;
       --success: #18794e;
       --success-hover: #13623e;
+      --success-soft-bg: #ecfdf3;
+      --success-soft-border: #abefc6;
       --danger: #b42318;
       --danger-bg: #fef3f2;
+      --danger-border: #fecdca;
+      --amber-bg: #fff8eb;
+      --amber-border: #f5c976;
+      --amber-text: #92400e;
+      --chip-bg: #f1f5fa;
+      --chip-hover: #e2ebf5;
       --shadow-sm: 0 2px 8px rgba(15, 41, 66, 0.06);
       --shadow-md: 0 10px 28px rgba(15, 41, 66, 0.09);
       --radius-lg: 16px;
       --radius-md: 12px;
+    }
+
+    html[data-theme="dark"] {
+      --navy: #1d4e78;
+      --navy-deep: #081320;
+      --navy-soft: #276294;
+      --gold: #d49e35;
+      --gold-hover: #bd8a28;
+      --gold-light: #262013;
+      --gold-border: #5b451c;
+      --slate-bg: #0c1420;
+      --card-bg: #131f2f;
+      --surface-soft: #172538;
+      --surface-card: #162334;
+      --surface-toolbar: #1b2b40;
+      --viewport-bg: #0d1623;
+      --input-bg: #0f1a29;
+      --text-main: #e4ecf5;
+      --text-editor: #f1f5fa;
+      --text-heading: #e8f1fb;
+      --text-muted: #98abc2;
+      --notice-text: #f3d28c;
+      --border: #253852;
+      --border-strong: #354e6e;
+      --success: #229963;
+      --success-hover: #1b7e50;
+      --success-soft-bg: #122b20;
+      --success-soft-border: #255b42;
+      --danger: #f97066;
+      --danger-bg: #2c1518;
+      --danger-border: #66262c;
+      --amber-bg: #2b2111;
+      --amber-border: #78541b;
+      --amber-text: #f7c96d;
+      --chip-bg: #1d2f47;
+      --chip-hover: #283f5e;
+      --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
+      --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.45);
     }
 
     * { box-sizing: border-box; }
@@ -38,29 +102,30 @@
       color: var(--text-main);
       background:
         radial-gradient(circle at top right, rgba(184, 134, 40, 0.09), transparent 420px),
-        radial-gradient(circle at top left, rgba(15, 41, 66, 0.06), transparent 460px),
+        radial-gradient(circle at top left, rgba(15, 41, 66, 0.08), transparent 460px),
         var(--slate-bg);
       line-height: 1.5;
+      transition: background-color 0.2s ease, color 0.2s ease;
     }
 
     .hidden { display: none !important; }
 
     /* Header */
     .topbar {
-      background: linear-gradient(135deg, var(--navy-deep), var(--navy));
+      background: linear-gradient(135deg, #091b2d, #0f2942);
       color: #ffffff;
       border-bottom: 3px solid var(--gold);
-      padding: 16px 20px 18px;
-      box-shadow: 0 4px 18px rgba(9, 27, 45, 0.16);
+      padding: 14px 20px 16px;
+      box-shadow: 0 4px 18px rgba(9, 27, 45, 0.2);
     }
 
     .topbar-inner {
-      max-width: 1280px;
+      max-width: 1320px;
       margin: 0 auto;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 16px;
+      gap: 14px;
       flex-wrap: wrap;
     }
 
@@ -84,7 +149,7 @@
 
     .brand-title {
       margin: 0;
-      font-size: 1.32rem;
+      font-size: 1.28rem;
       font-weight: 700;
       letter-spacing: -0.01em;
       display: flex;
@@ -95,7 +160,7 @@
 
     .brand-he {
       font-family: "Frank Ruhl Libre", "David", "Segoe UI", sans-serif;
-      font-size: 1.08rem;
+      font-size: 1.06rem;
       font-weight: 600;
       color: #f3cf7a;
     }
@@ -112,14 +177,14 @@
 
     .brand-sub {
       margin: 2px 0 0;
-      font-size: 0.88rem;
+      font-size: 0.86rem;
       color: #cad6e3;
     }
 
     .topbar-actions {
       display: flex;
       align-items: center;
-      gap: 10px;
+      gap: 8px;
       flex-wrap: wrap;
     }
 
@@ -128,59 +193,89 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 7px;
+      gap: 6px;
       border: none;
       border-radius: 10px;
-      padding: 10px 16px;
-      font-size: 0.92rem;
+      padding: 9px 15px;
+      font-size: 0.9rem;
       font-weight: 600;
       font-family: inherit;
       cursor: pointer;
       text-decoration: none;
-      transition: background 0.15s ease, transform 0.12s ease, opacity 0.15s ease, border-color 0.15s ease;
+      transition: background 0.15s ease, transform 0.12s ease, opacity 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
       white-space: nowrap;
     }
 
     .btn:active { transform: translateY(1px); }
-    .btn:disabled { opacity: 0.52; cursor: not-allowed; transform: none; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
 
-    .btn-sm { padding: 6px 11px; font-size: 0.82rem; border-radius: 8px; }
+    .btn-sm { padding: 5px 10px; font-size: 0.81rem; border-radius: 8px; }
+    .btn-xs { padding: 4px 8px; font-size: 0.77rem; border-radius: 7px; }
 
     .btn-primary { background: var(--navy); color: #ffffff; }
     .btn-primary:hover:not(:disabled) { background: var(--navy-soft); }
 
     .btn-gold { background: var(--gold); color: #ffffff; }
     .btn-gold:hover:not(:disabled) { background: var(--gold-hover); }
+    .btn-gold.has-pending {
+      box-shadow: 0 0 0 3px rgba(184, 134, 40, 0.28);
+    }
 
     .btn-success { background: var(--success); color: #ffffff; }
     .btn-success:hover:not(:disabled) { background: var(--success-hover); }
 
     .btn-ghost {
-      background: #ffffff;
-      color: var(--navy);
+      background: var(--card-bg);
+      color: var(--text-heading);
       border: 1px solid var(--border-strong);
     }
-    .btn-ghost:hover:not(:disabled) { background: #f2f5f9; }
+    .btn-ghost:hover:not(:disabled) { background: var(--surface-toolbar); }
+    .btn-ghost.active-toggle {
+      background: var(--navy);
+      color: #ffffff;
+      border-color: var(--navy);
+    }
 
     .btn-nav {
       background: rgba(255, 255, 255, 0.11);
       color: #ffffff;
       border: 1px solid rgba(255, 255, 255, 0.24);
     }
-    .btn-nav:hover { background: rgba(255, 255, 255, 0.19); }
+    .btn-nav:hover { background: rgba(255, 255, 255, 0.2); }
 
     .btn-danger-soft {
       background: var(--danger-bg);
       color: var(--danger);
-      border: 1px solid #fecdca;
+      border: 1px solid var(--danger-border);
     }
-    .btn-danger-soft:hover:not(:disabled) { background: #fee4e2; }
+    .btn-danger-soft:hover:not(:disabled) { opacity: 0.88; }
+
+    .btn-amber-pill {
+      background: var(--amber-bg);
+      color: var(--amber-text);
+      border: 1px solid var(--amber-border);
+      border-radius: 999px;
+      padding: 4px 11px;
+      font-size: 0.8rem;
+      font-weight: 700;
+    }
+    .btn-amber-pill:hover:not(:disabled) { filter: brightness(0.96); }
+
+    .btn-confident-pill {
+      background: var(--success-soft-bg);
+      color: var(--success);
+      border: 1px solid var(--success-soft-border);
+      border-radius: 999px;
+      padding: 4px 11px;
+      font-size: 0.79rem;
+      font-weight: 600;
+    }
 
     /* Container */
     .wrap {
-      max-width: 1280px;
+      max-width: 1320px;
       margin: 0 auto;
-      padding: 20px 20px 44px;
+      padding: 18px 20px 44px;
     }
 
     /* Privacy Notice */
@@ -193,21 +288,25 @@
       background: var(--gold-light);
       border: 1px solid var(--gold-border);
       border-radius: var(--radius-md);
-      padding: 11px 16px;
-      margin-bottom: 18px;
-      font-size: 0.88rem;
-      color: #5c400b;
+      padding: 10px 15px;
+      margin-bottom: 16px;
+      font-size: 0.86rem;
+      color: var(--notice-text);
     }
-    .notice-bar a { color: var(--navy); font-weight: 700; text-decoration: underline; }
+    .notice-bar a { color: var(--text-heading); font-weight: 700; text-decoration: underline; }
 
     /* Panel */
     .panel {
       background: var(--card-bg);
       border: 1px solid var(--border);
       border-radius: var(--radius-lg);
-      padding: 22px 24px;
+      padding: 20px 22px;
       box-shadow: var(--shadow-sm);
-      margin-bottom: 20px;
+      margin-bottom: 18px;
+    }
+
+    .panel.compact-panel {
+      padding: 12px 18px;
     }
 
     .panel-head {
@@ -221,15 +320,46 @@
 
     .panel-title {
       margin: 0;
-      font-size: 1.2rem;
+      font-size: 1.18rem;
       font-weight: 700;
-      color: var(--navy);
+      color: var(--text-heading);
     }
 
     .panel-sub {
       margin: 2px 0 0;
-      font-size: 0.9rem;
+      font-size: 0.88rem;
       color: var(--text-muted);
+    }
+
+    /* Compact Step 1 Summary Bar */
+    .upload-summary-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .upload-summary-text {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 0.94rem;
+      color: var(--text-heading);
+    }
+
+    .summary-check {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 999px;
+      background: var(--success-soft-bg);
+      color: var(--success);
+      border: 1px solid var(--success-soft-border);
+      font-size: 0.85rem;
     }
 
     /* Upload Dropzone */
@@ -242,15 +372,15 @@
 
     @media (max-width: 700px) {
       .upload-row { grid-template-columns: 1fr; }
-      .panel { padding: 16px; }
-      .wrap { padding: 14px 12px 32px; }
+      .panel { padding: 15px; }
+      .wrap { padding: 12px 10px 32px; }
     }
 
     .dropzone {
       border: 2px dashed var(--border-strong);
       border-radius: var(--radius-md);
-      background: #f9fbfe;
-      padding: 24px 18px;
+      background: var(--surface-soft);
+      padding: 22px 18px;
       text-align: center;
       cursor: pointer;
       transition: border-color 0.15s ease, background 0.15s ease;
@@ -259,25 +389,25 @@
     .dropzone:hover,
     .dropzone.dragover {
       border-color: var(--navy);
-      background: #eff5fc;
+      background: var(--surface-toolbar);
     }
 
     .dropzone-main {
       margin: 6px 0 3px;
-      font-size: 0.98rem;
-      color: var(--navy);
+      font-size: 0.96rem;
+      color: var(--text-heading);
     }
 
     .dropzone-hint {
       margin: 0;
-      font-size: 0.83rem;
+      font-size: 0.82rem;
       color: var(--text-muted);
     }
 
     .camera-card {
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
-      background: #f8fafd;
+      background: var(--surface-soft);
       padding: 14px 18px;
       display: flex;
       flex-direction: column;
@@ -291,14 +421,14 @@
     .queue-grid {
       margin-top: 14px;
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
       gap: 12px;
     }
 
     .queue-item {
       border: 1px solid var(--border);
       border-radius: 11px;
-      background: #fbfcfe;
+      background: var(--surface-card);
       padding: 10px;
       display: flex;
       flex-direction: column;
@@ -306,9 +436,9 @@
     }
 
     .queue-thumb-wrap {
-      height: 120px;
+      height: 118px;
       border-radius: 8px;
-      background: #eef3f9;
+      background: var(--viewport-bg);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -325,9 +455,10 @@
 
     .pdf-badge {
       font-weight: 700;
-      font-size: 0.9rem;
-      color: var(--navy);
-      background: #dde8f6;
+      font-size: 0.88rem;
+      color: var(--text-heading);
+      background: var(--surface-toolbar);
+      border: 1px solid var(--border);
       padding: 8px 14px;
       border-radius: 8px;
     }
@@ -337,7 +468,7 @@
       justify-content: space-between;
       align-items: baseline;
       gap: 6px;
-      font-size: 0.82rem;
+      font-size: 0.81rem;
     }
 
     .queue-name {
@@ -348,10 +479,7 @@
       white-space: nowrap;
     }
 
-    .queue-size {
-      color: var(--text-muted);
-      flex-shrink: 0;
-    }
+    .queue-size { color: var(--text-muted); flex-shrink: 0; }
 
     .queue-actions {
       display: flex;
@@ -361,31 +489,43 @@
 
     /* Options Row */
     .options-grid {
-      margin-top: 16px;
+      margin-top: 14px;
       display: flex;
       flex-wrap: wrap;
-      gap: 12px 20px;
-      padding: 12px 14px;
-      background: #f7f9fc;
+      gap: 11px 18px;
+      padding: 11px 14px;
+      background: var(--surface-soft);
       border: 1px solid var(--border);
       border-radius: 10px;
+      align-items: center;
     }
 
     .opt-check {
       display: inline-flex;
       align-items: center;
       gap: 7px;
-      font-size: 0.88rem;
+      font-size: 0.86rem;
       color: var(--text-main);
       cursor: pointer;
       user-select: none;
     }
 
-    .opt-check input { width: 16px; height: 16px; accent-color: var(--navy); cursor: pointer; }
-    .opt-hint { color: var(--text-muted); font-size: 0.8rem; }
+    .opt-check input { width: 15px; height: 15px; accent-color: var(--navy); cursor: pointer; }
+    .opt-hint { color: var(--text-muted); font-size: 0.79rem; }
+
+    .styled-select {
+      padding: 5px 9px;
+      border-radius: 7px;
+      border: 1px solid var(--border-strong);
+      background: var(--input-bg);
+      color: var(--text-heading);
+      font-size: 0.84rem;
+      font-weight: 600;
+      font-family: inherit;
+    }
 
     .scan-actions {
-      margin-top: 16px;
+      margin-top: 14px;
       display: flex;
       align-items: center;
       gap: 10px;
@@ -394,28 +534,36 @@
 
     /* Progress & Status */
     .progress-wrap {
-      margin-top: 16px;
+      margin-top: 14px;
       padding: 12px 14px;
       border-radius: 10px;
-      background: #f5f8fc;
+      background: var(--surface-soft);
       border: 1px solid var(--border);
     }
 
     .progress-head {
       display: flex;
       justify-content: space-between;
+      align-items: center;
       gap: 10px;
       font-size: 0.86rem;
       font-weight: 600;
-      color: var(--navy);
-      margin-bottom: 7px;
+      color: var(--text-heading);
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+
+    .progress-head-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
     }
 
     .progress-track {
       width: 100%;
       height: 10px;
       border-radius: 999px;
-      background: #dde6f2;
+      background: var(--border);
       overflow: hidden;
     }
 
@@ -428,15 +576,15 @@
     }
 
     .status {
-      margin-top: 12px;
-      font-size: 0.9rem;
+      margin-top: 10px;
+      font-size: 0.89rem;
       color: var(--text-muted);
-      min-height: 1.3em;
+      min-height: 1.2em;
     }
     .status.error {
       color: var(--danger);
       background: var(--danger-bg);
-      border: 1px solid #fecdca;
+      border: 1px solid var(--danger-border);
       border-radius: 10px;
       padding: 10px 14px;
     }
@@ -454,14 +602,18 @@
     }
 
     .page-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
       padding: 6px 13px;
       border-radius: 999px;
       border: 1px solid var(--border-strong);
-      background: #ffffff;
+      background: var(--card-bg);
       color: var(--text-main);
-      font-size: 0.85rem;
+      font-size: 0.84rem;
       font-weight: 600;
       cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
     }
 
     .page-tab.active {
@@ -470,37 +622,73 @@
       border-color: var(--navy);
     }
 
-    .page-stats {
+    .edited-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: #f59e0b;
+      box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.28);
+      flex-shrink: 0;
+    }
+
+    .page-stats-group {
       margin-left: auto;
-      font-size: 0.84rem;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .page-stats-text {
+      font-size: 0.82rem;
       color: var(--text-muted);
       font-weight: 600;
+    }
+
+    .autofix-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--gold-border);
+      background: var(--gold-light);
+      color: var(--notice-text);
+      font-size: 0.8rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: transform 0.12s ease, filter 0.12s ease;
+    }
+    .autofix-pill:hover:not(:disabled) { filter: brightness(0.95); transform: translateY(-1px); }
+    .autofix-pill:disabled {
+      opacity: 0.65;
+      cursor: default;
+      border-color: var(--border);
+      background: var(--surface-soft);
+      color: var(--text-muted);
+      transform: none;
     }
 
     .studio-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 18px;
+      gap: 16px;
       align-items: stretch;
-    }
-
-    @media (max-width: 920px) {
-      .studio-grid { grid-template-columns: 1fr; }
     }
 
     .pane {
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
-      background: #fbfcfe;
+      background: var(--surface-card);
       display: flex;
       flex-direction: column;
       overflow: hidden;
-      min-height: 540px;
+      min-height: 560px;
     }
 
     .pane-toolbar {
-      padding: 9px 12px;
-      background: #f0f4f9;
+      padding: 8px 11px;
+      background: var(--surface-toolbar);
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
@@ -510,34 +698,74 @@
     }
 
     .pane-label {
-      font-size: 0.85rem;
+      font-size: 0.84rem;
       font-weight: 700;
-      color: var(--navy);
+      color: var(--text-heading);
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    .line-pill {
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--card-bg);
+      border: 1px solid var(--border-strong);
+      color: var(--text-muted);
     }
 
     .toolbar-group {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       flex-wrap: wrap;
+    }
+
+    .mobile-only-btn { display: none; }
+
+    @media (max-width: 920px) {
+      .studio-grid { grid-template-columns: 1fr; }
+      .pane { min-height: 440px; }
+      .image-pane {
+        position: sticky;
+        top: 8px;
+        z-index: 15;
+        min-height: 0;
+        box-shadow: var(--shadow-md);
+      }
+      .image-pane .image-viewport {
+        max-height: 36vh;
+      }
+      .image-pane.image-collapsed .image-viewport {
+        display: none;
+      }
+      .mobile-only-btn { display: inline-flex; }
     }
 
     .image-viewport {
       flex: 1;
       overflow: auto;
-      background: #e9eef5;
+      background: var(--viewport-bg);
       padding: 12px;
       display: flex;
       justify-content: center;
       align-items: flex-start;
-      max-height: 680px;
+      max-height: 700px;
+      cursor: grab;
+    }
+
+    .image-viewport.is-panning {
+      cursor: grabbing;
+      user-select: none;
     }
 
     .image-stage {
       position: relative;
       display: inline-block;
       line-height: 0;
-      box-shadow: 0 4px 16px rgba(15, 41, 66, 0.14);
+      box-shadow: 0 4px 16px rgba(15, 41, 66, 0.16);
       background: #ffffff;
     }
 
@@ -546,6 +774,12 @@
       width: 100%;
       height: auto;
       user-select: none;
+      -webkit-user-drag: none;
+      transition: filter 0.18s ease;
+    }
+
+    .image-stage img.ink-enhanced {
+      filter: contrast(1.55) brightness(1.04);
     }
 
     .overlay-svg {
@@ -564,26 +798,92 @@
     }
 
     .line-box:hover {
-      fill: rgba(184, 134, 40, 0.14);
+      fill: rgba(184, 134, 40, 0.15);
       stroke: var(--gold);
       stroke-width: 2;
     }
 
     .line-box.low-conf {
-      stroke: rgba(217, 119, 6, 0.72);
-      stroke-dasharray: 4 3;
-      fill: rgba(245, 158, 11, 0.08);
+      stroke: rgba(217, 119, 6, 0.85);
+      stroke-dasharray: 5 3;
+      stroke-width: 2;
+      fill: rgba(245, 158, 11, 0.11);
     }
 
     .line-box.active {
-      fill: rgba(184, 134, 40, 0.24);
+      fill: rgba(184, 134, 40, 0.25);
       stroke: #b88628;
-      stroke-width: 2.6;
+      stroke-width: 2.8;
       stroke-dasharray: none;
     }
 
+    /* Inline Find & Replace Bar */
+    .find-replace-bar {
+      padding: 8px 11px;
+      background: var(--surface-soft);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .fr-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .fr-input {
+      flex: 1;
+      min-width: 110px;
+      padding: 5px 9px;
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      background: var(--input-bg);
+      color: var(--text-main);
+      font-size: 0.86rem;
+      font-family: "Frank Ruhl Libre", "David", "Segoe UI", sans-serif;
+    }
+
+    .fr-count {
+      font-size: 0.78rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      min-width: 58px;
+      text-align: center;
+    }
+
+    /* Torah Quick-Insert Chips */
+    .torah-chips-bar {
+      padding: 7px 11px 4px;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-card);
+    }
+
+    .torah-chip {
+      border: 1px solid var(--border-strong);
+      background: var(--chip-bg);
+      color: var(--text-heading);
+      border-radius: 7px;
+      padding: 2px 9px;
+      font-family: "Frank Ruhl Libre", "David", "Segoe UI", sans-serif;
+      font-size: 0.94rem;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+    .torah-chip:hover {
+      background: var(--chip-hover);
+      border-color: var(--gold);
+    }
+
     .editor-meta-row {
-      padding: 10px 12px 0;
+      padding: 9px 11px 0;
       display: flex;
       gap: 8px;
       align-items: center;
@@ -595,36 +895,46 @@
       border: 1px solid var(--border-strong);
       border-radius: 8px;
       font-family: "Frank Ruhl Libre", "David", "Segoe UI", sans-serif;
-      font-size: 1.02rem;
+      font-size: 1rem;
       font-weight: 700;
       direction: rtl;
       text-align: right;
-      color: var(--navy);
-      background: #ffffff;
+      color: var(--text-heading);
+      background: var(--input-bg);
     }
 
     .editor-textarea {
       flex: 1;
       width: 100%;
-      min-height: 430px;
+      min-height: 410px;
       border: none;
       outline: none;
       resize: vertical;
-      padding: 14px 16px;
+      padding: 13px 15px;
       margin-top: 8px;
-      background: #ffffff;
+      background: var(--input-bg);
       border-top: 1px solid var(--border);
       direction: rtl;
       text-align: right;
       font-family: "Frank Ruhl Libre", "David", "Segoe UI", sans-serif;
       font-size: 19px;
       line-height: 1.75;
-      color: #111827;
+      color: var(--text-editor);
+      transition: box-shadow 0.25s ease;
+    }
+
+    @keyframes lineJumpFlash {
+      0% { box-shadow: inset 0 0 0 3px rgba(184, 134, 40, 0.72); }
+      100% { box-shadow: inset 0 0 0 0 rgba(184, 134, 40, 0); }
+    }
+
+    .editor-textarea.line-jump-flash {
+      animation: lineJumpFlash 0.65s ease-out;
     }
 
     .editor-footer {
-      padding: 10px 12px;
-      background: #f0f4f9;
+      padding: 9px 12px;
+      background: var(--surface-toolbar);
       border-top: 1px solid var(--border);
       display: flex;
       align-items: center;
@@ -634,7 +944,7 @@
     }
 
     .editor-tip {
-      font-size: 0.79rem;
+      font-size: 0.78rem;
       color: var(--text-muted);
     }
 
@@ -642,7 +952,7 @@
     .modal-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(9, 27, 45, 0.55);
+      background: rgba(9, 27, 45, 0.62);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -651,12 +961,12 @@
     }
 
     .modal {
-      background: #ffffff;
+      background: var(--card-bg);
       border-radius: 16px;
       border: 1px solid var(--border);
       box-shadow: var(--shadow-md);
       width: 100%;
-      max-width: 640px;
+      max-width: 680px;
       max-height: 88vh;
       display: flex;
       flex-direction: column;
@@ -664,8 +974,8 @@
     }
 
     .modal-head {
-      padding: 16px 20px;
-      background: #f5f8fc;
+      padding: 15px 20px;
+      background: var(--surface-toolbar);
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
@@ -675,20 +985,20 @@
 
     .modal-title {
       margin: 0;
-      font-size: 1.08rem;
+      font-size: 1.06rem;
       font-weight: 700;
-      color: var(--navy);
+      color: var(--text-heading);
     }
 
     .modal-body {
-      padding: 18px 20px;
+      padding: 16px 20px;
       overflow-y: auto;
       flex: 1;
     }
 
     .modal-foot {
       padding: 12px 20px;
-      background: #f8fafd;
+      background: var(--surface-soft);
       border-top: 1px solid var(--border);
       display: flex;
       align-items: center;
@@ -697,14 +1007,12 @@
       flex-wrap: wrap;
     }
 
-    .field {
-      margin-bottom: 12px;
-    }
+    .field { margin-bottom: 12px; }
     .field label {
       display: block;
-      font-size: 0.85rem;
+      font-size: 0.84rem;
       font-weight: 600;
-      color: var(--navy);
+      color: var(--text-heading);
       margin-bottom: 4px;
     }
     .field input[type="text"],
@@ -713,44 +1021,189 @@
       padding: 8px 11px;
       border: 1px solid var(--border-strong);
       border-radius: 8px;
-      font-size: 0.94rem;
+      font-size: 0.93rem;
       font-family: inherit;
+      background: var(--input-bg);
+      color: var(--text-main);
     }
 
-    .rule-pair-row {
+    .export-two-col {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+
+    @media (max-width: 920px) {
+      .export-two-col { grid-template-columns: 1fr; }
+    }
+
+    /* Learn Modal BiDi-safe Two-Column Editor */
+    .learn-toolbar {
       display: flex;
       align-items: center;
-      gap: 10px;
-      padding: 8px 10px;
-      border: 1px solid var(--border);
-      border-radius: 9px;
-      margin-bottom: 8px;
-      background: #fbfcfe;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
     }
-    .rule-pair-text {
-      flex: 1;
-      direction: rtl;
-      text-align: right;
+
+    .learn-col-headers {
+      display: grid;
+      grid-template-columns: 26px 1fr 22px 1fr;
+      gap: 8px;
+      padding: 0 10px 6px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      color: var(--text-muted);
+    }
+
+    .rule-pair-card {
+      padding: 9px 10px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      margin-bottom: 8px;
+      background: var(--surface-soft);
+    }
+
+    .rule-pair-inputs {
+      display: grid;
+      grid-template-columns: 26px 1fr 22px 1fr;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .rule-pair-inputs input[type="text"] {
+      width: 100%;
+      padding: 6px 9px;
+      border: 1px solid var(--border-strong);
+      border-radius: 7px;
+      background: var(--input-bg);
+      color: var(--text-main);
       font-family: "Frank Ruhl Libre", "David", "Segoe UI", sans-serif;
-      font-size: 1.05rem;
+      font-size: 1.02rem;
+      font-weight: 600;
+    }
+
+    .rule-arrow {
+      text-align: center;
+      font-weight: 700;
+      color: var(--gold);
+      user-select: none;
+    }
+
+    .rule-pair-meta {
+      margin-top: 6px;
+      padding-left: 34px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      font-size: 0.79rem;
+      color: var(--text-muted);
+    }
+
+    .page-badge-sm {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--surface-toolbar);
+      border: 1px solid var(--border);
+      color: var(--text-heading);
+      font-weight: 700;
+      font-size: 0.74rem;
+    }
+
+    .context-snippet {
+      font-family: "Frank Ruhl Libre", "David", "Segoe UI", sans-serif;
+      font-size: 0.88rem;
+      color: var(--text-muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      max-width: 440px;
+    }
+
+    .reapply-box {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--gold-light);
+      border: 1px solid var(--gold-border);
+      color: var(--notice-text);
+    }
+
+    /* Profile bar inside Rules Modal */
+    .profile-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      border-radius: 10px;
+      background: var(--surface-soft);
+      border: 1px solid var(--border);
+    }
+
+    .profile-bar label {
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: var(--text-heading);
     }
 
     .rules-table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 0.9rem;
+      font-size: 0.88rem;
     }
     .rules-table th,
     .rules-table td {
       padding: 7px 8px;
       border-bottom: 1px solid var(--border);
       text-align: left;
+      color: var(--text-main);
     }
+    .rules-table thead tr { background: var(--surface-toolbar); }
     .rules-table td.he {
-      direction: rtl;
-      text-align: right;
+      direction: auto;
+      font-family: "Frank Ruhl Libre", "David", "Segoe UI", sans-serif;
+      font-size: 0.98rem;
+    }
+
+    .disabled-tag {
+      font-size: 0.72rem;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--danger-bg);
+      color: var(--danger);
+      border: 1px solid var(--danger-border);
+      margin-left: 4px;
+    }
+
+    /* Auto-fixes Inspector Row */
+    .autofix-row {
+      display: grid;
+      grid-template-columns: 1fr 22px 1fr auto;
+      gap: 8px;
+      align-items: center;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      margin-bottom: 7px;
+      background: var(--surface-soft);
+    }
+
+    .autofix-token {
+      padding: 4px 8px;
+      border-radius: 6px;
+      background: var(--input-bg);
+      border: 1px solid var(--border);
       font-family: "Frank Ruhl Libre", "David", "Segoe UI", sans-serif;
       font-size: 1rem;
+      font-weight: 600;
+      text-align: center;
     }
 
     .toast {
@@ -763,8 +1216,9 @@
       padding: 11px 16px;
       border-radius: 10px;
       box-shadow: var(--shadow-md);
-      font-size: 0.9rem;
+      font-size: 0.89rem;
       z-index: 1100;
+      max-width: 380px;
     }
 
     .footer-note {
@@ -772,6 +1226,15 @@
       text-align: center;
       font-size: 0.82rem;
       color: var(--text-muted);
+    }
+
+    @media (max-width: 600px) {
+      .learn-col-headers { display: none; }
+      .rule-pair-inputs { grid-template-columns: 24px 1fr; }
+      .rule-arrow { display: none; }
+      .rule-pair-meta { padding-left: 0; }
+      .autofix-row { grid-template-columns: 1fr auto; }
+      .autofix-row .rule-arrow { display: none; }
     }
   </style>
 </head>
@@ -791,13 +1254,15 @@
             <span class="brand-he" dir="rtl">אור הכתב · סטודיו אונליין</span>
             <span class="ver-pill">v{{ version }}</span>
           </h1>
-          <p class="brand-sub">Hebrew handwriting transcription, proofreading &amp; Word export in your browser</p>
+          <p class="brand-sub" data-i18n="brand_sub">Hebrew handwriting transcription, proofreading &amp; Word export in your browser</p>
         </div>
       </div>
 
       <div class="topbar-actions">
-        <a href="{{ hub_url }}" class="btn btn-nav">← All Tools</a>
-        <a href="{{ windows_download_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-gold">
+        <button type="button" id="uiLangToggleBtn" class="btn btn-nav btn-sm" title="Switch interface language">עברית</button>
+        <button type="button" id="themeToggleBtn" class="btn btn-nav btn-sm" title="Toggle Dark / Light Mode">🌙</button>
+        <a href="{{ hub_url }}" class="btn btn-nav btn-sm" data-i18n="all_tools">← All Tools</a>
+        <a href="{{ windows_download_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-gold btn-sm">
           Download Windows App (Offline) ↗
         </a>
       </div>
@@ -806,12 +1271,12 @@
 
   <main class="wrap">
     <div class="notice-bar">
-      <span>
+      <span data-i18n="privacy_notice">
         <strong>Privacy &amp; Speed:</strong> Notebook photos are processed in server RAM and discarded immediately after scanning — never saved on disk. Learned corrections are stored privately in your browser.
       </span>
       <span>
-        Need 100% offline use or 50+ page batches?
-        <a href="{{ windows_download_url }}" target="_blank" rel="noopener noreferrer">Get the Windows Desktop App</a>
+        <span data-i18n="offline_prompt">Need 100% offline use or 50+ page batches?</span>
+        <a href="{{ windows_download_url }}" target="_blank" rel="noopener noreferrer" data-i18n="offline_link">Get the Windows Desktop App</a>
       </span>
     </div>
 
@@ -822,76 +1287,99 @@
     {% endif %}
 
     <!-- Step 1: Upload & Scan Options -->
-    <section class="panel">
-      <div class="panel-head">
-        <div>
-          <h2 class="panel-title">1. Attach Notebook Pages</h2>
-          <p class="panel-sub">Upload photos or PDFs (up to 20 pages per scan), rotate if sideways, and choose cleaning options.</p>
+    <section id="uploadPanel" class="panel">
+      <!-- Collapsed Compact Summary Bar -->
+      <div id="uploadSummaryBar" class="upload-summary-bar hidden">
+        <div class="upload-summary-text">
+          <span class="summary-check" id="summaryCheckIcon">✓</span>
+          <span id="uploadSummaryLabel">0 pages scanned</span>
         </div>
-        <button type="button" id="openRulesBtn" class="btn btn-ghost">
-          📚 My Learned Rules (<span id="rulesCountBadge">0</span>)
-        </button>
+        <div class="toolbar-group">
+          <button type="button" id="summaryRulesBtn" class="btn btn-ghost btn-sm">
+            📚 <span data-i18n="rules_short">Rules</span> (<span class="rules-count-mirror">0</span>)
+          </button>
+          <button type="button" id="expandUploadBtn" class="btn btn-primary btn-sm" data-i18n="upload_more">
+            ➕ Upload More / Re-scan
+          </button>
+        </div>
       </div>
 
-      <div class="upload-row">
-        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose notebook images or PDF files">
-          <div style="color:var(--navy);">
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-              <polyline points="17 8 12 3 7 8"></polyline>
-              <line x1="12" y1="3" x2="12" y2="15"></line>
-            </svg>
+      <!-- Full Upload & Options Area -->
+      <div id="uploadSetupArea">
+        <div class="panel-head">
+          <div>
+            <h2 class="panel-title" data-i18n="step1_title">1. Attach Notebook Pages</h2>
+            <p class="panel-sub" data-i18n="step1_sub">Upload photos or PDFs (up to 20 pages per scan), rotate if sideways, and choose cleaning options.</p>
           </div>
-          <p class="dropzone-main"><strong>Drop notebook photos or PDFs here</strong> or click to browse</p>
-          <p class="dropzone-hint">Supports JPG, PNG, WebP, BMP, TIFF, and PDF (max 25 MB per file)</p>
-          <input id="fileInput" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.pdf" hidden>
+          <button type="button" id="openRulesBtn" class="btn btn-ghost">
+            📚 <span id="rulesBtnLabel">My Learned Rules</span> (<span id="rulesCountBadge">0</span>)
+          </button>
         </div>
 
-        <div class="camera-card">
-          <span style="font-size:0.84rem; font-weight:600; color:var(--navy);">On a phone or tablet?</span>
-          <button type="button" id="cameraBtn" class="btn btn-ghost">📷 Take Photo</button>
-          <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
+        <div class="upload-row">
+          <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose notebook images or PDF files">
+            <div style="color:var(--text-heading);">
+              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="17 8 12 3 7 8"></polyline>
+                <line x1="12" y1="3" x2="12" y2="15"></line>
+              </svg>
+            </div>
+            <p class="dropzone-main" data-i18n="drop_main"><strong>Drop notebook photos or PDFs here</strong> or click to browse</p>
+            <p class="dropzone-hint" data-i18n="drop_hint">Supports JPG, PNG, WebP, BMP, TIFF, and PDF (max 25 MB per file, 80 MB total)</p>
+            <input id="fileInput" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.pdf" hidden>
+          </div>
+
+          <div class="camera-card">
+            <span style="font-size:0.84rem; font-weight:600; color:var(--text-heading);" data-i18n="camera_hint">On a phone or tablet?</span>
+            <button type="button" id="cameraBtn" class="btn btn-ghost" data-i18n="take_photo">📷 Take Photo</button>
+            <input id="cameraInput" type="file" accept="image/*" capture="environment" hidden>
+          </div>
+        </div>
+
+        <div id="queueGrid" class="queue-grid hidden"></div>
+
+        <div class="options-grid">
+          <label class="opt-check" style="gap:8px;" title="Choose whether to scan Hebrew only, simultaneous Hebrew + English (mixed lines or pages), or English only">
+            <span data-i18n="opt_lang">🌐 OCR Language:</span>
+            <select id="optLanguage" class="styled-select">
+              <option value="he">Hebrew Only (Fast)</option>
+              <option value="he+en">Hebrew + English (Mixed)</option>
+              <option value="en">English Only</option>
+            </select>
+          </label>
+          <label class="opt-check" title="Removes binder holes, red margin line, and pale blue ruled lines">
+            <input type="checkbox" id="optLooseleaf" checked>
+            <span data-i18n="opt_looseleaf">Looseleaf Paper Cleaner</span>
+          </label>
+          <label class="opt-check" title="Normalizes uneven desk-lamp lighting and dark shadows">
+            <input type="checkbox" id="optShadows">
+            <span data-i18n="opt_shadows">Shadow &amp; Lighting Cleaner</span>
+          </label>
+          <label class="opt-check" title="Splits open two-page notebook photos in Hebrew Right-to-Left order">
+            <input type="checkbox" id="optSpread">
+            <span data-i18n="opt_spread">Split Two-Page Spread</span>
+          </label>
+          <label class="opt-check" title="Uses beam search (beam=5) for higher accuracy; takes longer per page">
+            <input type="checkbox" id="optBeam">
+            <span><span data-i18n="opt_beam">High-Accuracy Mode</span> <span class="opt-hint" data-i18n="opt_slower">(slower)</span></span>
+          </label>
+        </div>
+
+        <div class="scan-actions">
+          <button type="button" id="scanBtn" class="btn btn-primary" disabled data-i18n="scan_pages">⚡ Scan Pages</button>
+          <button type="button" id="clearQueueBtn" class="btn btn-ghost hidden" data-i18n="clear_pages">Clear Pages</button>
         </div>
       </div>
 
-      <div id="queueGrid" class="queue-grid hidden"></div>
-
-      <div class="options-grid">
-        <label class="opt-check" style="gap:8px;" title="Choose whether to scan Hebrew only, simultaneous Hebrew + English (mixed lines or pages), or English only">
-          <span>🌐 OCR Language:</span>
-          <select id="optLanguage" style="padding:4px 8px; border-radius:6px; border:1px solid var(--border); background:#fff; color:var(--navy); font-size:0.84rem; font-weight:600;">
-            <option value="he">Hebrew Only (Fast)</option>
-            <option value="he+en">Hebrew + English (Mixed)</option>
-            <option value="en">English Only</option>
-          </select>
-        </label>
-        <label class="opt-check" title="Removes binder holes, red margin line, and pale blue ruled lines">
-          <input type="checkbox" id="optLooseleaf" checked>
-          <span>Looseleaf Paper Cleaner</span>
-        </label>
-        <label class="opt-check" title="Normalizes uneven desk-lamp lighting and dark shadows">
-          <input type="checkbox" id="optShadows">
-          <span>Shadow &amp; Lighting Cleaner</span>
-        </label>
-        <label class="opt-check" title="Splits open two-page notebook photos in Hebrew Right-to-Left order">
-          <input type="checkbox" id="optSpread">
-          <span>Split Two-Page Spread</span>
-        </label>
-        <label class="opt-check" title="Uses beam search (beam=5) for higher accuracy; takes longer per page">
-          <input type="checkbox" id="optBeam">
-          <span>High-Accuracy Mode <span class="opt-hint">(slower)</span></span>
-        </label>
-      </div>
-
-      <div class="scan-actions">
-        <button type="button" id="scanBtn" class="btn btn-primary" disabled>⚡ Scan Pages</button>
-        <button type="button" id="clearQueueBtn" class="btn btn-ghost hidden">Clear Pages</button>
-      </div>
-
+      <!-- Progress & Status remain visible even when Step 1 collapses during scanning -->
       <div id="progressWrap" class="progress-wrap hidden">
         <div class="progress-head">
           <span id="progressStage">Preparing...</span>
-          <span id="progressPct">0%</span>
+          <div class="progress-head-right">
+            <span id="progressPct">0%</span>
+            <button type="button" id="cancelScanBtn" class="btn btn-danger-soft btn-xs hidden" data-i18n="cancel_scan">⏹ Cancel Scan</button>
+          </div>
         </div>
         <div class="progress-track">
           <div id="progressFill" class="progress-fill"></div>
@@ -905,11 +1393,11 @@
     <section id="studioPanel" class="panel hidden">
       <div class="panel-head">
         <div>
-          <h2 class="panel-title">2. Proofread, Teach &amp; Export</h2>
-          <p class="panel-sub">Click any handwritten line on the left (or move your cursor in the Hebrew editor) to highlight and match lines.</p>
+          <h2 class="panel-title" data-i18n="step2_title">2. Proofread, Teach &amp; Export</h2>
+          <p class="panel-sub" data-i18n="step2_sub">Click any handwritten line on the left (or press F8 for uncertain lines) to jump cleanly to that line.</p>
         </div>
         <div class="toolbar-group">
-          <button type="button" id="openExportBtn" class="btn btn-success">📝 Export to Word (.docx)</button>
+          <button type="button" id="openExportBtn" class="btn btn-success" data-i18n="export_docx">📝 Export to Word (.docx)</button>
         </div>
       </div>
 
@@ -917,21 +1405,23 @@
 
       <div class="studio-grid">
         <!-- Left Pane: Image + Line Highlight Overlay -->
-        <div class="pane">
+        <div id="imagePane" class="pane image-pane">
           <div class="pane-toolbar">
-            <span class="pane-label">Original Page</span>
+            <span class="pane-label" data-i18n="orig_page">Original Page</span>
             <div class="toolbar-group">
-              <button type="button" id="zoomOutBtn" class="btn btn-ghost btn-sm" title="Zoom out">−</button>
-              <button type="button" id="zoomFitBtn" class="btn btn-ghost btn-sm" title="Fit to pane">Fit</button>
-              <button type="button" id="zoom100Btn" class="btn btn-ghost btn-sm" title="100% width">100%</button>
-              <button type="button" id="zoomInBtn" class="btn btn-ghost btn-sm" title="Zoom in">+</button>
-              <label class="opt-check" style="margin-left:6px;">
+              <button type="button" id="toggleMobileImageBtn" class="btn btn-ghost btn-xs mobile-only-btn">Hide Page Image</button>
+              <button type="button" id="inkEnhanceBtn" class="btn btn-ghost btn-xs" title="Boost handwriting ink contrast (CSS filter)">✒ Ink</button>
+              <button type="button" id="zoomOutBtn" class="btn btn-ghost btn-xs" title="Zoom out (or Ctrl+Wheel)">−</button>
+              <button type="button" id="zoomFitBtn" class="btn btn-ghost btn-xs" title="Fit to pane">Fit</button>
+              <button type="button" id="zoom100Btn" class="btn btn-ghost btn-xs" title="100% width">100%</button>
+              <button type="button" id="zoomInBtn" class="btn btn-ghost btn-xs" title="Zoom in (or Ctrl+Wheel)">+</button>
+              <label class="opt-check" style="margin-left:4px; font-size:0.8rem;">
                 <input type="checkbox" id="toggleBoxes" checked>
-                <span>Show Line Boxes</span>
+                <span data-i18n="show_boxes">Boxes</span>
               </label>
             </div>
           </div>
-          <div id="imageViewport" class="image-viewport">
+          <div id="imageViewport" class="image-viewport" title="Drag to pan · Ctrl+Wheel to zoom">
             <div id="imageStage" class="image-stage">
               <img id="studioImg" alt="Scanned notebook page">
               <svg id="overlaySvg" class="overlay-svg" viewBox="0 0 1000 1000" preserveAspectRatio="none"></svg>
@@ -939,23 +1429,52 @@
           </div>
         </div>
 
-        <!-- Right Pane: RTL Hebrew Proofreading Editor -->
+        <!-- Right Pane: Proofreading Editor -->
         <div class="pane">
           <div class="pane-toolbar">
-            <span class="pane-label">Hebrew Transcription (RTL)</span>
+            <span class="pane-label">
+              <span id="editorPaneLabel">Hebrew Transcription (RTL)</span>
+              <span id="activeLinePill" class="line-pill hidden">Line 1</span>
+            </span>
             <div class="toolbar-group">
-              <button type="button" id="fontDecBtn" class="btn btn-ghost btn-sm" title="Smaller text">A−</button>
-              <button type="button" id="fontIncBtn" class="btn btn-ghost btn-sm" title="Larger text">A+</button>
-              <button type="button" id="copyPageBtn" class="btn btn-ghost btn-sm">📋 Copy Page</button>
-              <button type="button" id="copyAllBtn" class="btn btn-ghost btn-sm hidden">📋 Copy All</button>
+              <button type="button" id="uncertainJumpBtn" class="btn btn-amber-pill hidden" title="Jump to next uncertain line (F8)">⚠ 0 Uncertain (F8)</button>
+              <button type="button" id="toggleFindBtn" class="btn btn-ghost btn-xs" title="Find & Replace (Ctrl+F / Ctrl+H)">🔍 Find</button>
+              <button type="button" id="fontDecBtn" class="btn btn-ghost btn-xs" title="Smaller text">A−</button>
+              <button type="button" id="fontIncBtn" class="btn btn-ghost btn-xs" title="Larger text">A+</button>
+              <button type="button" id="copyPageBtn" class="btn btn-ghost btn-xs" data-i18n="copy_page">📋 Copy</button>
+              <button type="button" id="copyAllBtn" class="btn btn-ghost btn-xs hidden" data-i18n="copy_all">📋 Copy All</button>
             </div>
           </div>
+
+          <!-- Inline Find & Replace Bar -->
+          <div id="findReplaceBar" class="find-replace-bar hidden">
+            <div class="fr-row">
+              <input type="text" id="frFindInput" class="fr-input" dir="auto" placeholder="Find...">
+              <span id="frMatchCount" class="fr-count">0 / 0</span>
+              <button type="button" id="frPrevBtn" class="btn btn-ghost btn-xs" title="Previous match">▲</button>
+              <button type="button" id="frNextBtn" class="btn btn-ghost btn-xs" title="Next match">▼</button>
+              <button type="button" id="frCloseBtn" class="btn btn-ghost btn-xs" title="Close (Esc)">✕</button>
+            </div>
+            <div class="fr-row">
+              <input type="text" id="frReplaceInput" class="fr-input" dir="auto" placeholder="Replace with...">
+              <button type="button" id="frReplaceBtn" class="btn btn-ghost btn-xs">Replace</button>
+              <button type="button" id="frReplaceAllBtn" class="btn btn-primary btn-xs">Replace All</button>
+              <label class="opt-check" style="font-size:0.8rem;" title="Automatically save this Find → Replace pair as a learned rule in your active profile">
+                <input type="checkbox" id="frLearnRuleCb" checked>
+                <span data-i18n="learn_as_rule">Learn as rule</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Torah Abbreviations Quick-Insert Chip Bar -->
+          <div id="torahChipsBar" class="torah-chips-bar" dir="rtl" aria-label="Quick-insert Torah abbreviations"></div>
+
           <div class="editor-meta-row">
             <input type="text" id="pageTitleInput" class="title-input" placeholder="כותרת העמוד (לדוגמה: שיעור א')">
           </div>
-          <textarea id="editorTextarea" class="editor-textarea" dir="rtl" spellcheck="false" placeholder="Transcribed Hebrew text will appear here..."></textarea>
+          <textarea id="editorTextarea" class="editor-textarea" dir="rtl" spellcheck="false" placeholder="Transcribed text will appear here..."></textarea>
           <div class="editor-footer">
-            <span class="editor-tip">Dashed amber boxes mark lower-confidence lines to double-check.</span>
+            <span class="editor-tip" data-i18n="editor_tip">Dashed amber boxes mark uncertain lines · Press F8 to cycle · Ctrl+F to Find &amp; Replace.</span>
             <button type="button" id="learnBtn" class="btn btn-gold">🎓 Save &amp; Learn Mistakes</button>
           </div>
         </div>
@@ -973,8 +1492,27 @@
         <button type="button" id="closeLearnModal" class="btn btn-ghost btn-sm">✕</button>
       </div>
       <div class="modal-body">
-        <p id="learnModalDesc" style="margin-top:0; font-size:0.9rem; color:var(--text-muted);"></p>
+        <p id="learnModalDesc" style="margin-top:0; font-size:0.89rem; color:var(--text-muted);"></p>
+        <div id="learnControlsBar" class="learn-toolbar hidden">
+          <div class="toolbar-group">
+            <button type="button" id="learnSelectAllBtn" class="btn btn-ghost btn-xs">Select All</button>
+            <button type="button" id="learnDeselectAllBtn" class="btn btn-ghost btn-xs">Deselect All</button>
+          </div>
+          <span id="learnSelectedSummary" style="font-size:0.8rem; color:var(--text-muted); font-weight:600;"></span>
+        </div>
+        <div id="learnColHeaders" class="learn-col-headers hidden">
+          <span></span>
+          <span>OCR Read</span>
+          <span></span>
+          <span>Your Fix</span>
+        </div>
         <div id="learnPairsList"></div>
+        <div id="reapplyOtherWrap" class="reapply-box hidden">
+          <label class="opt-check" style="color:inherit; font-weight:600;">
+            <input type="checkbox" id="reapplyOtherPagesCb" checked>
+            <span>⚡ Also apply new rules to my other scanned pages</span>
+          </label>
+        </div>
       </div>
       <div class="modal-foot">
         <button type="button" id="learnManageBtn" class="btn btn-ghost" style="margin-right:auto;">Manage Rules</button>
@@ -984,27 +1522,53 @@
     </div>
   </div>
 
-  <!-- My Learned Rules Modal -->
-  <div id="rulesModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rulesModalTitle">
-    <div class="modal" style="max-width:720px;">
+  <!-- Applied Auto-Fixes Inspector Modal -->
+  <div id="appliedFixesModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="appliedFixesModalTitle">
+    <div class="modal" style="max-width:600px;">
       <div class="modal-head">
-        <h3 id="rulesModalTitle" class="modal-title">📚 My Learned Rules (Browser Storage)</h3>
-        <button type="button" id="closeRulesModal" class="btn btn-ghost btn-sm">✕</button>
+        <h3 id="appliedFixesModalTitle" class="modal-title">✨ Applied Auto-Fixes on This Page</h3>
+        <button type="button" id="closeAppliedFixesModal" class="btn btn-ghost btn-sm">✕</button>
       </div>
       <div class="modal-body">
         <p style="margin-top:0; font-size:0.86rem; color:var(--text-muted);">
-          Rules are saved locally in your browser and sent with your scans alongside the built-in Yeshiva abbreviations.
-          Export or import <code>.json</code> to share rules with the Windows desktop app.
+          Review exact replacements automatically applied to this page. Click <strong>Disable &amp; Undo</strong> on any unwanted fix to revert it immediately and disable that rule (including built-in defaults) for your active profile.
+        </p>
+        <div id="appliedFixesList"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="doneAppliedFixesBtn" class="btn btn-primary">Done</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- My Learned Rules & Scribe Profiles Modal -->
+  <div id="rulesModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rulesModalTitle">
+    <div class="modal" style="max-width:740px;">
+      <div class="modal-head">
+        <h3 id="rulesModalTitle" class="modal-title">📚 My Learned Rules &amp; Scribe Profiles</h3>
+        <button type="button" id="closeRulesModal" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="profile-bar">
+          <label for="profileSelect">✍ Scribe Profile:</label>
+          <select id="profileSelect" class="styled-select" style="flex:1; min-width:150px;"></select>
+          <button type="button" id="newProfileBtn" class="btn btn-ghost btn-xs">+ New Profile</button>
+          <button type="button" id="deleteProfileBtn" class="btn btn-danger-soft btn-xs">Delete Profile</button>
+        </div>
+
+        <p style="margin-top:0; font-size:0.84rem; color:var(--text-muted);">
+          Rules are saved locally per writer profile in your browser and sent alongside built-in Yeshiva abbreviations.
+          Export or import <code>.json</code> to share rules seamlessly with the Windows desktop app.
         </p>
 
-        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:14px;">
-          <input type="text" id="newRuleRaw" dir="rtl" placeholder="OCR misread (לדוגמה: תום)" style="flex:1; min-width:140px; padding:7px 10px; border:1px solid var(--border-strong); border-radius:8px;">
-          <input type="text" id="newRuleCorr" dir="rtl" placeholder="Correct Hebrew (לדוגמה: תוס')" style="flex:1; min-width:140px; padding:7px 10px; border:1px solid var(--border-strong); border-radius:8px;">
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+          <input type="text" id="newRuleRaw" dir="auto" placeholder="OCR misread (לדוגמה: קוס)" style="flex:1; min-width:140px; padding:7px 10px; border:1px solid var(--border-strong); border-radius:8px; background:var(--input-bg); color:var(--text-main);">
+          <input type="text" id="newRuleCorr" dir="auto" placeholder="Correct word (לדוגמה: תוס')" style="flex:1; min-width:140px; padding:7px 10px; border:1px solid var(--border-strong); border-radius:8px; background:var(--input-bg); color:var(--text-main);">
           <button type="button" id="addManualRuleBtn" class="btn btn-primary btn-sm">+ Add Rule</button>
         </div>
 
         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
-          <input type="text" id="rulesSearchInput" placeholder="Search rules..." style="flex:1; min-width:160px; padding:6px 10px; border:1px solid var(--border-strong); border-radius:8px;">
+          <input type="text" id="rulesSearchInput" placeholder="Search rules..." style="flex:1; min-width:160px; padding:6px 10px; border:1px solid var(--border-strong); border-radius:8px; background:var(--input-bg); color:var(--text-main);">
           <button type="button" id="exportRulesBtn" class="btn btn-ghost btn-sm">Export .json</button>
           <button type="button" id="importRulesBtn" class="btn btn-ghost btn-sm">Import .json</button>
           <input type="file" id="importRulesInput" accept=".json" hidden>
@@ -1014,11 +1578,11 @@
         <div style="max-height:300px; overflow-y:auto; border:1px solid var(--border); border-radius:9px;">
           <table class="rules-table">
             <thead>
-              <tr style="background:#f5f8fc;">
+              <tr>
                 <th>OCR Read</th>
                 <th>Correction</th>
-                <th style="width:70px;">Active</th>
-                <th style="width:70px;">Action</th>
+                <th style="width:80px;">Active</th>
+                <th style="width:74px;">Action</th>
               </tr>
             </thead>
             <tbody id="rulesTableBody"></tbody>
@@ -1041,17 +1605,17 @@
       <div class="modal-body">
         <div class="field">
           <label for="expDocTitle">Document Title</label>
-          <input type="text" id="expDocTitle" dir="rtl" value="שיעורי תורה וחידושים">
+          <input type="text" id="expDocTitle" dir="auto" value="שיעורי תורה וחידושים">
         </div>
         <div class="field">
           <label for="expDocSubtitle">Subtitle (optional)</label>
-          <input type="text" id="expDocSubtitle" dir="rtl" placeholder="לדוגמה: מסכת בבא קמא">
+          <input type="text" id="expDocSubtitle" dir="auto" placeholder="לדוגמה: מסכת בבא קמא">
         </div>
         <div class="field">
           <label for="expAuthor">Author / Maggid Shiur (optional)</label>
-          <input type="text" id="expAuthor" dir="rtl" placeholder="שם המחבר">
+          <input type="text" id="expAuthor" dir="auto" placeholder="שם המחבר">
         </div>
-        <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+        <div class="export-two-col">
           <div class="field">
             <label for="expFont">Hebrew Font</label>
             <select id="expFont">
@@ -1059,6 +1623,8 @@
               <option value="FrankRuehl">FrankRuehl</option>
               <option value="Arial">Arial</option>
               <option value="Times New Roman">Times New Roman</option>
+              <option value="Miriam">Miriam</option>
+              <option value="Narkisim">Narkisim</option>
             </select>
           </div>
           <div class="field">
@@ -1086,12 +1652,97 @@
 
   <script>
     (function () {
-      const STORAGE_KEY = "ohr_haksav_user_rules_v1";
+      const LEGACY_STORAGE_KEY = "ohr_haksav_user_rules_v1";
+      const PROFILES_STORAGE_KEY = "ohr_haksav_profiles_v2";
+      const ACTIVE_PROFILE_KEY = "ohr_haksav_active_profile_v2";
+      const THEME_STORAGE_KEY = "ohr_haksav_theme";
+      const UI_LANG_STORAGE_KEY = "ohr_haksav_ui_lang";
+      const DEFAULT_PROFILE = "Default";
+
       const MAX_PAGES = 20;
       const MAX_FILE_BYTES = 25 * 1024 * 1024;
+      const MAX_TOTAL_BYTES = 80 * 1024 * 1024;
       const ALLOWED_EXTS = [".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".pdf"];
+      const TORAH_CHIPS = ['בס"ד', 'רש"י', "תוס'", 'רמב"ם', "גמ'", 'עיי"ש', 'קמ"ל', 'נפק"מ', 'א"כ', 'עכ"ל'];
+
+      // Compact EN / HE UI translations
+      const I18N = {
+        en: {
+          brand_sub: "Hebrew handwriting transcription, proofreading & Word export in your browser",
+          all_tools: "← All Tools",
+          offline_prompt: "Need 100% offline use or 50+ page batches?",
+          offline_link: "Get the Windows Desktop App",
+          step1_title: "1. Attach Notebook Pages",
+          step1_sub: "Upload photos or PDFs (up to 20 pages per scan), rotate if sideways, and choose cleaning options.",
+          drop_hint: "Supports JPG, PNG, WebP, BMP, TIFF, and PDF (max 25 MB per file, 80 MB total)",
+          camera_hint: "On a phone or tablet?",
+          take_photo: "📷 Take Photo",
+          opt_lang: "🌐 OCR Language:",
+          opt_looseleaf: "Looseleaf Paper Cleaner",
+          opt_shadows: "Shadow & Lighting Cleaner",
+          opt_spread: "Split Two-Page Spread",
+          opt_beam: "High-Accuracy Mode",
+          opt_slower: "(slower)",
+          scan_pages: "⚡ Scan Pages",
+          clear_pages: "Clear Pages",
+          cancel_scan: "⏹ Cancel Scan",
+          upload_more: "➕ Upload More / Re-scan",
+          rules_short: "Rules",
+          step2_title: "2. Proofread, Teach & Export",
+          step2_sub: "Click any handwritten line on the left (or press F8 for uncertain lines) to jump cleanly to that line.",
+          export_docx: "📝 Export to Word (.docx)",
+          orig_page: "Original Page",
+          show_boxes: "Boxes",
+          copy_page: "📋 Copy",
+          copy_all: "📋 Copy All",
+          learn_as_rule: "Learn as rule",
+          editor_tip: "Dashed amber boxes mark uncertain lines · Press F8 to cycle · Ctrl+F to Find & Replace."
+        },
+        he: {
+          brand_sub: "תמלול כתב יד עברי, הגהה וייצוא לוורד ישירות בדפדפן",
+          all_tools: "← כל הכלים",
+          offline_prompt: "צריכים עבודה אופליין מלאה או סריקת 50+ עמודים?",
+          offline_link: "הורדת תוכנת Windows",
+          step1_title: "1. צירוף דפי מחברת",
+          step1_sub: "העלו תמונות או קבצי PDF (עד 20 עמודים לסריקה), סובבו בעת הצורך ובחרו אפשרויות ניקוי.",
+          drop_hint: "תומך ב-JPG, PNG, WebP, BMP, TIFF ו-PDF (עד 25MB לקובץ, 80MB סה\"כ)",
+          camera_hint: "בטלפון או בטאבלט?",
+          take_photo: "📷 צלם דף",
+          opt_lang: "🌐 שפת סריקה:",
+          opt_looseleaf: "ניקוי דף שורות וחורי קלסר",
+          opt_shadows: "ניקוי צללים ותאורה",
+          opt_spread: "פיצול כפולת עמודים (ימין-שמאל)",
+          opt_beam: "מצב דיוק גבוה",
+          opt_slower: "(איטי יותר)",
+          scan_pages: "⚡ סרוק עמודים",
+          clear_pages: "נקה רשימה",
+          cancel_scan: "⏹ בטל סריקה",
+          upload_more: "➕ העלה עוד / סרוק שוב",
+          rules_short: "כללים",
+          step2_title: "2. הגהה, לימוד כתב יד וייצוא",
+          step2_sub: "לחצו על שורה בתמונה (או F8 לשורות לא ודאיות) כדי לקפוץ ישירות לשורה בעורך.",
+          export_docx: "📝 ייצוא ל-Word (.docx)",
+          orig_page: "דף מקורי",
+          show_boxes: "מסגרות",
+          copy_page: "📋 העתק עמוד",
+          copy_all: "📋 העתק הכל",
+          learn_as_rule: "למד ככלל קבוע",
+          editor_tip: "מסגרות כתומות מקווקוות מסמנות שורות לבדיקה · F8 לדילוג · Ctrl+F לחיפוש והחלפה."
+        }
+      };
 
       // DOM elements
+      const themeToggleBtn = document.getElementById("themeToggleBtn");
+      const uiLangToggleBtn = document.getElementById("uiLangToggleBtn");
+
+      const uploadPanel = document.getElementById("uploadPanel");
+      const uploadSummaryBar = document.getElementById("uploadSummaryBar");
+      const uploadSummaryLabel = document.getElementById("uploadSummaryLabel");
+      const summaryCheckIcon = document.getElementById("summaryCheckIcon");
+      const summaryRulesBtn = document.getElementById("summaryRulesBtn");
+      const expandUploadBtn = document.getElementById("expandUploadBtn");
+      const uploadSetupArea = document.getElementById("uploadSetupArea");
+
       const dropzone = document.getElementById("dropzone");
       const fileInput = document.getElementById("fileInput");
       const cameraBtn = document.getElementById("cameraBtn");
@@ -1099,20 +1750,14 @@
       const queueGrid = document.getElementById("queueGrid");
       const scanBtn = document.getElementById("scanBtn");
       const clearQueueBtn = document.getElementById("clearQueueBtn");
+      const cancelScanBtn = document.getElementById("cancelScanBtn");
+
       const optLanguage = document.getElementById("optLanguage");
       const optLooseleaf = document.getElementById("optLooseleaf");
       const optShadows = document.getElementById("optShadows");
       const optSpread = document.getElementById("optSpread");
       const optBeam = document.getElementById("optBeam");
-      try {
-        const savedLang = localStorage.getItem("ohr_haksav_ocr_language");
-        if (savedLang && ["he", "he+en", "en"].includes(savedLang)) {
-          optLanguage.value = savedLang;
-        }
-        optLanguage.addEventListener("change", () => {
-          try { localStorage.setItem("ohr_haksav_ocr_language", optLanguage.value); } catch (_) {}
-        });
-      } catch (_) {}
+
       const progressWrap = document.getElementById("progressWrap");
       const progressStage = document.getElementById("progressStage");
       const progressPct = document.getElementById("progressPct");
@@ -1121,15 +1766,34 @@
 
       const studioPanel = document.getElementById("studioPanel");
       const pageTabs = document.getElementById("pageTabs");
+      const imagePane = document.getElementById("imagePane");
+      const toggleMobileImageBtn = document.getElementById("toggleMobileImageBtn");
       const imageViewport = document.getElementById("imageViewport");
       const imageStage = document.getElementById("imageStage");
       const studioImg = document.getElementById("studioImg");
       const overlaySvg = document.getElementById("overlaySvg");
+      const inkEnhanceBtn = document.getElementById("inkEnhanceBtn");
       const zoomOutBtn = document.getElementById("zoomOutBtn");
       const zoomFitBtn = document.getElementById("zoomFitBtn");
       const zoom100Btn = document.getElementById("zoom100Btn");
       const zoomInBtn = document.getElementById("zoomInBtn");
       const toggleBoxes = document.getElementById("toggleBoxes");
+
+      const editorPaneLabel = document.getElementById("editorPaneLabel");
+      const activeLinePill = document.getElementById("activeLinePill");
+      const uncertainJumpBtn = document.getElementById("uncertainJumpBtn");
+      const toggleFindBtn = document.getElementById("toggleFindBtn");
+      const findReplaceBar = document.getElementById("findReplaceBar");
+      const frFindInput = document.getElementById("frFindInput");
+      const frReplaceInput = document.getElementById("frReplaceInput");
+      const frMatchCount = document.getElementById("frMatchCount");
+      const frPrevBtn = document.getElementById("frPrevBtn");
+      const frNextBtn = document.getElementById("frNextBtn");
+      const frReplaceBtn = document.getElementById("frReplaceBtn");
+      const frReplaceAllBtn = document.getElementById("frReplaceAllBtn");
+      const frLearnRuleCb = document.getElementById("frLearnRuleCb");
+      const frCloseBtn = document.getElementById("frCloseBtn");
+      const torahChipsBar = document.getElementById("torahChipsBar");
 
       const pageTitleInput = document.getElementById("pageTitleInput");
       const editorTextarea = document.getElementById("editorTextarea");
@@ -1142,18 +1806,35 @@
 
       // Rules & Modals
       const openRulesBtn = document.getElementById("openRulesBtn");
+      const rulesBtnLabel = document.getElementById("rulesBtnLabel");
       const rulesCountBadge = document.getElementById("rulesCountBadge");
+
       const learnModalBackdrop = document.getElementById("learnModalBackdrop");
       const closeLearnModal = document.getElementById("closeLearnModal");
       const cancelLearnBtn = document.getElementById("cancelLearnBtn");
       const learnManageBtn = document.getElementById("learnManageBtn");
       const confirmLearnBtn = document.getElementById("confirmLearnBtn");
       const learnModalDesc = document.getElementById("learnModalDesc");
+      const learnControlsBar = document.getElementById("learnControlsBar");
+      const learnSelectAllBtn = document.getElementById("learnSelectAllBtn");
+      const learnDeselectAllBtn = document.getElementById("learnDeselectAllBtn");
+      const learnSelectedSummary = document.getElementById("learnSelectedSummary");
+      const learnColHeaders = document.getElementById("learnColHeaders");
       const learnPairsList = document.getElementById("learnPairsList");
+      const reapplyOtherWrap = document.getElementById("reapplyOtherWrap");
+      const reapplyOtherPagesCb = document.getElementById("reapplyOtherPagesCb");
+
+      const appliedFixesModalBackdrop = document.getElementById("appliedFixesModalBackdrop");
+      const closeAppliedFixesModal = document.getElementById("closeAppliedFixesModal");
+      const doneAppliedFixesBtn = document.getElementById("doneAppliedFixesBtn");
+      const appliedFixesList = document.getElementById("appliedFixesList");
 
       const rulesModalBackdrop = document.getElementById("rulesModalBackdrop");
       const closeRulesModal = document.getElementById("closeRulesModal");
       const doneRulesBtn = document.getElementById("doneRulesBtn");
+      const profileSelect = document.getElementById("profileSelect");
+      const newProfileBtn = document.getElementById("newProfileBtn");
+      const deleteProfileBtn = document.getElementById("deleteProfileBtn");
       const newRuleRaw = document.getElementById("newRuleRaw");
       const newRuleCorr = document.getElementById("newRuleCorr");
       const addManualRuleBtn = document.getElementById("addManualRuleBtn");
@@ -1177,23 +1858,88 @@
       const toastEl = document.getElementById("toastEl");
 
       // State
-      let queue = []; // { file, name, size, isPdf, thumbUrl, rotDeg }
-      let scannedPages = []; // { page_num, title, image_data_url, image_width, image_height, lines, text, initialText, corrections_applied }
+      let queue = [];
+      let scannedPages = [];
       let activePageIdx = 0;
       let activeLineIdx = -1;
-      let zoomMode = "fit"; // "fit" | number (percentage)
+      let zoomMode = "fit";
       let editorFontPx = 19;
+      let inkEnhanced = false;
       let isScanning = false;
+      let scanAbortController = null;
       let pendingLearnPairs = [];
+      let pendingLearnPageIndices = [];
       let toastTimer = null;
+      let uiLang = "en";
+      let currentFindIdx = -1;
+      let suppressBoxClickUntil = 0;
 
+      // Saved OCR language preference
+      try {
+        const savedLang = localStorage.getItem("ohr_haksav_ocr_language");
+        if (savedLang && ["he", "he+en", "en"].includes(savedLang)) {
+          optLanguage.value = savedLang;
+        }
+      } catch (_) {}
+
+      // Theme management
+      function syncThemeButton() {
+        const isDark = document.documentElement.dataset.theme === "dark";
+        themeToggleBtn.textContent = isDark ? "☀" : "🌙";
+        themeToggleBtn.title = isDark ? "Switch to Light Mode" : "Switch to Dark Mode";
+      }
+
+      themeToggleBtn.addEventListener("click", function () {
+        const nextDark = document.documentElement.dataset.theme !== "dark";
+        if (nextDark) {
+          document.documentElement.dataset.theme = "dark";
+        } else {
+          delete document.documentElement.dataset.theme;
+        }
+        try { localStorage.setItem(THEME_STORAGE_KEY, nextDark ? "dark" : "light"); } catch (_) {}
+        syncThemeButton();
+      });
+      syncThemeButton();
+
+      // EN / HE UI Language toggle
+      function applyUiLang(lang) {
+        uiLang = lang === "he" ? "he" : "en";
+        const dict = I18N[uiLang];
+        document.documentElement.lang = uiLang;
+        document.documentElement.dataset.uiLang = uiLang;
+        uiLangToggleBtn.textContent = uiLang === "he" ? "EN" : "עברית";
+        document.querySelectorAll("[data-i18n]").forEach(function (el) {
+          const key = el.getAttribute("data-i18n");
+          if (dict[key]) {
+            el.textContent = dict[key];
+          }
+        });
+        try { localStorage.setItem(UI_LANG_STORAGE_KEY, uiLang); } catch (_) {}
+        updateUploadSummaryBar();
+        updateRulesBadge();
+        applyEditorDirection(scannedPages[activePageIdx] ? scannedPages[activePageIdx].language_mode : optLanguage.value);
+        if (scannedPages.length) {
+          renderPageTabs();
+          updatePendingLearnUI();
+        }
+      }
+
+      uiLangToggleBtn.addEventListener("click", function () {
+        applyUiLang(uiLang === "en" ? "he" : "en");
+      });
+      try {
+        const savedUi = localStorage.getItem(UI_LANG_STORAGE_KEY);
+        if (savedUi === "he") applyUiLang("he");
+      } catch (_) {}
+
+      // Helpers
       function showToast(msg) {
         toastEl.textContent = msg;
         toastEl.classList.remove("hidden");
         if (toastTimer) clearTimeout(toastTimer);
         toastTimer = setTimeout(function () {
           toastEl.classList.add("hidden");
-        }, 3200);
+        }, 3400);
       }
 
       function formatBytes(bytes) {
@@ -1221,34 +1967,113 @@
         if (stage) progressStage.textContent = stage;
       }
 
-      // Browser-local rules management
-      function loadUserRules() {
+      function escapeRegExp(str) {
+        return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      }
+
+      function extractFilenameFromDisposition(headerVal, fallback) {
+        if (!headerVal) return fallback;
+        const utf8Match = /filename\*\s*=\s*UTF-8''([^;\r\n]+)/i.exec(headerVal);
+        if (utf8Match && utf8Match[1]) {
+          try {
+            const decoded = decodeURIComponent(utf8Match[1].trim());
+            if (decoded) return decoded;
+          } catch (_) {}
+        }
+        const quotedMatch = /filename\s*=\s*"([^"]+)"/i.exec(headerVal);
+        if (quotedMatch && quotedMatch[1]) return quotedMatch[1].trim();
+        const plainMatch = /filename\s*=\s*([^;\r\n]+)/i.exec(headerVal);
+        if (plainMatch && plainMatch[1]) return plainMatch[1].trim();
+        return fallback;
+      }
+
+      // Named Scribe Profiles in localStorage (with seamless migration from v1)
+      function loadProfilesStore() {
+        let store = null;
         try {
-          const raw = localStorage.getItem(STORAGE_KEY);
-          if (!raw) return [];
-          const parsed = JSON.parse(raw);
-          return Array.isArray(parsed) ? parsed : [];
-        } catch (e) {
-          return [];
+          const raw = localStorage.getItem(PROFILES_STORAGE_KEY);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              store = parsed;
+            }
+          }
+        } catch (_) {}
+
+        if (!store) {
+          let legacy = [];
+          try {
+            const oldRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
+            if (oldRaw) {
+              const p = JSON.parse(oldRaw);
+              if (Array.isArray(p)) legacy = p;
+            }
+          } catch (_) {}
+          store = {};
+          store[DEFAULT_PROFILE] = legacy;
+          saveProfilesStore(store);
+        }
+        if (!Array.isArray(store[DEFAULT_PROFILE])) {
+          store[DEFAULT_PROFILE] = [];
+        }
+        return store;
+      }
+
+      function saveProfilesStore(store) {
+        try {
+          localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(store));
+          if (Array.isArray(store[DEFAULT_PROFILE])) {
+            localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(store[DEFAULT_PROFILE]));
+          }
+        } catch (_) {
+          showToast("Warning: browser storage is full; rules kept for this session only.");
         }
       }
 
-      function saveUserRules(rules) {
+      function getActiveProfileName() {
+        const store = loadProfilesStore();
         try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(rules));
-        } catch (e) {
-          showToast("Warning: browser storage is full; rules kept for this session only.");
-        }
+          const saved = localStorage.getItem(ACTIVE_PROFILE_KEY);
+          if (saved && Array.isArray(store[saved])) return saved;
+        } catch (_) {}
+        return DEFAULT_PROFILE;
+      }
+
+      function setActiveProfileName(name) {
+        const store = loadProfilesStore();
+        if (!Array.isArray(store[name])) return;
+        try { localStorage.setItem(ACTIVE_PROFILE_KEY, name); } catch (_) {}
+        updateRulesBadge();
+      }
+
+      function loadUserRules() {
+        const store = loadProfilesStore();
+        const active = getActiveProfileName();
+        return Array.isArray(store[active]) ? store[active] : [];
+      }
+
+      function saveUserRules(rules) {
+        const store = loadProfilesStore();
+        const active = getActiveProfileName();
+        store[active] = Array.isArray(rules) ? rules : [];
+        saveProfilesStore(store);
         updateRulesBadge();
       }
 
       function updateRulesBadge() {
         const rules = loadUserRules();
         const activeCount = rules.filter(function (r) { return r && r.is_active !== false; }).length;
+        const prof = getActiveProfileName();
         rulesCountBadge.textContent = String(activeCount);
+        document.querySelectorAll(".rules-count-mirror").forEach(function (el) {
+          el.textContent = String(activeCount);
+        });
+        rulesBtnLabel.textContent = prof === DEFAULT_PROFILE
+          ? (uiLang === "he" ? "הכללים שלי" : "My Learned Rules")
+          : ((uiLang === "he" ? "פרופיל: " : "Profile: ") + prof);
       }
 
-      function upsertUserRules(pairs) {
+      function upsertUserRules(pairs, forceActiveValue) {
         const rules = loadUserRules();
         const byRaw = new Map();
         rules.forEach(function (r) {
@@ -1261,19 +2086,171 @@
           const raw = String(p.raw_text || "").trim();
           const corr = String(p.corrected_text || "").trim();
           if (!raw || !corr || raw === corr) return;
+          const activeFlag = typeof forceActiveValue === "boolean"
+            ? forceActiveValue
+            : (p.is_active !== false);
           const existing = byRaw.get(raw);
           if (existing) {
             existing.corrected_text = corr;
             existing.count = (existing.count || 1) + 1;
-            existing.is_active = true;
+            existing.is_active = activeFlag;
           } else {
-            byRaw.set(raw, { raw_text: raw, corrected_text: corr, count: 1, is_active: true });
+            byRaw.set(raw, { raw_text: raw, corrected_text: corr, count: 1, is_active: activeFlag });
           }
           added++;
         });
         saveUserRules(Array.from(byRaw.values()));
         return added;
       }
+
+      // Step 1 Collapse / Expand
+      function updateUploadSummaryBar() {
+        if (isScanning) {
+          summaryCheckIcon.textContent = "⏳";
+          uploadSummaryLabel.textContent = uiLang === "he"
+            ? ("סורק " + queue.length + " קבצים... (" + scannedPages.length + " הושלמו)")
+            : ("Scanning " + queue.length + " file(s)... (" + scannedPages.length + " ready)");
+        } else {
+          summaryCheckIcon.textContent = "✓";
+          uploadSummaryLabel.textContent = uiLang === "he"
+            ? (scannedPages.length + " עמודים נסרקו · מוכן להגהה")
+            : (scannedPages.length + " page" + (scannedPages.length === 1 ? "" : "s") + " scanned · Ready to proofread");
+        }
+      }
+
+      function setUploadCollapsed(collapsed) {
+        if (collapsed) {
+          uploadSetupArea.classList.add("hidden");
+          uploadSummaryBar.classList.remove("hidden");
+          uploadPanel.classList.add("compact-panel");
+          updateUploadSummaryBar();
+        } else {
+          uploadSetupArea.classList.remove("hidden");
+          uploadSummaryBar.classList.add("hidden");
+          uploadPanel.classList.remove("compact-panel");
+        }
+      }
+
+      expandUploadBtn.addEventListener("click", function () {
+        setUploadCollapsed(false);
+        uploadPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      summaryRulesBtn.addEventListener("click", openRulesModal);
+
+      // Dynamic Editor Direction
+      function applyEditorDirection(lang) {
+        const mode = lang || (optLanguage ? optLanguage.value : "he");
+        if (mode === "en") {
+          editorTextarea.dir = "ltr";
+          editorTextarea.style.textAlign = "left";
+          pageTitleInput.dir = "ltr";
+          pageTitleInput.style.textAlign = "left";
+          editorPaneLabel.textContent = uiLang === "he" ? "תמלול אנגלית (LTR)" : "English Transcription (LTR)";
+        } else if (mode === "he+en") {
+          editorTextarea.dir = "auto";
+          editorTextarea.style.textAlign = "start";
+          pageTitleInput.dir = "auto";
+          pageTitleInput.style.textAlign = "start";
+          editorPaneLabel.textContent = uiLang === "he" ? "תמלול דו-לשוני (אוטומטי)" : "Bilingual Transcription (Auto)";
+        } else {
+          editorTextarea.dir = "rtl";
+          editorTextarea.style.textAlign = "right";
+          pageTitleInput.dir = "rtl";
+          pageTitleInput.style.textAlign = "right";
+          editorPaneLabel.textContent = uiLang === "he" ? "תמלול עברית (RTL)" : "Hebrew Transcription (RTL)";
+        }
+      }
+
+      optLanguage.addEventListener("change", function () {
+        try { localStorage.setItem("ohr_haksav_ocr_language", optLanguage.value); } catch (_) {}
+        applyEditorDirection(optLanguage.value);
+      });
+      applyEditorDirection(optLanguage.value);
+
+      // Pending Edits Tracking
+      function isPageEdited(pg) {
+        return Boolean(pg && (pg.text || "") !== (pg.initialText || ""));
+      }
+
+      function getEditedPages() {
+        const out = [];
+        scannedPages.forEach(function (pg, idx) {
+          if (isPageEdited(pg)) out.push({ idx: idx, pg: pg });
+        });
+        return out;
+      }
+
+      function updatePendingLearnUI() {
+        const edited = getEditedPages();
+        if (edited.length > 0) {
+          learnBtn.textContent = uiLang === "he"
+            ? ("🎓 שמור ולמד (" + edited.length + " עמ')*")
+            : ("🎓 Save & Learn (" + edited.length + " page" + (edited.length === 1 ? "" : "s") + ")*");
+          learnBtn.classList.add("has-pending");
+        } else {
+          learnBtn.textContent = uiLang === "he" ? "🎓 שמור ולמד תיקונים" : "🎓 Save & Learn Mistakes";
+          learnBtn.classList.remove("has-pending");
+        }
+        // Refresh orange dots on page tabs cleanly without re-building everything
+        pageTabs.querySelectorAll(".page-tab").forEach(function (tabBtn) {
+          const idx = Number(tabBtn.dataset.pageIdx);
+          const pg = scannedPages[idx];
+          const existingDot = tabBtn.querySelector(".edited-dot");
+          const editedNow = isPageEdited(pg);
+          if (editedNow && !existingDot) {
+            const dot = document.createElement("span");
+            dot.className = "edited-dot";
+            dot.title = "Edited — click Save & Learn to teach these corrections";
+            tabBtn.appendChild(dot);
+          } else if (!editedNow && existingDot) {
+            existingDot.remove();
+          }
+        });
+      }
+
+      // Draft protection against accidental tab close
+      window.addEventListener("beforeunload", function (e) {
+        if (isScanning || getEditedPages().length > 0) {
+          e.preventDefault();
+          e.returnValue = "";
+        }
+      });
+
+      // Torah Quick-Insert Chip Bar
+      function insertAtCursor(str) {
+        editorTextarea.focus();
+        const start = editorTextarea.selectionStart || 0;
+        const end = editorTextarea.selectionEnd || 0;
+        let usedExec = false;
+        try {
+          if (document.queryCommandSupported && document.queryCommandSupported("insertText")) {
+            usedExec = document.execCommand("insertText", false, str);
+          }
+        } catch (_) {}
+        if (!usedExec) {
+          const val = editorTextarea.value;
+          editorTextarea.value = val.slice(0, start) + str + val.slice(end);
+          editorTextarea.setSelectionRange(start + str.length, start + str.length);
+        }
+        if (scannedPages[activePageIdx]) {
+          scannedPages[activePageIdx].text = editorTextarea.value;
+        }
+        updatePendingLearnUI();
+        syncLineFromCursor();
+        updateFindMatches();
+      }
+
+      TORAH_CHIPS.forEach(function (chipText) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "torah-chip";
+        b.textContent = chipText;
+        b.title = "Insert " + chipText;
+        b.addEventListener("click", function () {
+          insertAtCursor(chipText + " ");
+        });
+        torahChipsBar.appendChild(b);
+      });
 
       // Queue rendering
       function renderQueue() {
@@ -1324,7 +2301,7 @@
 
           const rotBtn = document.createElement("button");
           rotBtn.type = "button";
-          rotBtn.className = "btn btn-ghost btn-sm";
+          rotBtn.className = "btn btn-ghost btn-xs";
           rotBtn.textContent = "↻ 90°" + (item.rotDeg ? " (" + item.rotDeg + "°)" : "");
           rotBtn.disabled = isScanning;
           rotBtn.addEventListener("click", function () {
@@ -1334,7 +2311,7 @@
 
           const remBtn = document.createElement("button");
           remBtn.type = "button";
-          remBtn.className = "btn btn-danger-soft btn-sm";
+          remBtn.className = "btn btn-danger-soft btn-xs";
           remBtn.textContent = "×";
           remBtn.setAttribute("aria-label", "Remove " + item.name);
           remBtn.disabled = isScanning;
@@ -1359,6 +2336,7 @@
         if (!incoming.length) return;
         setStatus("");
         let skipped = [];
+        let totalBytes = queue.reduce(function (acc, q) { return acc + (q.size || 0); }, 0);
 
         for (const f of incoming) {
           if (queue.length >= MAX_PAGES) {
@@ -1375,6 +2353,11 @@
             skipped.push(f.name + " (exceeds 25 MB)");
             continue;
           }
+          if (totalBytes + f.size > MAX_TOTAL_BYTES) {
+            skipped.push(f.name + " (exceeds 80 MB total)");
+            continue;
+          }
+          totalBytes += f.size;
           const isPdf = lower.endsWith(".pdf");
           const thumbUrl = isPdf ? null : URL.createObjectURL(f);
           queue.push({
@@ -1429,17 +2412,125 @@
         setStatus("");
       });
 
-      // Studio rendering
-      function applyImageZoom() {
+      // Adaptive Low-Confidence Cutoff (Desktop parity)
+      function computeAdaptiveCutoff(lines) {
+        const confs = (lines || [])
+          .map(function (ln) { return typeof ln.confidence === "number" ? ln.confidence : 1.0; })
+          .filter(function (c) { return c > 0 && c <= 1.0; })
+          .sort(function (a, b) { return a - b; });
+        if (!confs.length) return 0.85;
+        const mid = Math.floor(confs.length / 2);
+        const median = confs.length % 2 === 1 ? confs[mid] : (confs[mid - 1] + confs[mid]) / 2;
+        return Math.min(0.945, Math.max(0.80, median - 0.02));
+      }
+
+      function getUncertainLineIndices(page) {
+        if (!page || !Array.isArray(page.lines) || !page.lines.length) return [];
+        const cutoff = computeAdaptiveCutoff(page.lines);
+        const out = [];
+        page.lines.forEach(function (ln, idx) {
+          if (typeof ln.confidence === "number" && ln.confidence < cutoff) {
+            out.push(idx);
+          }
+        });
+        return out;
+      }
+
+      function updateUncertainBadge() {
         const page = scannedPages[activePageIdx];
-        if (!page) return;
-        if (zoomMode === "fit") {
-          imageStage.style.width = "100%";
+        if (!page || !(page.lines && page.lines.length)) {
+          uncertainJumpBtn.classList.add("hidden");
+          return;
+        }
+        const uncertain = getUncertainLineIndices(page);
+        uncertainJumpBtn.classList.remove("hidden");
+        if (uncertain.length > 0) {
+          uncertainJumpBtn.className = "btn btn-amber-pill";
+          uncertainJumpBtn.disabled = false;
+          uncertainJumpBtn.textContent = "⚠ " + uncertain.length + " Uncertain (F8)";
         } else {
-          imageStage.style.width = zoomMode + "%";
+          uncertainJumpBtn.className = "btn btn-confident-pill";
+          uncertainJumpBtn.disabled = true;
+          uncertainJumpBtn.textContent = "✓ All Confident";
         }
       }
 
+      function jumpToNextUncertainLine() {
+        const page = scannedPages[activePageIdx];
+        if (!page) return;
+        const uncertain = getUncertainLineIndices(page);
+        if (!uncertain.length) {
+          showToast("No uncertain lines on this page.");
+          return;
+        }
+        let nextIdx = uncertain.find(function (i) { return i > activeLineIdx; });
+        if (typeof nextIdx !== "number") nextIdx = uncertain[0];
+        selectLineFromImage(nextIdx, true);
+      }
+
+      uncertainJumpBtn.addEventListener("click", jumpToNextUncertainLine);
+
+      // Studio Image Zoom, Ink Enhancer, Drag-to-Pan & Ctrl+Wheel
+      function applyImageZoom() {
+        const page = scannedPages[activePageIdx];
+        if (!page) return;
+        imageStage.style.width = zoomMode === "fit" ? "100%" : (zoomMode + "%");
+      }
+
+      inkEnhanceBtn.addEventListener("click", function () {
+        inkEnhanced = !inkEnhanced;
+        studioImg.classList.toggle("ink-enhanced", inkEnhanced);
+        inkEnhanceBtn.classList.toggle("active-toggle", inkEnhanced);
+      });
+
+      toggleMobileImageBtn.addEventListener("click", function () {
+        const collapsed = imagePane.classList.toggle("image-collapsed");
+        toggleMobileImageBtn.textContent = collapsed ? "Show Page Image" : "Hide Page Image";
+      });
+
+      imageViewport.addEventListener("wheel", function (e) {
+        if (!e.ctrlKey && !e.metaKey) return;
+        e.preventDefault();
+        const cur = zoomMode === "fit" ? 100 : zoomMode;
+        const delta = e.deltaY < 0 ? 15 : -15;
+        zoomMode = Math.max(50, Math.min(300, cur + delta));
+        applyImageZoom();
+      }, { passive: false });
+
+      // Drag-to-pan without breaking SVG box clicks
+      let panState = null;
+      imageViewport.addEventListener("mousedown", function (e) {
+        if (e.button !== 0) return;
+        panState = {
+          startX: e.clientX,
+          startY: e.clientY,
+          scrollLeft: imageViewport.scrollLeft,
+          scrollTop: imageViewport.scrollTop,
+          moved: false
+        };
+      });
+      window.addEventListener("mousemove", function (e) {
+        if (!panState) return;
+        const dx = e.clientX - panState.startX;
+        const dy = e.clientY - panState.startY;
+        if (!panState.moved && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) {
+          panState.moved = true;
+          imageViewport.classList.add("is-panning");
+        }
+        if (panState.moved) {
+          imageViewport.scrollLeft = panState.scrollLeft - dx;
+          imageViewport.scrollTop = panState.scrollTop - dy;
+        }
+      });
+      window.addEventListener("mouseup", function () {
+        if (panState && panState.moved) {
+          suppressBoxClickUntil = Date.now() + 140;
+        }
+        panState = null;
+        imageViewport.classList.remove("is-panning");
+      });
+
+      // SVG Line Overlay Rendering
       function renderOverlayBoxes() {
         overlaySvg.innerHTML = "";
         const page = scannedPages[activePageIdx];
@@ -1448,6 +2539,7 @@
           return;
         }
         overlaySvg.style.display = "block";
+        const cutoff = computeAdaptiveCutoff(page.lines || []);
         (page.lines || []).forEach(function (line, idx) {
           const nb = line.nbox;
           if (!nb || nb.w <= 0 || nb.h <= 0) return;
@@ -1458,13 +2550,22 @@
           rect.setAttribute("height", String(nb.h * 1000));
           rect.setAttribute("rx", "4");
           rect.setAttribute("vector-effect", "non-scaling-stroke");
+          const conf = typeof line.confidence === "number" ? line.confidence : 1.0;
+          const isLow = conf < cutoff;
           let cls = "line-box";
-          if (typeof line.confidence === "number" && line.confidence < 0.72) cls += " low-conf";
+          if (isLow) cls += " low-conf";
           if (idx === activeLineIdx) cls += " active";
           rect.setAttribute("class", cls);
           rect.dataset.lineIdx = String(idx);
+
+          const titleEl = document.createElementNS("http://www.w3.org/2000/svg", "title");
+          const pct = Math.round(conf * 100);
+          titleEl.textContent = "Line " + (idx + 1) + " · Confidence: " + pct + "%" + (isLow ? " (Uncertain — click to verify)" : "");
+          rect.appendChild(titleEl);
+
           rect.addEventListener("click", function () {
-            selectLineFromImage(idx);
+            if (Date.now() < suppressBoxClickUntil) return;
+            selectLineFromImage(idx, false);
           });
           overlaySvg.appendChild(rect);
         });
@@ -1483,20 +2584,37 @@
             }
           }
         });
+        const totalLines = editorTextarea.value ? editorTextarea.value.split("\n").length : 0;
+        if (activeLineIdx >= 0 && totalLines > 0) {
+          activeLinePill.textContent = "Line " + (activeLineIdx + 1) + " / " + totalLines;
+          activeLinePill.classList.remove("hidden");
+        } else {
+          activeLinePill.classList.add("hidden");
+        }
       }
 
-      function selectLineFromImage(lineIdx) {
+      function selectLineFromImage(lineIdx, scrollBoxIntoView) {
         activeLineIdx = lineIdx;
-        highlightActiveBox(false);
+        highlightActiveBox(Boolean(scrollBoxIntoView));
         const lines = editorTextarea.value.split("\n");
         if (lineIdx < 0 || lineIdx >= lines.length) return;
         let startPos = 0;
         for (let i = 0; i < lineIdx; i++) {
           startPos += lines[i].length + 1;
         }
-        const endPos = startPos + lines[lineIdx].length;
         editorTextarea.focus();
-        editorTextarea.setSelectionRange(startPos, endPos);
+        // Place cursor cleanly at line start (never select-all so keypress won't overwrite the line!)
+        editorTextarea.setSelectionRange(startPos, startPos);
+
+        // Scroll textarea smoothly to bring target line into view
+        const approxLinePx = editorFontPx * 1.75;
+        const targetScroll = Math.max(0, lineIdx * approxLinePx - editorTextarea.clientHeight * 0.35);
+        editorTextarea.scrollTop = targetScroll;
+
+        // Brief visual focus highlight
+        editorTextarea.classList.remove("line-jump-flash");
+        void editorTextarea.offsetWidth;
+        editorTextarea.classList.add("line-jump-flash");
       }
 
       function syncLineFromCursor() {
@@ -1508,13 +2626,23 @@
         }
       }
 
+      // Page Tabs & Clickable Applied Auto-Fixes Pill
       function renderPageTabs() {
         pageTabs.innerHTML = "";
         scannedPages.forEach(function (pg, idx) {
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "page-tab" + (idx === activePageIdx ? " active" : "");
-          btn.textContent = "Page " + (idx + 1);
+          btn.dataset.pageIdx = String(idx);
+          const lbl = document.createElement("span");
+          lbl.textContent = (uiLang === "he" ? "עמוד " : "Page ") + (idx + 1);
+          btn.appendChild(lbl);
+          if (isPageEdited(pg)) {
+            const dot = document.createElement("span");
+            dot.className = "edited-dot";
+            dot.title = "Edited — click Save & Learn to teach these corrections";
+            btn.appendChild(dot);
+          }
           btn.addEventListener("click", function () {
             selectPage(idx);
           });
@@ -1523,12 +2651,29 @@
 
         const active = scannedPages[activePageIdx];
         if (active) {
-          const stats = document.createElement("span");
-          stats.className = "page-stats";
+          const statsGroup = document.createElement("div");
+          statsGroup.className = "page-stats-group";
+
           const lineCount = (active.lines || []).length;
-          const corrCount = active.corrections_applied || 0;
-          stats.textContent = lineCount + " lines · " + corrCount + " auto-corrections applied";
-          pageTabs.appendChild(stats);
+          const lineStats = document.createElement("span");
+          lineStats.className = "page-stats-text";
+          lineStats.textContent = lineCount + (uiLang === "he" ? " שורות" : " lines");
+          statsGroup.appendChild(lineStats);
+
+          const fixCount = (active.appliedFixes && active.appliedFixes.length) || active.corrections_applied || 0;
+          const fixPill = document.createElement("button");
+          fixPill.type = "button";
+          fixPill.className = "autofix-pill";
+          if (fixCount > 0) {
+            fixPill.textContent = "✨ Applied " + fixCount + " auto-fix" + (fixCount === 1 ? "" : "es");
+            fixPill.title = "Click to inspect applied auto-fixes or disable & undo any rule";
+            fixPill.addEventListener("click", openAppliedFixesModal);
+          } else {
+            fixPill.textContent = "0 auto-fixes";
+            fixPill.disabled = true;
+          }
+          statsGroup.appendChild(fixPill);
+          pageTabs.appendChild(statsGroup);
         }
         copyAllBtn.classList.toggle("hidden", scannedPages.length <= 1);
       }
@@ -1539,12 +2684,18 @@
         activeLineIdx = -1;
         const pg = scannedPages[idx];
         studioImg.src = pg.image_data_url;
+        studioImg.classList.toggle("ink-enhanced", inkEnhanced);
         pageTitleInput.value = pg.title || ("עמוד " + (idx + 1));
         editorTextarea.value = pg.text || "";
         editorTextarea.style.fontSize = editorFontPx + "px";
+        applyEditorDirection(pg.language_mode || optLanguage.value);
         applyImageZoom();
         renderPageTabs();
         renderOverlayBoxes();
+        updateUncertainBadge();
+        updatePendingLearnUI();
+        activeLinePill.classList.add("hidden");
+        updateFindMatches();
       }
 
       pageTitleInput.addEventListener("input", function () {
@@ -1558,6 +2709,8 @@
           scannedPages[activePageIdx].text = editorTextarea.value;
         }
         syncLineFromCursor();
+        updatePendingLearnUI();
+        updateFindMatches();
       });
       editorTextarea.addEventListener("click", syncLineFromCursor);
       editorTextarea.addEventListener("keyup", syncLineFromCursor);
@@ -1570,7 +2723,7 @@
       });
       zoomInBtn.addEventListener("click", function () {
         const cur = zoomMode === "fit" ? 100 : zoomMode;
-        zoomMode = Math.min(250, cur + 25);
+        zoomMode = Math.min(300, cur + 25);
         applyImageZoom();
       });
       zoom100Btn.addEventListener("click", function () { zoomMode = 100; applyImageZoom(); });
@@ -1591,7 +2744,7 @@
         try {
           await navigator.clipboard.writeText(pg.text || "");
           showToast("Copied Page " + (activePageIdx + 1) + " to clipboard.");
-        } catch (e) {
+        } catch (_) {
           showToast("Select text and press Ctrl+C to copy.");
         }
       });
@@ -1604,8 +2757,220 @@
         try {
           await navigator.clipboard.writeText(combined);
           showToast("Copied all " + scannedPages.length + " pages to clipboard.");
-        } catch (e) {
+        } catch (_) {
           showToast("Copy failed; please copy from editor.");
+        }
+      });
+
+      // Inline Find & Replace (with Learn as Rule)
+      function getFindMatchPositions(query) {
+        if (!query) return [];
+        const hay = editorTextarea.value || "";
+        const positions = [];
+        let pos = 0;
+        while (pos <= hay.length) {
+          const found = hay.indexOf(query, pos);
+          if (found === -1) break;
+          positions.push(found);
+          pos = found + Math.max(1, query.length);
+        }
+        return positions;
+      }
+
+      function updateFindMatches() {
+        if (findReplaceBar.classList.contains("hidden")) return;
+        const q = frFindInput.value || "";
+        const matches = getFindMatchPositions(q);
+        if (!q || !matches.length) {
+          currentFindIdx = -1;
+          frMatchCount.textContent = "0 / 0";
+          return;
+        }
+        if (currentFindIdx < 0 || currentFindIdx >= matches.length) {
+          currentFindIdx = 0;
+        }
+        frMatchCount.textContent = (currentFindIdx + 1) + " / " + matches.length;
+      }
+
+      function focusFindMatch(step) {
+        const q = frFindInput.value || "";
+        const matches = getFindMatchPositions(q);
+        if (!matches.length) {
+          frMatchCount.textContent = "0 / 0";
+          return;
+        }
+        if (currentFindIdx < 0) {
+          currentFindIdx = step < 0 ? matches.length - 1 : 0;
+        } else {
+          currentFindIdx = (currentFindIdx + step + matches.length) % matches.length;
+        }
+        const start = matches[currentFindIdx];
+        editorTextarea.focus();
+        editorTextarea.setSelectionRange(start, start + q.length);
+        syncLineFromCursor();
+        frMatchCount.textContent = (currentFindIdx + 1) + " / " + matches.length;
+      }
+
+      function openFindReplace(focusReplace) {
+        findReplaceBar.classList.remove("hidden");
+        toggleFindBtn.classList.add("active-toggle");
+        // Pre-fill Find with selected editor text if non-empty and single-line
+        const selStart = editorTextarea.selectionStart || 0;
+        const selEnd = editorTextarea.selectionEnd || 0;
+        if (selEnd > selStart) {
+          const sel = editorTextarea.value.slice(selStart, selEnd);
+          if (sel && sel.indexOf("\n") === -1 && sel.length <= 80) {
+            frFindInput.value = sel;
+          }
+        }
+        updateFindMatches();
+        if (focusReplace) {
+          frReplaceInput.focus();
+          frReplaceInput.select();
+        } else {
+          frFindInput.focus();
+          frFindInput.select();
+        }
+      }
+
+      function closeFindReplace() {
+        findReplaceBar.classList.add("hidden");
+        toggleFindBtn.classList.remove("active-toggle");
+      }
+
+      toggleFindBtn.addEventListener("click", function () {
+        if (findReplaceBar.classList.contains("hidden")) {
+          openFindReplace(false);
+        } else {
+          closeFindReplace();
+        }
+      });
+      frCloseBtn.addEventListener("click", closeFindReplace);
+      frFindInput.addEventListener("input", function () {
+        currentFindIdx = -1;
+        updateFindMatches();
+      });
+      frFindInput.addEventListener("keydown", function (e) {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          focusFindMatch(e.shiftKey ? -1 : 1);
+        }
+      });
+      frNextBtn.addEventListener("click", function () { focusFindMatch(1); });
+      frPrevBtn.addEventListener("click", function () { focusFindMatch(-1); });
+
+      function maybeLearnFromFindReplace(findStr, replStr) {
+        if (!frLearnRuleCb.checked) return false;
+        const r = findStr.trim();
+        const c = replStr.trim();
+        if (!r || !c || r === c || r.length > 120 || c.length > 120) return false;
+        upsertUserRules([{ raw_text: r, corrected_text: c }], true);
+        return true;
+      }
+
+      frReplaceBtn.addEventListener("click", function () {
+        const q = frFindInput.value || "";
+        const repl = frReplaceInput.value || "";
+        if (!q) return;
+        const matches = getFindMatchPositions(q);
+        if (!matches.length) {
+          showToast("No match found.");
+          return;
+        }
+        const idx = currentFindIdx >= 0 && currentFindIdx < matches.length ? currentFindIdx : 0;
+        const pos = matches[idx];
+        const val = editorTextarea.value;
+        editorTextarea.value = val.slice(0, pos) + repl + val.slice(pos + q.length);
+        if (scannedPages[activePageIdx]) {
+          scannedPages[activePageIdx].text = editorTextarea.value;
+        }
+        editorTextarea.setSelectionRange(pos + repl.length, pos + repl.length);
+        const learned = maybeLearnFromFindReplace(q, repl);
+        updatePendingLearnUI();
+        updateFindMatches();
+        showToast(learned ? ("Replaced & learned rule: " + q.trim() + " → " + repl.trim()) : "Replaced 1 occurrence.");
+      });
+
+      frReplaceAllBtn.addEventListener("click", function () {
+        const q = frFindInput.value || "";
+        const repl = frReplaceInput.value || "";
+        if (!q) return;
+        const matches = getFindMatchPositions(q);
+        if (!matches.length) {
+          showToast("No matches found.");
+          return;
+        }
+        editorTextarea.value = editorTextarea.value.split(q).join(repl);
+        if (scannedPages[activePageIdx]) {
+          scannedPages[activePageIdx].text = editorTextarea.value;
+        }
+        const learned = maybeLearnFromFindReplace(q, repl);
+        updatePendingLearnUI();
+        updateFindMatches();
+        showToast(
+          "Replaced " + matches.length + " occurrence(s)" +
+          (learned ? " & learned rule!" : ".")
+        );
+      });
+
+      // Global Keyboard Shortcuts (F8, Ctrl+F, Ctrl+H, Escape)
+      function isAnyModalOpen() {
+        return !learnModalBackdrop.classList.contains("hidden") ||
+          !rulesModalBackdrop.classList.contains("hidden") ||
+          !exportModalBackdrop.classList.contains("hidden") ||
+          !appliedFixesModalBackdrop.classList.contains("hidden");
+      }
+
+      function closeAllModals() {
+        learnModalBackdrop.classList.add("hidden");
+        rulesModalBackdrop.classList.add("hidden");
+        exportModalBackdrop.classList.add("hidden");
+        appliedFixesModalBackdrop.classList.add("hidden");
+      }
+
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") {
+          if (isAnyModalOpen()) {
+            closeAllModals();
+            return;
+          }
+          if (!findReplaceBar.classList.contains("hidden")) {
+            closeFindReplace();
+            return;
+          }
+        }
+        if (e.key === "F8" && !studioPanel.classList.contains("hidden") && !isAnyModalOpen()) {
+          e.preventDefault();
+          jumpToNextUncertainLine();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && !studioPanel.classList.contains("hidden") && !isAnyModalOpen()) {
+          const k = (e.key || "").toLowerCase();
+          if (k === "f") {
+            e.preventDefault();
+            openFindReplace(false);
+          } else if (k === "h") {
+            e.preventDefault();
+            openFindReplace(true);
+          }
+        }
+      });
+
+      // Backdrop click closes all modals
+      [learnModalBackdrop, rulesModalBackdrop, exportModalBackdrop, appliedFixesModalBackdrop].forEach(function (backdrop) {
+        backdrop.addEventListener("click", function (e) {
+          if (e.target === backdrop) {
+            backdrop.classList.add("hidden");
+          }
+        });
+      });
+
+      // Cancel Scan Button
+      cancelScanBtn.addEventListener("click", function () {
+        if (scanAbortController) {
+          cancelScanBtn.disabled = true;
+          cancelScanBtn.textContent = "Cancelling...";
+          scanAbortController.abort();
         }
       });
 
@@ -1614,12 +2979,19 @@
         if (isScanning || queue.length === 0) return;
 
         isScanning = true;
+        scanAbortController = new AbortController();
+        cancelScanBtn.disabled = false;
+        cancelScanBtn.textContent = uiLang === "he" ? "⏹ בטל סריקה" : "⏹ Cancel Scan";
+        cancelScanBtn.classList.remove("hidden");
         renderQueue();
         setStatus("");
         setProgress(3, "Uploading pages...");
         scannedPages = [];
         activePageIdx = 0;
         studioPanel.classList.add("hidden");
+        setUploadCollapsed(true);
+
+        let scrolledToStudio = false;
 
         try {
           const fd = new FormData();
@@ -1636,13 +3008,17 @@
           fd.append("auto_orient", "true");
           fd.append("user_rules", JSON.stringify(loadUserRules()));
 
-          const res = await fetch("/api/ocr/scan-stream", { method: "POST", body: fd });
+          const res = await fetch("/api/ocr/scan-stream", {
+            method: "POST",
+            body: fd,
+            signal: scanAbortController.signal
+          });
           if (!res.ok) {
             let msg = "Scan failed (" + res.status + ")";
             try {
               const errJson = await res.json();
               if (errJson && errJson.detail) msg = errJson.detail;
-            } catch (e) {}
+            } catch (_) {}
             throw new Error(msg);
           }
 
@@ -1658,20 +3034,39 @@
             if (ev.type === "progress") {
               setProgress(ev.pct, ev.stage);
             } else if (ev.type === "page_result") {
+              const appliedFlat = [];
+              (ev.lines || []).forEach(function (ln) {
+                if (Array.isArray(ln.applied)) {
+                  ln.applied.forEach(function (pair) {
+                    if (Array.isArray(pair) && pair.length >= 2) {
+                      appliedFlat.push([String(pair[0]), String(pair[1])]);
+                    }
+                  });
+                }
+              });
+
               scannedPages.push({
                 page_num: ev.page_num || (scannedPages.length + 1),
                 title: ev.title || ("עמוד " + (scannedPages.length + 1)),
+                language_mode: ev.language_mode || (optLanguage ? optLanguage.value : "he"),
                 image_data_url: ev.image_data_url,
                 image_width: ev.image_width,
                 image_height: ev.image_height,
                 lines: ev.lines || [],
                 text: ev.full_text || "",
                 initialText: ev.full_text || "",
-                corrections_applied: ev.corrections_applied || 0
+                raw_text: ev.raw_text || "",
+                corrections_applied: ev.corrections_applied || appliedFlat.length,
+                appliedFixes: appliedFlat
               });
               studioPanel.classList.remove("hidden");
+              updateUploadSummaryBar();
               if (scannedPages.length === 1) {
                 selectPage(0);
+                if (!scrolledToStudio) {
+                  scrolledToStudio = true;
+                  studioPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+                }
               } else {
                 renderPageTabs();
               }
@@ -1701,54 +3096,302 @@
           }
         } catch (err) {
           progressWrap.classList.add("hidden");
-          setStatus(err && err.message ? err.message : "Scan failed", "error");
+          if (err && err.name === "AbortError") {
+            setStatus(
+              scannedPages.length > 0
+                ? ("Scan cancelled. " + scannedPages.length + " scanned page(s) are ready below.")
+                : "Scan cancelled.",
+              ""
+            );
+            if (scannedPages.length === 0) setUploadCollapsed(false);
+          } else {
+            setStatus(err && err.message ? err.message : "Scan failed", "error");
+            if (scannedPages.length === 0) setUploadCollapsed(false);
+          }
         } finally {
           isScanning = false;
+          scanAbortController = null;
+          cancelScanBtn.classList.add("hidden");
           renderQueue();
+          if (scannedPages.length > 0) {
+            updateUploadSummaryBar();
+          }
         }
       });
 
-      // Save & Learn Mistakes modal
-      learnBtn.addEventListener("click", async function () {
+      // Fast server-side rule re-application helper
+      async function reapplyRulesToPages(pageItems, langMode) {
+        const res = await fetch("/api/ocr/reapply-rules", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            pages: pageItems,
+            user_rules: loadUserRules(),
+            language_mode: langMode || (optLanguage ? optLanguage.value : "he")
+          })
+        });
+        if (!res.ok) throw new Error("Failed to re-apply rules");
+        return await res.json();
+      }
+
+      // Applied Auto-Fixes Inspector Modal + 1-Click Disable & Undo
+      function openAppliedFixesModal() {
         const pg = scannedPages[activePageIdx];
         if (!pg) return;
+        renderAppliedFixesList();
+        appliedFixesModalBackdrop.classList.remove("hidden");
+      }
+
+      function renderAppliedFixesList() {
+        const pg = scannedPages[activePageIdx];
+        appliedFixesList.innerHTML = "";
+        const fixes = (pg && Array.isArray(pg.appliedFixes)) ? pg.appliedFixes : [];
+        if (!fixes.length) {
+          const empty = document.createElement("p");
+          empty.style.color = "var(--text-muted)";
+          empty.style.textAlign = "center";
+          empty.textContent = "No active auto-fixes on this page.";
+          appliedFixesList.appendChild(empty);
+          return;
+        }
+
+        const grouped = new Map();
+        fixes.forEach(function (pair) {
+          const raw = String(pair[0] || "");
+          const corr = String(pair[1] || "");
+          if (!raw || !corr) return;
+          const key = raw + "\u0000" + corr;
+          const prev = grouped.get(key);
+          if (prev) {
+            prev.count++;
+          } else {
+            grouped.set(key, { raw: raw, corr: corr, count: 1 });
+          }
+        });
+
+        grouped.forEach(function (item) {
+          const row = document.createElement("div");
+          row.className = "autofix-row";
+
+          const rawBox = document.createElement("div");
+          rawBox.className = "autofix-token";
+          rawBox.dir = "auto";
+          rawBox.textContent = item.raw;
+
+          const arrow = document.createElement("span");
+          arrow.className = "rule-arrow";
+          arrow.textContent = "→";
+
+          const corrBox = document.createElement("div");
+          corrBox.className = "autofix-token";
+          corrBox.dir = "auto";
+          corrBox.textContent = item.corr + (item.count > 1 ? (" (×" + item.count + ")") : "");
+
+          const undoBtn = document.createElement("button");
+          undoBtn.type = "button";
+          undoBtn.className = "btn btn-danger-soft btn-xs";
+          undoBtn.textContent = "Disable & Undo";
+          undoBtn.addEventListener("click", async function () {
+            undoBtn.disabled = true;
+            try {
+              // Persist inactive override (even disables built-in defaults via web/rules.py!)
+              upsertUserRules([{ raw_text: item.raw, corrected_text: item.corr }], false);
+
+              const hadManualEdits = isPageEdited(pg);
+              if (!hadManualEdits && pg.raw_text) {
+                const data = await reapplyRulesToPages(
+                  [{ page_index: activePageIdx, raw_text: pg.raw_text, text: pg.text }],
+                  pg.language_mode
+                );
+                const updated = data && data.pages && data.pages[0];
+                if (updated) {
+                  pg.text = updated.text;
+                  pg.initialText = updated.text;
+                  pg.appliedFixes = Array.isArray(updated.applied) ? updated.applied : [];
+                  pg.corrections_applied = updated.corrections_applied || pg.appliedFixes.length;
+                }
+              } else {
+                // Preserve user's manual edits while cleanly reverting this specific token
+                const tokRe = new RegExp(
+                  "(?<![\\u0590-\\u05FFA-Za-z0-9'\"])" + escapeRegExp(item.corr) + "(?![\\u0590-\\u05FFA-Za-z0-9'\"])",
+                  "g"
+                );
+                pg.text = (pg.text || "").replace(tokRe, item.raw);
+                pg.appliedFixes = (pg.appliedFixes || []).filter(function (p) {
+                  return !(p[0] === item.raw && p[1] === item.corr);
+                });
+                pg.corrections_applied = pg.appliedFixes.length;
+              }
+
+              editorTextarea.value = pg.text;
+              renderPageTabs();
+              updatePendingLearnUI();
+              renderAppliedFixesList();
+              showToast("Disabled rule & undid '" + item.raw + " → " + item.corr + "'.");
+            } catch (_) {
+              showToast("Could not undo auto-fix.");
+              undoBtn.disabled = false;
+            }
+          });
+
+          row.appendChild(rawBox);
+          row.appendChild(arrow);
+          row.appendChild(corrBox);
+          row.appendChild(undoBtn);
+          appliedFixesList.appendChild(row);
+        });
+      }
+
+      closeAppliedFixesModal.addEventListener("click", function () { appliedFixesModalBackdrop.classList.add("hidden"); });
+      doneAppliedFixesBtn.addEventListener("click", function () { appliedFixesModalBackdrop.classList.add("hidden"); });
+
+      // Save & Learn Mistakes Modal (Multi-page extraction + inline editing + Re-apply)
+      function updateLearnSelectedSummary() {
+        const cbs = Array.from(learnPairsList.querySelectorAll("input[type='checkbox']"));
+        const checked = cbs.filter(function (c) { return c.checked; }).length;
+        learnSelectedSummary.textContent = checked + " of " + cbs.length + " selected";
+        confirmLearnBtn.disabled = checked === 0;
+      }
+
+      learnSelectAllBtn.addEventListener("click", function () {
+        learnPairsList.querySelectorAll("input[type='checkbox']").forEach(function (cb) { cb.checked = true; });
+        updateLearnSelectedSummary();
+      });
+
+      learnDeselectAllBtn.addEventListener("click", function () {
+        learnPairsList.querySelectorAll("input[type='checkbox']").forEach(function (cb) { cb.checked = false; });
+        updateLearnSelectedSummary();
+      });
+
+      learnBtn.addEventListener("click", async function () {
+        if (!scannedPages.length) return;
+        const editedList = getEditedPages();
+        const targetPages = editedList.length > 0
+          ? editedList
+          : [{ idx: activePageIdx, pg: scannedPages[activePageIdx] }];
+
         learnBtn.disabled = true;
         try {
-          const res = await fetch("/api/ocr/extract-rules", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              raw_text: pg.initialText || "",
-              corrected_text: pg.text || ""
+          const responses = await Promise.all(
+            targetPages.map(async function (entry) {
+              const res = await fetch("/api/ocr/extract-rules", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  raw_text: entry.pg.initialText || "",
+                  corrected_text: entry.pg.text || ""
+                })
+              });
+              const data = await res.json();
+              return {
+                pageIdx: entry.idx,
+                pageNum: entry.idx + 1,
+                pageTitle: entry.pg.title || ("Page " + (entry.idx + 1)),
+                pairs: (data && Array.isArray(data.pairs)) ? data.pairs : []
+              };
             })
-          });
-          const data = await res.json();
-          pendingLearnPairs = (data && Array.isArray(data.pairs)) ? data.pairs : [];
-          learnPairsList.innerHTML = "";
+          );
 
+          const dedup = new Map();
+          pendingLearnPairs = [];
+          pendingLearnPageIndices = targetPages.map(function (e) { return e.idx; });
+
+          responses.forEach(function (resp) {
+            resp.pairs.forEach(function (pair) {
+              const key = pair.raw_text + "\u0000" + pair.corrected_text;
+              const pageLabel = "Page " + resp.pageNum + (resp.pageTitle ? (" · " + resp.pageTitle) : "");
+              if (dedup.has(key)) {
+                const existing = dedup.get(key);
+                if (existing.pages.indexOf(pageLabel) === -1) existing.pages.push(pageLabel);
+              } else {
+                const item = {
+                  raw_text: pair.raw_text,
+                  corrected_text: pair.corrected_text,
+                  context: pair.context || "",
+                  pages: [pageLabel]
+                };
+                dedup.set(key, item);
+                pendingLearnPairs.push(item);
+              }
+            });
+          });
+
+          learnPairsList.innerHTML = "";
           if (pendingLearnPairs.length === 0) {
-            learnModalDesc.textContent = "No word replacements detected yet between the scanned text and your current edits. Edit any misread Hebrew word in the editor first, or click 'Manage Rules' to add a rule manually.";
+            learnModalDesc.textContent = "No word replacements detected yet across your edited pages. Edit any misread word in the editor first, or click 'Manage Rules' to add a rule manually.";
+            learnControlsBar.classList.add("hidden");
+            learnColHeaders.classList.add("hidden");
+            reapplyOtherWrap.classList.add("hidden");
             confirmLearnBtn.disabled = true;
           } else {
-            learnModalDesc.textContent = "Select the corrections you want Ohr HaKsav to remember for future scans in this browser:";
-            confirmLearnBtn.disabled = false;
+            learnModalDesc.textContent = "Found " + pendingLearnPairs.length + " correction(s) across " + targetPages.length + " edited page(s). You can fine-tune any word before saving to profile '" + getActiveProfileName() + "':";
+            learnControlsBar.classList.remove("hidden");
+            learnColHeaders.classList.remove("hidden");
+            reapplyOtherWrap.classList.toggle("hidden", scannedPages.length <= 1);
+            reapplyOtherPagesCb.checked = true;
+
             pendingLearnPairs.forEach(function (pair, idx) {
-              const row = document.createElement("label");
-              row.className = "rule-pair-row";
+              const card = document.createElement("div");
+              card.className = "rule-pair-card";
+              card.dataset.pairIdx = String(idx);
+
+              const inputsRow = document.createElement("div");
+              inputsRow.className = "rule-pair-inputs";
+
               const cb = document.createElement("input");
               cb.type = "checkbox";
               cb.checked = true;
-              cb.dataset.pairIdx = String(idx);
-              const txt = document.createElement("span");
-              txt.className = "rule-pair-text";
-              txt.textContent = pair.raw_text + "  ←  " + pair.corrected_text;
-              row.appendChild(cb);
-              row.appendChild(txt);
-              learnPairsList.appendChild(row);
+              cb.style.width = "16px";
+              cb.style.height = "16px";
+              cb.addEventListener("change", updateLearnSelectedSummary);
+
+              const rawInput = document.createElement("input");
+              rawInput.type = "text";
+              rawInput.className = "learn-raw-input";
+              rawInput.dir = "auto";
+              rawInput.value = pair.raw_text;
+              rawInput.setAttribute("aria-label", "OCR Read");
+
+              const arrow = document.createElement("span");
+              arrow.className = "rule-arrow";
+              arrow.textContent = "→";
+
+              const corrInput = document.createElement("input");
+              corrInput.type = "text";
+              corrInput.className = "learn-corr-input";
+              corrInput.dir = "auto";
+              corrInput.value = pair.corrected_text;
+              corrInput.setAttribute("aria-label", "Your Fix");
+
+              inputsRow.appendChild(cb);
+              inputsRow.appendChild(rawInput);
+              inputsRow.appendChild(arrow);
+              inputsRow.appendChild(corrInput);
+              card.appendChild(inputsRow);
+
+              const metaRow = document.createElement("div");
+              metaRow.className = "rule-pair-meta";
+              pair.pages.forEach(function (pLbl) {
+                const badge = document.createElement("span");
+                badge.className = "page-badge-sm";
+                badge.textContent = pLbl;
+                metaRow.appendChild(badge);
+              });
+              if (pair.context) {
+                const ctx = document.createElement("span");
+                ctx.className = "context-snippet";
+                ctx.dir = "auto";
+                ctx.textContent = "“" + pair.context + "”";
+                ctx.title = pair.context;
+                metaRow.appendChild(ctx);
+              }
+              card.appendChild(metaRow);
+              learnPairsList.appendChild(card);
             });
+            updateLearnSelectedSummary();
           }
           learnModalBackdrop.classList.remove("hidden");
-        } catch (e) {
+        } catch (_) {
           showToast("Failed to extract rules from edits.");
         } finally {
           learnBtn.disabled = false;
@@ -1763,25 +3406,141 @@
         openRulesModal();
       });
 
-      confirmLearnBtn.addEventListener("click", function () {
+      confirmLearnBtn.addEventListener("click", async function () {
         const checked = [];
-        learnPairsList.querySelectorAll("input[type='checkbox']").forEach(function (cb) {
-          if (cb.checked) {
-            const pair = pendingLearnPairs[Number(cb.dataset.pairIdx)];
-            if (pair) checked.push(pair);
+        learnPairsList.querySelectorAll(".rule-pair-card").forEach(function (card) {
+          const cb = card.querySelector("input[type='checkbox']");
+          if (!cb || !cb.checked) return;
+          const rawVal = (card.querySelector(".learn-raw-input").value || "").trim();
+          const corrVal = (card.querySelector(".learn-corr-input").value || "").trim();
+          if (rawVal && corrVal && rawVal !== corrVal) {
+            checked.push({ raw_text: rawVal, corrected_text: corrVal });
           }
         });
-        if (checked.length > 0) {
-          const count = upsertUserRules(checked);
-          if (scannedPages[activePageIdx]) {
-            scannedPages[activePageIdx].initialText = scannedPages[activePageIdx].text;
-          }
-          showToast("Learned " + count + " rule(s) in your browser!");
+
+        if (checked.length === 0) {
+          closeLearn();
+          return;
         }
-        closeLearn();
+
+        confirmLearnBtn.disabled = true;
+        try {
+          const count = upsertUserRules(checked, true);
+          // Mark edited pages that contributed to this learning pass as saved
+          pendingLearnPageIndices.forEach(function (pIdx) {
+            if (scannedPages[pIdx]) {
+              scannedPages[pIdx].initialText = scannedPages[pIdx].text;
+            }
+          });
+
+          let updatedOtherCount = 0;
+          if (reapplyOtherPagesCb.checked && scannedPages.length > 1) {
+            const editedSet = new Set(pendingLearnPageIndices);
+            const otherPagesPayload = [];
+            scannedPages.forEach(function (pg, idx) {
+              if (!editedSet.has(idx)) {
+                otherPagesPayload.push({
+                  page_index: idx,
+                  raw_text: isPageEdited(pg) ? "" : (pg.raw_text || pg.text || ""),
+                  text: pg.text || ""
+                });
+              }
+            });
+
+            if (otherPagesPayload.length > 0) {
+              const data = await reapplyRulesToPages(otherPagesPayload, optLanguage.value);
+              (data.pages || []).forEach(function (resPg) {
+                const pg = scannedPages[resPg.page_index];
+                if (!pg) return;
+                const wasEdited = isPageEdited(pg);
+                if (resPg.changed) {
+                  pg.text = resPg.text;
+                  if (!wasEdited) pg.initialText = resPg.text;
+                  updatedOtherCount++;
+                }
+                if (Array.isArray(resPg.applied)) {
+                  pg.appliedFixes = resPg.applied;
+                  pg.corrections_applied = resPg.corrections_applied || resPg.applied.length;
+                }
+              });
+              if (scannedPages[activePageIdx]) {
+                editorTextarea.value = scannedPages[activePageIdx].text || "";
+              }
+            }
+          }
+
+          renderPageTabs();
+          updatePendingLearnUI();
+          closeLearn();
+          showToast(
+            updatedOtherCount > 0
+              ? ("Learned " + count + " rule(s) & updated " + updatedOtherCount + " other page(s)!")
+              : ("Learned " + count + " rule(s) in profile '" + getActiveProfileName() + "'!")
+          );
+        } catch (_) {
+          showToast("Saved rules, but could not re-apply to other pages.");
+          closeLearn();
+        } finally {
+          confirmLearnBtn.disabled = false;
+        }
       });
 
-      // Manage Rules modal
+      // Manage Rules & Scribe Profiles Modal
+      function renderProfileSelector() {
+        const store = loadProfilesStore();
+        const active = getActiveProfileName();
+        profileSelect.innerHTML = "";
+        Object.keys(store).forEach(function (name) {
+          const opt = document.createElement("option");
+          opt.value = name;
+          const count = Array.isArray(store[name]) ? store[name].length : 0;
+          opt.textContent = name + " (" + count + ")";
+          if (name === active) opt.selected = true;
+          profileSelect.appendChild(opt);
+        });
+        deleteProfileBtn.disabled = (active === DEFAULT_PROFILE);
+      }
+
+      profileSelect.addEventListener("change", function () {
+        setActiveProfileName(profileSelect.value);
+        renderProfileSelector();
+        renderRulesTable();
+        showToast("Switched to profile '" + profileSelect.value + "'.");
+      });
+
+      newProfileBtn.addEventListener("click", function () {
+        const rawName = window.prompt("Enter a name for the new scribe/writer profile (e.g. 'Rabbi Cohen', 'Bava Kama'):");
+        const name = (rawName || "").trim().slice(0, 48);
+        if (!name) return;
+        const store = loadProfilesStore();
+        if (store[name]) {
+          setActiveProfileName(name);
+          renderProfileSelector();
+          renderRulesTable();
+          showToast("Switched to existing profile '" + name + "'.");
+          return;
+        }
+        store[name] = [];
+        saveProfilesStore(store);
+        setActiveProfileName(name);
+        renderProfileSelector();
+        renderRulesTable();
+        showToast("Created profile '" + name + "'.");
+      });
+
+      deleteProfileBtn.addEventListener("click", function () {
+        const active = getActiveProfileName();
+        if (active === DEFAULT_PROFILE) return;
+        if (!window.confirm("Delete scribe profile '" + active + "' and all its rules?")) return;
+        const store = loadProfilesStore();
+        delete store[active];
+        saveProfilesStore(store);
+        setActiveProfileName(DEFAULT_PROFILE);
+        renderProfileSelector();
+        renderRulesTable();
+        showToast("Deleted profile '" + active + "'.");
+      });
+
       function renderRulesTable() {
         const filter = (rulesSearchInput.value || "").trim().toLowerCase();
         const rules = loadUserRules();
@@ -1800,7 +3559,7 @@
           td.style.color = "var(--text-muted)";
           td.style.padding = "18px";
           td.textContent = rules.length === 0
-            ? "No personal rules saved yet. Built-in Yeshiva abbreviations are already active automatically."
+            ? "No personal rules saved in this profile yet. Built-in Yeshiva abbreviations are already active automatically."
             : "No matching rules found.";
           tr.appendChild(td);
           rulesTableBody.appendChild(tr);
@@ -1818,6 +3577,12 @@
           const tdCorr = document.createElement("td");
           tdCorr.className = "he";
           tdCorr.textContent = rule.corrected_text;
+          if (rule.is_active === false) {
+            const tag = document.createElement("span");
+            tag.className = "disabled-tag";
+            tag.textContent = "Disabled";
+            tdCorr.appendChild(tag);
+          }
 
           const tdActive = document.createElement("td");
           const cb = document.createElement("input");
@@ -1828,6 +3593,8 @@
             if (all[origIdx]) {
               all[origIdx].is_active = cb.checked;
               saveUserRules(all);
+              renderProfileSelector();
+              renderRulesTable();
             }
           });
           tdActive.appendChild(cb);
@@ -1835,12 +3602,13 @@
           const tdAct = document.createElement("td");
           const delBtn = document.createElement("button");
           delBtn.type = "button";
-          delBtn.className = "btn btn-danger-soft btn-sm";
+          delBtn.className = "btn btn-danger-soft btn-xs";
           delBtn.textContent = "Delete";
           delBtn.addEventListener("click", function () {
             const all = loadUserRules();
             all.splice(origIdx, 1);
             saveUserRules(all);
+            renderProfileSelector();
             renderRulesTable();
           });
           tdAct.appendChild(delBtn);
@@ -1854,6 +3622,7 @@
       }
 
       function openRulesModal() {
+        renderProfileSelector();
         renderRulesTable();
         rulesModalBackdrop.classList.remove("hidden");
       }
@@ -1871,20 +3640,22 @@
           showToast("Enter both the misread word and its different correction.");
           return;
         }
-        upsertUserRules([{ raw_text: raw, corrected_text: corr }]);
+        upsertUserRules([{ raw_text: raw, corrected_text: corr }], true);
         newRuleRaw.value = "";
         newRuleCorr.value = "";
+        renderProfileSelector();
         renderRulesTable();
         showToast("Rule added.");
       });
 
       exportRulesBtn.addEventListener("click", function () {
         const rules = loadUserRules();
+        const profSlug = getActiveProfileName().replace(/[^A-Za-z0-9_-]+/g, "_") || "Default";
         const blob = new Blob([JSON.stringify(rules, null, 2)], { type: "application/json;charset=utf-8" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = "OhrHaKsav_Rules.json";
+        a.download = "OhrHaKsav_Rules_" + profSlug + ".json";
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -1901,17 +3672,19 @@
           const parsed = JSON.parse(text);
           if (!Array.isArray(parsed)) throw new Error("Invalid JSON array");
           const count = upsertUserRules(parsed);
+          renderProfileSelector();
           renderRulesTable();
-          showToast("Imported " + count + " rule(s).");
-        } catch (e) {
+          showToast("Imported " + count + " rule(s) into '" + getActiveProfileName() + "'.");
+        } catch (_) {
           showToast("Could not import JSON rules file.");
         }
       });
 
       clearAllRulesBtn.addEventListener("click", function () {
         if (!loadUserRules().length) return;
-        if (!window.confirm("Remove all browser-saved rules?")) return;
+        if (!window.confirm("Remove all saved rules in profile '" + getActiveProfileName() + "'?")) return;
         saveUserRules([]);
+        renderProfileSelector();
         renderRulesTable();
       });
 
@@ -1950,18 +3723,27 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(payload)
           });
-          if (!res.ok) throw new Error("Export failed (" + res.status + ")");
+          if (!res.ok) {
+            let msg = "Export failed (" + res.status + ")";
+            try {
+              const errJson = await res.json();
+              if (errJson && errJson.detail) msg = errJson.detail;
+            } catch (_) {}
+            throw new Error(msg);
+          }
+          const disposition = res.headers.get("Content-Disposition") || "";
+          const filename = extractFilenameFromDisposition(disposition, "OhrHaKsav_Notes.docx");
           const blob = await res.blob();
           const url = URL.createObjectURL(blob);
           const a = document.createElement("a");
           a.href = url;
-          a.download = "OhrHaKsav_Notes.docx";
+          a.download = filename;
           document.body.appendChild(a);
           a.click();
           a.remove();
           URL.revokeObjectURL(url);
           closeExport();
-          showToast("Word document downloaded.");
+          showToast("Downloaded " + filename);
         } catch (e) {
           showToast(e && e.message ? e.message : "Failed to export Word document.");
         } finally {

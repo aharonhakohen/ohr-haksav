@@ -1,26 +1,28 @@
 # -*- coding: utf-8 -*-
 """
 Ohr HaKsav - Modern Splash Screen
-Displays the 3D logo, version details, and initial engine loading progress.
+Displays the 3D logo, dynamic version details, and initial engine loading progress.
 Guaranteed to center precisely on the active monitor.
 """
 
 import os
-import sys
 from PyQt6.QtWidgets import (
-    QSplashScreen, QWidget, QVBoxLayout, QLabel, 
-    QProgressBar, QGraphicsDropShadowEffect, QApplication
+    QSplashScreen, QWidget, QVBoxLayout, QLabel,
+    QProgressBar, QGraphicsDropShadowEffect
 )
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QPixmap, QColor, QFont, QGuiApplication, QCursor
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QPixmap, QColor, QGuiApplication, QCursor
+
+from core.resources import get_resource_path, get_app_version
+
 
 class ModernSplashScreen(QSplashScreen):
     def __init__(self):
         super().__init__()
         self.setWindowFlags(
-            Qt.WindowType.SplashScreen | 
-            Qt.WindowType.FramelessWindowHint | 
-            Qt.WindowType.WindowStaysOnTopHint
+            Qt.WindowType.SplashScreen
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self._init_ui()
@@ -47,7 +49,7 @@ class ModernSplashScreen(QSplashScreen):
                 background-color: #181825;
                 border: 2px solid #313244;
                 border-radius: 16px;
-                color: #cdd6f4;
+                color: #e6eaf8;
                 font-family: 'Segoe UI', 'David', sans-serif;
             }
         """)
@@ -65,16 +67,12 @@ class ModernSplashScreen(QSplashScreen):
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         # 3D Logo Image
-        base_dir = getattr(sys, '_MEIPASS', os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        logo_path = os.path.join(base_dir, "assets", "ohr_haksav.png")
-        if not os.path.exists(logo_path):
-            logo_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "ohr_haksav.png")
-
+        logo_path = get_resource_path(os.path.join("assets", "ohr_haksav.png"))
         self.lbl_logo = QLabel()
         if os.path.exists(logo_path):
             pix = QPixmap(logo_path).scaled(
-                260, 260, 
-                Qt.AspectRatioMode.KeepAspectRatio, 
+                260, 260,
+                Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation
             )
             self.lbl_logo.setPixmap(pix)
@@ -84,19 +82,20 @@ class ModernSplashScreen(QSplashScreen):
 
         # Title
         lbl_title = QLabel("Ohr HaKsav  •  אור הכתב")
-        lbl_title.setStyleSheet("font-size: 22px; font-weight: bold; color: #89b4fa; border: none; background: transparent;")
+        lbl_title.setStyleSheet("font-size: 22px; font-weight: bold; color: #93c5fd; border: none; background: transparent;")
         lbl_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(lbl_title)
 
         # Subtitle
         lbl_sub = QLabel("Offline Torah Notes & Hebrew Handwriting OCR Studio")
-        lbl_sub.setStyleSheet("font-size: 12px; color: #a6adc8; border: none; background: transparent;")
+        lbl_sub.setStyleSheet("font-size: 12px; color: #b4bcd4; border: none; background: transparent;")
         lbl_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(lbl_sub)
 
-        # Version badge
-        lbl_ver = QLabel("Version 1.4.4  •  100% Offline Edition")
-        lbl_ver.setStyleSheet("font-size: 11px; font-weight: 600; color: #a6e3a1; border: none; background: transparent;")
+        # Dynamic Version badge
+        ver_str = get_app_version()
+        lbl_ver = QLabel(f"Version {ver_str}  •  100% Offline Edition")
+        lbl_ver.setStyleSheet("font-size: 11px; font-weight: 600; color: #6ee7b7; border: none; background: transparent;")
         lbl_ver.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(lbl_ver)
 
@@ -123,7 +122,7 @@ class ModernSplashScreen(QSplashScreen):
 
         # Status text
         self.lbl_status = QLabel("Initializing offline Hebrew handwriting OCR engine...")
-        self.lbl_status.setStyleSheet("font-size: 11px; color: #9399b2; border: none; background: transparent;")
+        self.lbl_status.setStyleSheet("font-size: 11px; color: #b4bcd4; border: none; background: transparent;")
         self.lbl_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.lbl_status)
 

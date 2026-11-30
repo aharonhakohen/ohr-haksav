@@ -23,3 +23,5 @@ USER_GUIDE.md
 CONTRIBUTING.md
 LICENSE
 !model_assets/mishkefet-v1.pt
+!model_assets/trocr-small-handwritten/
+!model_assets/trocr-small-handwritten/**

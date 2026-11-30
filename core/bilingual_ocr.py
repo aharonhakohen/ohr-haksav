@@ -14,6 +14,7 @@ Combines:
 
 from __future__ import annotations
 
+import json
 import os
 import pickle
 import re
@@ -26,6 +27,8 @@ import numpy as np
 import torch
 from PIL import Image
 
+from core.resources import get_app_data_dir
+
 # Valid OCR language modes
 VALID_LANGUAGE_MODES = ("he", "he+en", "en")
 DEFAULT_ENGLISH_MODEL_ID = "microsoft/trocr-small-handwritten"
@@ -33,7 +36,66 @@ ENGLISH_MODEL_DIRNAME = "trocr-small-handwritten"
 
 _HEBREW_CHAR_RE = re.compile(r"[\u0590-\u05FF]")
 _LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
+_ALNUM_EN_RE = re.compile(r"[A-Za-z0-9]")
 _HEBREW_PREFIXES = ("ב", "ה", "ו", "כ", "ל", "מ", "ש")
+_HEBREW_FINALS = frozenset("ךםןףץ")
+_GERSHAYIM_VALID_RE = re.compile(r'^[\u05D0-\u05EA]{1,5}"[\u05D0-\u05EA]$')
+_GERESH_VALID_RE = re.compile(r"^[\u05D0-\u05EA]{2,6}'$")
+
+# Curated valid 2-letter Hebrew / Aramaic / Torah words
+_VALID_2_LETTER_HEBREW = frozenset({
+    "של", "על", "את", "עם", "או", "גם", "לא", "זה", "כל", "כי", "אך", "זו", "עד",
+    "הם", "יש", "אל", "בן", "בו", "פי", "כך", "שם", "אם", "אף", "רק", "לו", "בה",
+    "כן", "תל", "הן", "מן", "אז", "בי", "לי", "לך", "מי", "מה", "פה", "יד", "לב",
+    "כח", "אש", "אב", "אח", "בת", "רב", "דף", "שן", "חם", "קר", "חג", "גג", "גן",
+    "דג", "דם", "דת", "זך", "זר", "חד", "חי", "חן", "טל", "טף", "ים", "כד", "כף",
+    "לח", "מר", "מת", "נר", "נס", "סף", "סל", "עז", "עץ", "ער", "פח", "פן", "פת",
+    "צד", "צו", "צל", "צץ", "קב", "קץ", "קל", "קן", "קש", "רע", "רץ", "רש", "שד",
+    "שה", "שי", "שק", "שר", "תא", "תם", "תף", "תו", "הא", "דא", "נא", "נו", "די",
+    "בר", "מר", "גז", "גל", "דל", "הר", "זז", "זן", "חץ", "טס", "סב", "עט", "עף",
+    "פז", "פס", "צר", "קו", "קל", "רך", "רם", "שב", "שך", "שם", "שר", "תת",
+})
+
+# Curated Torah, rabbinic, and common Hebrew abbreviations (normalized to ASCII ' and ")
+_KNOWN_HEBREW_ABBREVIATIONS = frozenset({
+    'בס"ד', 'בע"ה', 'אי"ה', 'ב"ה', 'רש"י', 'רמב"ם', 'רמב"ן', 'ראב"ד', 'הראב"ד',
+    'רי"ף', 'רא"ש', 'רשב"א', 'רשב"ם', 'ריטב"א', 'ר"ן', 'ר"ת', 'מהר"ם', 'מהרש"א',
+    'מהרש"ל', 'מהר"ל', 'מהרי"ל', 'מהרי"ט', 'ח"נ', 'נ"ש', 'נפק"מ', 'קמ"ל', 'סד"א',
+    'דסד"א', 'לפי"ז', 'ברה"ר', 'ברה"י', 'משא"כ', 'א"כ', 'אי"כ', 'עיי"ש', 'עי"ש',
+    'עכ"ד', 'עכ"ל', 'מנ"ל', 'ת"ר', 'י"ל', 'צ"ל', 'צ"ב', 'צ"ע', 'ממ"נ', 'פנ"י',
+    'הנצי"ב', 'הגרש"פ', 'הגרי"ז', 'הגר"א', 'הגר"ח', 'גר"א', 'חז"ל', 'ב"ק', 'ב"מ',
+    'ב"ב', 'ב"י', 'שו"ע', 'ש"ך', 'ט"ז', 'מג"א', 'מ"ב', 'רמ"א', 'ב"ח', 'א"ח',
+    'יו"ד', 'חו"מ', 'אה"ע', 'או"ח', 'ס"ק', 'ד"ה', 'א"א', 'א"ל', 'א"ר', 'אר"י',
+    'ב"ד', 'ב"ש', 'ביהמ"ק', 'ביה"כ', 'בנ"י', 'בע"כ', 'בע"מ', 'בעל"פ', 'בפ"ע',
+    'בפ"ק', 'בר"פ', 'ג"כ', 'ד"א', 'ד"ת', 'ה"א', 'ה"ה', 'ה"מ', 'ה"נ', 'ה"ק',
+    'הקב"ה', 'נימוק"י', 'הנימוק"י', 'פ"ק', 'פ"ב', 'פ"ג', 'פ"ד', 'ס"א', 'ס"ב',
+    'ס"ג', 'ר"פ', 'ר"ה', 'ר"ח', 'יו"ט', 'יוה"כ', 'ת"ח', 'ת"ת', 'ק"ו', 'ק"ש',
+    'ש"ס', 'ש"ץ', 'תנ"ך', 'חו"ל', 'א"י', 'ע"ש', 'ע"ז', 'ע"פ', 'ע"י', 'ע"ג',
+    'ע"מ', 'ע"ד', 'ל"א', 'ל"ש', 'מ"מ', 'מ"ד', 'מ"ס', 'מ"ט', 'נ"מ', 'ס"ל',
+    'ס"ס', 'כ"א', 'כ"כ', 'כ"מ', 'כ"ע', 'כ"ש', 'אע"פ', 'אעפ"י', 'אע"ג', 'עכ"פ',
+    'מכ"מ', 'בד"כ', 'לפ"ז', 'לח"א', 'שליט"א', 'זצ"ל', 'ז"ל', 'ע"ה', 'הי"ד',
+    'נ"י', 'ת"ל', 'ח"ו', 'ר"ל', 'ל"ע', 'דו"ק', 'וק"ל', 'אכמ"ל', 'א"ש', 'את"ל',
+    'למ"ד', 'כמ"ד', 'המ"ד', 'הנ"ל', 'כנ"ל', 'לע"ד', 'לענ"ד', 'י"א', 'איכ"ל',
+    'א"צ', 'ל"צ', 'ב"נ', 'י"ט', 'חוה"מ', 'מוצ"ש', 'ער"ש', 'בע"ש', 'י"ג', 'כ"ד',
+    'תרי"ג', 'צה"ל', 'ארה"ב', 'ח"כ', 'מנכ"ל', 'ש"ח', 'ד"ר', 'עו"ד', 'רו"ח',
+    # Geresh abbreviations
+    "תוס'", "גמ'", "מתנ'", "מתני'", "וכו'", "וגו'", "פר'", "סי'", "עמ'", "מס'",
+    "לכאו'", "אפ'", "אפי'", "שמ'", "בר'", "שמו'", "ויק'", "במד'", "דב'", "תה'",
+    "מש'", "ישע'", "ירמ'", "יחז'", "שבו'", "כתו'", "קיד'", "סנה'", "גיט'", "חול'",
+    "יבמ'", "נד'", "פסח'", "עירו'", "סוכ'", "ביצ'", "מגי'", "תענ'", "חגי'", "זבח'",
+    "מנח'", "בכור'", "ערכ'", "תמור'", "כרית'", "מעיל'", "יומ'", "מקו'", "טומ'", "טהר'",
+})
+
+# Common English dotted abbreviations & citation forms
+_COMMON_ENGLISH_ABBREVS = frozenset({
+    "e.g", "e.g.", "i.e", "i.e.", "cf", "cf.", "dr", "dr.", "mr", "mr.", "mrs", "mrs.",
+    "ms", "ms.", "jr", "jr.", "sr", "sr.", "st", "st.", "p", "p.", "pp", "pp.",
+    "vs", "vs.", "v", "v.", "ch", "ch.", "sec", "sec.", "vol", "vol.", "no", "no.",
+    "etc", "etc.", "ed", "ed.", "trans", "trans.", "fig", "fig.", "ref", "ref.",
+    "b.k", "b.k.", "b.m", "b.m.", "b.b", "b.b.", "s.a", "s.a.", "o.c", "o.c.",
+    "y.d", "y.d.", "c.m", "c.m.", "e.h", "e.h.", "d.h", "d.h.", "r", "r.",
+    "a.m", "a.m.", "p.m", "p.m.", "u.s", "u.s.", "u.s.a", "u.s.a.",
+})
 
 # Compact high-frequency English & Torah-transliteration word set for fast offline lexicon scoring
 _COMMON_ENGLISH_WORDS = frozenset({
@@ -94,14 +156,50 @@ def normalize_language_mode(mode: Optional[str]) -> str:
     return "he"
 
 
+def _is_strict_offline() -> bool:
+    """Returns True if air-gapped / strict offline mode is enabled via env var or ui_settings.json."""
+    if os.environ.get("OHR_HAKSAV_OFFLINE_ONLY", "").strip().lower() in ("1", "true", "yes"):
+        return True
+    try:
+        cfg_path = os.path.join(get_app_data_dir(), "ui_settings.json")
+        if os.path.isfile(cfg_path):
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            if bool(cfg.get("strict_offline_mode", False)):
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _is_valid_trocr_dir(d: Optional[str]) -> bool:
+    """Checks whether `d` directly contains all required offline TrOCR model files."""
+    if not d or not os.path.isdir(d):
+        return False
+    return (
+        os.path.isfile(os.path.join(d, "config.json"))
+        and os.path.isfile(os.path.join(d, "sentencepiece.bpe.model"))
+        and (
+            os.path.isfile(os.path.join(d, "model.safetensors"))
+            or os.path.isfile(os.path.join(d, "pytorch_model.bin"))
+        )
+    )
+
+
 def resolve_english_model_dir(base_model_dir: Optional[str] = None) -> str:
-    """Finds the local offline TrOCR English model directory."""
+    """Finds the local offline TrOCR English model directory (supporting direct custom folders)."""
     env_dir = os.environ.get("OHR_HAKSAV_ENGLISH_MODEL_DIR")
-    if env_dir and os.path.exists(os.path.join(env_dir, "config.json")):
+    if env_dir and (_is_valid_trocr_dir(env_dir) or os.path.isfile(os.path.join(env_dir, "config.json"))):
         return env_dir
 
     candidates: List[str] = []
     if base_model_dir:
+        # Support passing the model directory directly even if its basename isn't 'trocr-small-handwritten'
+        if _is_valid_trocr_dir(base_model_dir) or (
+            os.path.isfile(os.path.join(base_model_dir, "config.json"))
+            and os.path.isfile(os.path.join(base_model_dir, "sentencepiece.bpe.model"))
+        ):
+            return base_model_dir
         candidates.append(os.path.join(base_model_dir, ENGLISH_MODEL_DIRNAME))
 
     if getattr(sys, "frozen", False):
@@ -115,22 +213,20 @@ def resolve_english_model_dir(base_model_dir: Optional[str] = None) -> str:
     ])
 
     for cand in candidates:
-        if os.path.exists(os.path.join(cand, "config.json")):
+        if _is_valid_trocr_dir(cand) or os.path.isfile(os.path.join(cand, "config.json")):
             return cand
     return candidates[0]
 
 
 def english_model_exists(base_model_dir: Optional[str] = None) -> bool:
     """Returns True if the local offline English TrOCR model files are present."""
-    d = resolve_english_model_dir(base_model_dir)
-    return (
-        os.path.isfile(os.path.join(d, "config.json"))
-        and os.path.isfile(os.path.join(d, "sentencepiece.bpe.model"))
-        and (
-            os.path.isfile(os.path.join(d, "model.safetensors"))
-            or os.path.isfile(os.path.join(d, "pytorch_model.bin"))
+    if base_model_dir:
+        return (
+            _is_valid_trocr_dir(base_model_dir)
+            or _is_valid_trocr_dir(os.path.join(base_model_dir, ENGLISH_MODEL_DIRNAME))
         )
-    )
+    d = resolve_english_model_dir()
+    return _is_valid_trocr_dir(d)
 
 
 class HebrewLexicon:
@@ -168,30 +264,107 @@ class HebrewLexicon:
                     pass
         self._counts = {}
 
+    def _is_valid_two_letter(self, word: str) -> bool:
+        if len(word) != 2:
+            return False
+        if word in _VALID_2_LETTER_HEBREW:
+            return True
+        if self._counts and self._counts.get(word, 0) >= 200:
+            return True
+        return False
+
+    def _matches_known_abbrev(self, norm_clean: str) -> bool:
+        if norm_clean in _KNOWN_HEBREW_ABBREVIATIONS:
+            return True
+        if len(norm_clean) >= 4 and norm_clean[0] in _HEBREW_PREFIXES:
+            if norm_clean[1:] in _KNOWN_HEBREW_ABBREVIATIONS:
+                return True
+        if len(norm_clean) >= 5 and norm_clean[0] == "ו" and norm_clean[1] in _HEBREW_PREFIXES:
+            if norm_clean[2:] in _KNOWN_HEBREW_ABBREVIATIONS:
+                return True
+        return False
+
+    def is_common_word(self, word: str, min_count: int = 20) -> bool:
+        """Returns True if `word` is a genuinely common Hebrew word (used by cursive-swap safety guard)."""
+        self._ensure_loaded()
+        if not word or not self._counts:
+            return False
+        letters_only = "".join(_HEBREW_CHAR_RE.findall(word))
+        if len(letters_only) < 2:
+            return False
+        if any(ch in _HEBREW_FINALS for ch in letters_only[:-1]):
+            return False
+        if self._counts.get(letters_only, 0) >= min_count:
+            return True
+        if len(letters_only) >= 4 and letters_only[0] in _HEBREW_PREFIXES:
+            if self._counts.get(letters_only[1:], 0) >= min_count:
+                return True
+        return False
+
     def is_valid_word(self, token: str) -> bool:
-        """Checks if a Hebrew token (or stripped prefix / abbreviation) is a known Hebrew word."""
+        """Checks if a Hebrew token (or stripped prefix / valid Torah abbreviation) is a known Hebrew word."""
         self._ensure_loaded()
         clean = token.strip(".,:;!?()[]{}-–—/\\|")
         if not clean:
             return False
-        # Hebrew acronyms / abbreviations with geresh or gershayim (e.g. רש"י, תוס', נפק"מ)
-        if ("'" in clean or '"' in clean) and _HEBREW_CHAR_RE.search(clean):
-            letters_only = "".join(_HEBREW_CHAR_RE.findall(clean))
-            if 2 <= len(letters_only) <= 6:
-                return True
-        letters_only = "".join(_HEBREW_CHAR_RE.findall(clean))
-        if not letters_only:
+
+        # Normalize Unicode Hebrew geresh/gershayim to ASCII ' / "
+        norm_clean = clean.replace("״", '"').replace("׳", "'")
+        letters_only = "".join(_HEBREW_CHAR_RE.findall(norm_clean))
+        if len(letters_only) < 2:
+            # Never treat 1-letter tokens (or isolated final forms) as valid Hebrew words
             return False
+
+        # Reject any illegal mid-word final letter form (ך, ם, ן, ף, ץ)
+        if any(ch in _HEBREW_FINALS for ch in letters_only[:-1]):
+            return False
+
+        # Handle geresh / gershayim abbreviations with strict structural + lexicon validation
+        if '"' in norm_clean or "'" in norm_clean:
+            if '"' in norm_clean:
+                # Gershayim must appear strictly once before the final Hebrew letter
+                if not _GERSHAYIM_VALID_RE.match(norm_clean):
+                    return False
+                if self._matches_known_abbrev(norm_clean):
+                    return True
+                # Only accept non-curated gershayim acronyms if the underlying letters are genuinely attested
+                if self._counts and self._counts.get(letters_only, 0) >= 10:
+                    return True
+                return False
+
+            # Geresh (') handling
+            if self._matches_known_abbrev(norm_clean):
+                return True
+            if self._counts and self._counts.get(norm_clean, 0) >= 5:
+                return True
+            if _GERESH_VALID_RE.match(norm_clean) and self._counts:
+                if self._counts.get(letters_only, 0) >= 25:
+                    return True
+            return False
+
+        # Pure 2-letter tokens require curated set OR high frequency (>= 200)
+        if len(letters_only) == 2:
+            return self._is_valid_two_letter(letters_only)
+
+        # Words of length >= 3
         if not self._counts:
-            return len(letters_only) >= 2
+            return True
         if self._counts.get(letters_only, 0) >= 3:
             return True
         # Check stripping common single-letter Hebrew prefixes (ב, ה, ו, כ, ל, מ, ש)
-        if len(letters_only) >= 3 and letters_only[0] in _HEBREW_PREFIXES:
-            if self._counts.get(letters_only[1:], 0) >= 5:
+        if letters_only[0] in _HEBREW_PREFIXES:
+            stem = letters_only[1:]
+            if len(stem) == 2:
+                if self._is_valid_two_letter(stem):
+                    return True
+            elif self._counts.get(stem, 0) >= 5:
                 return True
         if len(letters_only) >= 4 and letters_only[0] == "ו" and letters_only[1] in _HEBREW_PREFIXES:
-            if self._counts.get(letters_only[2:], 0) >= 5:
+            stem2 = letters_only[2:]
+            if len(stem2) == 2:
+                if self._is_valid_two_letter(stem2):
+                    return True
+            elif self._counts.get(stem2, 0) >= 5:
                 return True
         return False
 
@@ -200,6 +373,8 @@ def _preprocess_trocr_image(img: Image.Image) -> torch.Tensor:
     """
     Pure-PIL preprocessing for TrOCR-small (384x384 RGB normalized to [-1, 1]).
     Avoids requiring torchvision in lightweight CPU/Docker/PyInstaller builds.
+    Pads narrow single-word crops horizontally with paper-colored white margin before
+    the 384x384 resize so letters do not stretch horizontally.
     """
     im = img.convert("RGB")
     # Tightly crop excessive blank margins so small text fills the 384x384 input cleanly
@@ -217,6 +392,17 @@ def _preprocess_trocr_image(img: Image.Image) -> torch.Tensor:
         if (x2 - x1) >= 8 and (y2 - y1) >= 8:
             im = im.crop((x1, y1, x2, y2))
 
+    # Pad narrow single-word / short crops horizontally so TrOCR's 384x384 square resize
+    # does not stretch characters far wider than training line aspect ratios.
+    cw, ch = im.size
+    min_target_w = int(round(ch * 4.0))
+    if ch > 0 and cw < min_target_w:
+        bg_fill = int(np.clip(round(bg), 225, 255))
+        canvas = Image.new("RGB", (min_target_w, ch), (bg_fill, bg_fill, bg_fill))
+        x_off = (min_target_w - cw) // 2
+        canvas.paste(im, (x_off, 0))
+        im = canvas
+
     im = im.resize((384, 384), Image.BICUBIC)
     arr = np.asarray(im, dtype=np.float32) / 255.0
     arr = (arr - 0.5) / 0.5
@@ -233,11 +419,14 @@ class EnglishRecognizer:
         self,
         model_dir: Optional[str] = None,
         device: Optional[str] = None,
-        allow_download: bool = True,
+        allow_download: Optional[bool] = None,
     ):
         self.model_dir = model_dir or resolve_english_model_dir()
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
-        self.allow_download = allow_download
+        if allow_download is None:
+            self.allow_download = not _is_strict_offline()
+        else:
+            self.allow_download = bool(allow_download)
         self._model = None
         self._sp = None
         self._is_loaded = False
@@ -258,9 +447,10 @@ class EnglishRecognizer:
                 "Install them with: pip install transformers sentencepiece"
             ) from exc
 
-        local_ready = english_model_exists(os.path.dirname(self.model_dir))
-        if not local_ready and not os.path.isfile(os.path.join(self.model_dir, "config.json")):
-            if not self.allow_download:
+        local_ready = _is_valid_trocr_dir(self.model_dir)
+        if not local_ready:
+            effective_allow_download = self.allow_download and not _is_strict_offline()
+            if not effective_allow_download:
                 raise FileNotFoundError(
                     f"Offline English OCR model not found at: {self.model_dir}. "
                     f"Run 'python scripts/download_model.py --english' to download it."
@@ -311,6 +501,7 @@ class EnglishRecognizer:
             out = self._model.generate(
                 batch_px,
                 max_new_tokens=max_new_tokens,
+                use_cache=True,
                 output_scores=True,
                 return_dict_in_generate=True,
             )
@@ -360,11 +551,34 @@ def score_hebrew_hypothesis(text: str, confidence: float, lexicon: HebrewLexicon
     return score, valid_ratio
 
 
+def _clean_english_output(text: str, conf: float) -> Tuple[str, float]:
+    """Filters blank or hallucinated punctuation-only outputs from TrOCR."""
+    stripped = (text or "").strip()
+    if not stripped:
+        return "", 0.0
+    if not _ALNUM_EN_RE.search(stripped):
+        return "", 0.0
+    return stripped, conf
+
+
 def _is_plausible_english_token(token: str) -> Tuple[bool, bool]:
     """
     Returns (is_known_word, is_plausible_english_or_number).
+    Recognizes standard dotted abbreviations (e.g., cf., Dr., Mr., Mrs., p., pp., vs., ch., B.K., B.M., B.B.).
     """
-    clean = token.strip(".,:;!?()[]{}\"'/-–—")
+    clean_keep_dots = token.strip(",:;!?()[]{}\"'/-–—")
+    if not clean_keep_dots:
+        return False, False
+
+    lower_dots = clean_keep_dots.lower()
+    if lower_dots in _COMMON_ENGLISH_ABBREVS or lower_dots.rstrip(".") in _COMMON_ENGLISH_ABBREVS:
+        return True, True
+
+    # General dotted initialisms like "B.K.", "S.A.", "A.B."
+    if "." in clean_keep_dots and re.fullmatch(r"(?:[A-Za-z]\.){1,4}[A-Za-z]?", clean_keep_dots):
+        return False, True
+
+    clean = clean_keep_dots.strip(".")
     if not clean:
         return False, False
     # Numbers / daf citations like "24a", "12b", "123", "3.14"
@@ -391,7 +605,7 @@ def score_english_hypothesis(text: str, confidence: float) -> Tuple[float, float
     Returns (composite_score, plausible_ratio).
     """
     stripped = text.strip()
-    if not stripped:
+    if not stripped or not _ALNUM_EN_RE.search(stripped):
         return 0.0, 0.0
 
     tokens = [tok for tok in re.split(r"\s+", stripped) if tok]
@@ -410,13 +624,18 @@ def score_english_hypothesis(text: str, confidence: float) -> Tuple[float, float
     known_ratio = known_hits / float(len(tokens))
     plausible_ratio = plausible_hits / float(len(tokens))
     lex_score = 0.60 * plausible_ratio + 0.40 * known_ratio
-    score = 0.58 * confidence + 0.42 * lex_score
+    # Gate lexicon bonus when TrOCR acoustic confidence is very low (< 0.50) so
+    # hallucinated English stop-words on Hebrew ink (e.g. "of the" at 0.12 conf) never beat Hebrew.
+    lex_gate = min(1.0, max(0.0, confidence) / 0.50)
+    score = 0.58 * confidence + 0.42 * lex_gate * lex_score
     return score, plausible_ratio
 
 
 def split_line_into_word_crops(line_img: Image.Image) -> List[Tuple[int, int, Image.Image]]:
     """
     Splits a single line image horizontally into word/span crops using vertical ink projection valleys.
+    Strips faint horizontal ruled lines via horizontal morphological opening before projecting
+    over the core vertical band [15%..85%] with a smoothed valley threshold.
     Returns a list of (x1, x2, crop_img) sorted left-to-right (ascending x1).
     """
     rgb = line_img.convert("RGB")
@@ -430,10 +649,35 @@ def split_line_into_word_crops(line_img: Image.Image) -> List[Tuple[int, int, Im
     flat = np.clip(gray.astype(np.float32) / np.maximum(blur.astype(np.float32), 1.0) * 200.0, 0, 255).astype(np.uint8)
     _, binary = cv2.threshold(flat, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
 
-    # Vertical ink projection (column ink counts)
-    col_ink = (binary > 0).sum(axis=0)
-    # A column is considered blank space if it has <= 1 ink pixel
-    is_space = col_ink <= 1
+    # Strip faint thin horizontal ruled lines inside the line crop via horizontal morphological open
+    rule_len = max(25, int(round(min(w * 0.45, h * 1.8))))
+    if rule_len < w:
+        h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (rule_len, 1))
+        horiz_runs = cv2.morphologyEx(binary, cv2.MORPH_OPEN, h_kernel)
+        if np.any(horiz_runs):
+            thick_k = max(3, int(round(h * 0.14)))
+            thick_h = cv2.morphologyEx(
+                horiz_runs,
+                cv2.MORPH_OPEN,
+                cv2.getStructuringElement(cv2.MORPH_RECT, (1, thick_k)),
+            )
+            thin_rules = cv2.subtract(horiz_runs, thick_h)
+            if np.any(thin_rules):
+                binary = cv2.subtract(binary, cv2.dilate(thin_rules, np.ones((3, 1), np.uint8)))
+
+    # Project over the core vertical band [15%..85%] with light horizontal smoothing
+    y1_band = int(round(h * 0.15))
+    y2_band = max(y1_band + 1, int(round(h * 0.85)))
+    band = binary[y1_band:y2_band, :]
+    col_ink = (band > 0).sum(axis=0).astype(np.float32)
+    if w >= 5:
+        col_ink_smooth = np.convolve(
+            col_ink, np.array([0.25, 0.5, 0.25], dtype=np.float32), mode="same"
+        )
+    else:
+        col_ink_smooth = col_ink
+    valley_thresh = max(1, int(0.04 * h))
+    is_space = col_ink_smooth <= float(valley_thresh)
 
     # Measure ink-occupied spans
     raw_spans: List[Tuple[int, int]] = []
@@ -452,7 +696,7 @@ def split_line_into_word_crops(line_img: Image.Image) -> List[Tuple[int, int, Im
     if len(raw_spans) <= 1:
         return [(0, w, rgb)]
 
-    # Inter-word gap threshold: typically ~0.26 * line_height (adaptive to font/handwriting size)
+    # Inter-word gap threshold: typically ~0.24 * line_height (adaptive to font/handwriting size)
     gaps = [raw_spans[i + 1][0] - raw_spans[i][1] for i in range(len(raw_spans) - 1)]
     min_word_gap = max(6, int(round(h * 0.24)))
     if gaps:
@@ -485,27 +729,114 @@ def split_line_into_word_crops(line_img: Image.Image) -> List[Tuple[int, int, Im
 def _reassemble_bidi_spans(spans: List[Tuple[str, str]]) -> str:
     """
     Reassembles visually left-to-right spans [(lang, text), ...] into logical Unicode BiDi order.
-    - If Hebrew is present and >= English character count -> RTL base order (rightmost span first),
-      while each English span's internal words remain in LTR order.
-    - Otherwise -> LTR base order (leftmost span first).
+    - Pure-digit / punctuation spans are treated neutrally (inheriting neighbor script).
+    - Uses character-count dominance PLUS right-edge / framing heuristics so a Hebrew line
+      quoting a longer English phrase stays in RTL base order, while English lines ending with
+      a single Hebrew word keep LTR order.
     """
-    non_empty = [(lang, txt.strip()) for lang, txt in spans if txt.strip()]
+    non_empty = [(lang, txt.strip()) for lang, txt in spans if txt and txt.strip()]
     if not non_empty:
         return ""
     if len(non_empty) == 1:
         return non_empty[0][1]
 
-    heb_chars = sum(len(_HEBREW_CHAR_RE.findall(txt)) for lang, txt in non_empty if lang == "he")
-    lat_chars = sum(len(_LATIN_CHAR_RE.findall(txt)) for lang, txt in non_empty if lang == "en")
+    # Resolve neutral (pure-digit / punctuation) spans to inherit neighbor script
+    resolved: List[Tuple[str, str]] = []
+    for idx, (lang, txt) in enumerate(non_empty):
+        has_h = bool(_HEBREW_CHAR_RE.search(txt))
+        has_l = bool(_LATIN_CHAR_RE.search(txt))
+        if not has_h and not has_l:
+            left_lang = next(
+                (
+                    ("he" if _HEBREW_CHAR_RE.search(non_empty[j][1]) else "en")
+                    for j in range(idx - 1, -1, -1)
+                    if _HEBREW_CHAR_RE.search(non_empty[j][1]) or _LATIN_CHAR_RE.search(non_empty[j][1])
+                ),
+                None,
+            )
+            right_lang = next(
+                (
+                    ("he" if _HEBREW_CHAR_RE.search(non_empty[j][1]) else "en")
+                    for j in range(idx + 1, len(non_empty))
+                    if _HEBREW_CHAR_RE.search(non_empty[j][1]) or _LATIN_CHAR_RE.search(non_empty[j][1])
+                ),
+                None,
+            )
+            if left_lang and right_lang and left_lang == right_lang:
+                inherited = left_lang
+            elif right_lang is not None and left_lang is None:
+                inherited = right_lang
+            elif left_lang is not None and right_lang is None:
+                inherited = left_lang
+            elif right_lang == "he":
+                inherited = "he"
+            elif left_lang == "en":
+                inherited = "en"
+            else:
+                inherited = lang
+            resolved.append((inherited, txt))
+        elif has_h and not has_l:
+            resolved.append(("he", txt))
+        elif has_l and not has_h:
+            resolved.append(("en", txt))
+        else:
+            resolved.append((lang, txt))
 
-    if heb_chars >= lat_chars and heb_chars > 0:
-        # RTL base sentence: rightmost visual span comes first in logical Unicode string
-        ordered = list(reversed(non_empty))
+    heb_chars = sum(len(_HEBREW_CHAR_RE.findall(txt)) for _, txt in resolved)
+    lat_chars = sum(len(_LATIN_CHAR_RE.findall(txt)) for _, txt in resolved)
+
+    if heb_chars == 0:
+        is_rtl = False
+    elif lat_chars == 0:
+        is_rtl = True
+    elif heb_chars >= lat_chars:
+        is_rtl = True
     else:
-        # LTR base sentence: leftmost visual span comes first
-        ordered = non_empty
+        # Check right-edge / first-span heuristic for Hebrew lines quoting longer English phrases
+        meaningful = [
+            (lg, txt) for lg, txt in resolved
+            if _HEBREW_CHAR_RE.search(txt) or _LATIN_CHAR_RE.search(txt)
+        ]
+        leftmost_lang = meaningful[0][0] if meaningful else resolved[0][0]
+        rightmost_lang, rightmost_txt = meaningful[-1] if meaningful else resolved[-1]
+        heb_span_count = sum(1 for lg, _ in meaningful if lg == "he")
+        rightmost_heb_words = len([w for w in rightmost_txt.split() if _HEBREW_CHAR_RE.search(w)])
 
+        if rightmost_lang == "he" and (
+            leftmost_lang == "he"
+            or heb_span_count >= 2
+            or rightmost_heb_words >= 2
+            or rightmost_txt.rstrip().endswith((":", "-", "–", "—"))
+        ):
+            is_rtl = True
+        else:
+            is_rtl = False
+
+    ordered = list(reversed(resolved)) if is_rtl else resolved
     return " ".join(txt for _, txt in ordered)
+
+
+def _is_pure_digit_or_punct(text: str) -> bool:
+    stripped = (text or "").strip()
+    if not stripped:
+        return True
+    return not _HEBREW_CHAR_RE.search(stripped) and not _LATIN_CHAR_RE.search(stripped)
+
+
+def _call_hebrew_read(
+    hebrew_recognizer: Any,
+    images: List[Image.Image],
+    hebrew_read_kwargs: Optional[Dict[str, Any]] = None,
+    **kwargs,
+):
+    merged_kwargs = dict(kwargs)
+    if hebrew_read_kwargs:
+        merged_kwargs.update(hebrew_read_kwargs)
+    try:
+        return hebrew_recognizer.read(images, **merged_kwargs)
+    except TypeError:
+        # Graceful fallback for lightweight/mock recognizers that don't accept extra kwargs
+        return hebrew_recognizer.read(images, **kwargs)
 
 
 def recognize_lines_bilingual(
@@ -515,12 +846,17 @@ def recognize_lines_bilingual(
     lexicon: HebrewLexicon,
     language_mode: str = "he+en",
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
+    hebrew_read_kwargs: Optional[Dict[str, Any]] = None,
+    cancel_event: Optional[Any] = None,
 ) -> Tuple[List[str], List[float], List[str]]:
     """
     Recognizes segmented line crops according to `language_mode`:
       - 'he': Hebrew only (Mishkefet-v1)
       - 'en': English only (TrOCR-small-handwritten)
       - 'he+en': Simultaneous Hebrew + English (handles both mixed-page and mixed-line!)
+        Runs Mishkefet first and skips TrOCR on confident valid Hebrew lines
+        (`h_conf >= 0.84 and h_valid >= 0.70`), then batches all Stage 2 word crops
+        and merged span re-reads per engine for fast CPU throughput.
 
     Returns (texts, confidences, detected_langs) where each detected_lang is 'he', 'en', or 'mixed'.
     """
@@ -528,49 +864,102 @@ def recognize_lines_bilingual(
     if not crops:
         return [], [], []
 
+    def _cancelled() -> bool:
+        return bool(cancel_event is not None and callable(getattr(cancel_event, "is_set", None)) and cancel_event.is_set())
+
     if mode == "he":
-        texts, confs = hebrew_recognizer.read(crops, return_confidence=True)
+        texts, confs = _call_hebrew_read(
+            hebrew_recognizer, crops, hebrew_read_kwargs=hebrew_read_kwargs, return_confidence=True
+        )
         return texts, confs, ["he"] * len(crops)
 
     if mode == "en":
         if progress_callback:
             progress_callback(35, 100, "Reading English lines...")
-        texts, confs = english_recognizer.read(crops, return_confidence=True)
-        return texts, confs, ["en"] * len(crops)
+        raw_texts, raw_confs = english_recognizer.read(crops, return_confidence=True)
+        cleaned_texts: List[str] = []
+        cleaned_confs: List[float] = []
+        for t, c in zip(raw_texts, raw_confs):
+            ct, cc = _clean_english_output(t, c)
+            cleaned_texts.append(ct)
+            cleaned_confs.append(cc)
+        return cleaned_texts, cleaned_confs, ["en"] * len(crops)
 
     # --- Mode: 'he+en' (Simultaneous Hebrew + English) ---
+    total = len(crops)
     if progress_callback:
         progress_callback(20, 100, "Scanning lines with Hebrew engine...")
-    heb_texts, heb_confs = hebrew_recognizer.read(crops, return_confidence=True, emitting_only=True)
+    heb_texts, heb_confs = _call_hebrew_read(
+        hebrew_recognizer,
+        crops,
+        hebrew_read_kwargs=hebrew_read_kwargs,
+        return_confidence=True,
+        emitting_only=True,
+    )
+    if _cancelled():
+        return [""] * total, [0.0] * total, ["he"] * total
 
-    if progress_callback:
-        progress_callback(48, 100, "Scanning lines with English engine...")
-    en_texts, en_confs = english_recognizer.read(crops, return_confidence=True)
+    # Score Hebrew first and skip TrOCR completely on high-confidence valid Hebrew lines!
+    h_scores: List[float] = []
+    h_valids: List[float] = []
+    skip_english: List[bool] = []
+    for idx in range(total):
+        hs, hv = score_hebrew_hypothesis(heb_texts[idx], heb_confs[idx], lexicon)
+        h_scores.append(hs)
+        h_valids.append(hv)
+        confident_heb = (
+            heb_confs[idx] >= 0.84
+            and hv >= 0.70
+            and bool(_HEBREW_CHAR_RE.search(heb_texts[idx]))
+        )
+        skip_english.append(confident_heb)
 
-    final_texts: List[str] = []
-    final_confs: List[float] = []
-    final_langs: List[str] = []
+    en_texts: List[str] = [""] * total
+    en_confs: List[float] = [0.0] * total
+    e_scores: List[float] = [0.0] * total
+    e_valids: List[float] = [0.0] * total
 
-    total = len(crops)
-    for idx, crop in enumerate(crops):
+    en_needed_indices = [i for i in range(total) if not skip_english[i]]
+    if en_needed_indices:
         if progress_callback:
-            pct = 65 + int((idx / max(1, total)) * 28)
-            progress_callback(pct, 100, f"Resolving Hebrew/English on line {idx + 1} of {total}...")
+            progress_callback(48, 100, f"Scanning {len(en_needed_indices)} candidate English/mixed line(s)...")
+        sub_crops = [crops[i] for i in en_needed_indices]
+        sub_en_texts, sub_en_confs = english_recognizer.read(sub_crops, return_confidence=True)
+        for line_idx, et, ec in zip(en_needed_indices, sub_en_texts, sub_en_confs):
+            ct, cc = _clean_english_output(et, ec)
+            en_texts[line_idx] = ct
+            en_confs[line_idx] = cc
+            es, ev = score_english_hypothesis(ct, cc)
+            e_scores[line_idx] = es
+            e_valids[line_idx] = ev
 
-        h_txt, h_conf = heb_texts[idx], heb_confs[idx]
-        e_txt, e_conf = en_texts[idx], en_confs[idx]
+    if _cancelled():
+        return [""] * total, [0.0] * total, ["he"] * total
 
-        h_score, h_valid = score_hebrew_hypothesis(h_txt, h_conf, lexicon)
-        e_score, e_valid = score_english_hypothesis(e_txt, e_conf)
+    final_texts: List[str] = [""] * total
+    final_confs: List[float] = [0.0] * total
+    final_langs: List[str] = ["he"] * total
+
+    # Stage 1 routing: resolve clear pure-Hebrew and pure-English lines; queue ambiguous ones
+    ambiguous_indices: List[int] = []
+    for idx in range(total):
+        if skip_english[idx]:
+            final_texts[idx] = heb_texts[idx]
+            final_confs[idx] = heb_confs[idx]
+            final_langs[idx] = "he"
+            continue
+
+        h_txt, h_conf, h_score, h_valid = heb_texts[idx], heb_confs[idx], h_scores[idx], h_valids[idx]
+        e_txt, e_conf, e_score, e_valid = en_texts[idx], en_confs[idx], e_scores[idx], e_valids[idx]
 
         # Fast path 1: Clearly pure Hebrew line
         if (
             (h_score >= e_score + 0.14 and h_valid >= 0.45 and e_conf < 0.78)
             or (h_conf >= 0.82 and h_valid >= 0.70 and h_score > e_score and e_conf < 0.78)
         ):
-            final_texts.append(h_txt)
-            final_confs.append(h_conf)
-            final_langs.append("he")
+            final_texts[idx] = h_txt
+            final_confs[idx] = h_conf
+            final_langs[idx] = "he"
             continue
 
         # Fast path 2: Clearly pure English line
@@ -578,63 +967,148 @@ def recognize_lines_bilingual(
             (e_score >= h_score + 0.14 and e_valid >= 0.60 and h_valid < 0.35)
             or (e_conf >= 0.80 and e_valid >= 0.85 and e_score > h_score)
         ):
-            final_texts.append(e_txt)
-            final_confs.append(e_conf)
-            final_langs.append("en")
+            final_texts[idx] = e_txt
+            final_confs[idx] = e_conf
+            final_langs[idx] = "en"
             continue
 
-        # Stage 2: Ambiguous or mixed Hebrew+English line -> split into word crops & classify per span
-        word_crops = split_line_into_word_crops(crop)
-        if len(word_crops) >= 2:
-            w_imgs = [wc[2] for wc in word_crops]
-            w_heb_texts, w_heb_confs = hebrew_recognizer.read(w_imgs, return_confidence=True, emitting_only=True)
-            w_en_texts, w_en_confs = english_recognizer.read(w_imgs, return_confidence=True, max_new_tokens=24)
+        ambiguous_indices.append(idx)
 
-            word_langs: List[str] = []
-            for wi in range(len(word_crops)):
-                wh_s, _ = score_hebrew_hypothesis(w_heb_texts[wi], w_heb_confs[wi], lexicon)
-                we_s, _ = score_english_hypothesis(w_en_texts[wi], w_en_confs[wi])
-                word_langs.append("en" if we_s > wh_s else "he")
+    # Stage 2 (Batched): Word-crop classification across ALL ambiguous lines in one batch per engine
+    if ambiguous_indices and not _cancelled():
+        if progress_callback:
+            progress_callback(68, 100, f"Resolving {len(ambiguous_indices)} mixed/ambiguous line(s)...")
 
-            # Only use mixed assembly if BOTH scripts actually appear on this line
-            if "he" in word_langs and "en" in word_langs:
-                # Merge consecutive same-language word boxes into contiguous spans and re-read with full context
-                merged_spans: List[Tuple[str, int, int]] = []
-                for (x1, x2, _), wlang in zip(word_crops, word_langs):
-                    if merged_spans and merged_spans[-1][0] == wlang:
-                        prev_lang, prev_x1, _ = merged_spans[-1]
-                        merged_spans[-1] = (prev_lang, prev_x1, x2)
+        staged_lines: List[Tuple[int, List[Tuple[int, int, Image.Image]], int, int]] = []
+        all_word_imgs: List[Image.Image] = []
+
+        for line_idx in ambiguous_indices:
+            word_crops = split_line_into_word_crops(crops[line_idx])
+            if len(word_crops) >= 2:
+                offset = len(all_word_imgs)
+                all_word_imgs.extend(wc[2] for wc in word_crops)
+                staged_lines.append((line_idx, word_crops, offset, len(word_crops)))
+            else:
+                if e_scores[line_idx] > h_scores[line_idx]:
+                    final_texts[line_idx] = en_texts[line_idx]
+                    final_confs[line_idx] = en_confs[line_idx]
+                    final_langs[line_idx] = "en"
+                else:
+                    final_texts[line_idx] = heb_texts[line_idx]
+                    final_confs[line_idx] = heb_confs[line_idx]
+                    final_langs[line_idx] = "he"
+
+        if all_word_imgs and not _cancelled():
+            w_heb_texts, w_heb_confs = _call_hebrew_read(
+                hebrew_recognizer,
+                all_word_imgs,
+                hebrew_read_kwargs=hebrew_read_kwargs,
+                return_confidence=True,
+                emitting_only=True,
+            )
+            w_en_texts, w_en_confs = english_recognizer.read(
+                all_word_imgs, return_confidence=True, max_new_tokens=24
+            )
+
+            # Collect ALL merged spans across ALL mixed lines for a single batched re-read per engine
+            mixed_line_plans: Dict[int, List[Tuple[str, Optional[str], float]]] = {}
+            heb_span_jobs: List[Tuple[int, int, Image.Image]] = []
+            en_span_jobs: List[Tuple[int, int, Image.Image]] = []
+
+            for line_idx, word_crops, offset, count in staged_lines:
+                raw_word_langs: List[str] = []
+                for wi in range(count):
+                    g_idx = offset + wi
+                    wh_t, wh_c = w_heb_texts[g_idx], w_heb_confs[g_idx]
+                    we_t, we_c = _clean_english_output(w_en_texts[g_idx], w_en_confs[g_idx])
+                    if _is_pure_digit_or_punct(wh_t) and _is_pure_digit_or_punct(we_t):
+                        raw_word_langs.append("neutral")
                     else:
-                        merged_spans.append((wlang, x1, x2))
+                        wh_s, _ = score_hebrew_hypothesis(wh_t, wh_c, lexicon)
+                        we_s, _ = score_english_hypothesis(we_t, we_c)
+                        raw_word_langs.append("en" if we_s > wh_s else "he")
 
-                lw, lh = crop.size
-                pad = max(3, int(round(lh * 0.08)))
-                span_results: List[Tuple[str, str]] = []
-                span_confs: List[float] = []
-                for slang, sx1, sx2 in merged_spans:
-                    scrop = crop.crop((max(0, sx1 - pad), 0, min(lw, sx2 + pad), lh))
-                    if slang == "en":
-                        stxt_list, sconf_list = english_recognizer.read([scrop], return_confidence=True, max_new_tokens=48)
+                # Resolve neutral digit tokens to inherit neighbor script
+                word_langs: List[str] = list(raw_word_langs)
+                for wi, wl in enumerate(word_langs):
+                    if wl == "neutral":
+                        left = next((word_langs[j] for j in range(wi - 1, -1, -1) if word_langs[j] in ("he", "en")), None)
+                        right = next((word_langs[j] for j in range(wi + 1, len(word_langs)) if word_langs[j] in ("he", "en")), None)
+                        word_langs[wi] = left or right or ("en" if e_scores[line_idx] > h_scores[line_idx] else "he")
+
+                if "he" in word_langs and "en" in word_langs:
+                    merged_spans: List[Tuple[str, int, int]] = []
+                    for (x1, x2, _), wlang in zip(word_crops, word_langs):
+                        if merged_spans and merged_spans[-1][0] == wlang:
+                            prev_lang, prev_x1, _ = merged_spans[-1]
+                            merged_spans[-1] = (prev_lang, prev_x1, x2)
+                        else:
+                            merged_spans.append((wlang, x1, x2))
+
+                    crop = crops[line_idx]
+                    lw, lh = crop.size
+                    pad = max(3, int(round(lh * 0.08)))
+                    plan: List[Tuple[str, Optional[str], float]] = []
+                    for span_idx, (slang, sx1, sx2) in enumerate(merged_spans):
+                        scrop = crop.crop((max(0, sx1 - pad), 0, min(lw, sx2 + pad), lh))
+                        plan.append((slang, None, 0.0))
+                        if slang == "en":
+                            en_span_jobs.append((line_idx, span_idx, scrop))
+                        else:
+                            heb_span_jobs.append((line_idx, span_idx, scrop))
+                    mixed_line_plans[line_idx] = plan
+                else:
+                    if e_scores[line_idx] > h_scores[line_idx]:
+                        final_texts[line_idx] = en_texts[line_idx]
+                        final_confs[line_idx] = en_confs[line_idx]
+                        final_langs[line_idx] = "en"
                     else:
-                        stxt_list, sconf_list = hebrew_recognizer.read([scrop], return_confidence=True, emitting_only=True)
-                    span_results.append((slang, stxt_list[0]))
-                    span_confs.append(sconf_list[0])
+                        final_texts[line_idx] = heb_texts[line_idx]
+                        final_confs[line_idx] = heb_confs[line_idx]
+                        final_langs[line_idx] = "he"
 
+            # Single batched re-read of all merged spans per engine!
+            if progress_callback and (heb_span_jobs or en_span_jobs):
+                progress_callback(84, 100, "Refining mixed Hebrew/English spans...")
+
+            if heb_span_jobs and not _cancelled():
+                hs_texts, hs_confs = _call_hebrew_read(
+                    hebrew_recognizer,
+                    [job[2] for job in heb_span_jobs],
+                    hebrew_read_kwargs=hebrew_read_kwargs,
+                    return_confidence=True,
+                    emitting_only=True,
+                )
+                for (line_idx, span_idx, _), stxt, sconf in zip(heb_span_jobs, hs_texts, hs_confs):
+                    slang = mixed_line_plans[line_idx][span_idx][0]
+                    mixed_line_plans[line_idx][span_idx] = (slang, stxt, sconf)
+
+            if en_span_jobs and not _cancelled():
+                es_texts, es_confs = english_recognizer.read(
+                    [job[2] for job in en_span_jobs],
+                    return_confidence=True,
+                    max_new_tokens=48,
+                )
+                for (line_idx, span_idx, _), stxt, sconf in zip(en_span_jobs, es_texts, es_confs):
+                    ct, cc = _clean_english_output(stxt, sconf)
+                    slang = mixed_line_plans[line_idx][span_idx][0]
+                    mixed_line_plans[line_idx][span_idx] = (slang, ct, cc)
+
+            for line_idx, plan in mixed_line_plans.items():
+                span_results = [(slang, stxt or "") for slang, stxt, _ in plan]
+                span_confs = [sconf for _, stxt, sconf in plan if (stxt or "").strip()]
                 combined_text = _reassemble_bidi_spans(span_results)
                 if combined_text:
-                    final_texts.append(combined_text)
-                    final_confs.append(float(sum(span_confs) / max(1, len(span_confs))))
-                    final_langs.append("mixed")
-                    continue
-
-        # Fallback: pick higher-scoring whole-line hypothesis
-        if e_score > h_score:
-            final_texts.append(e_txt)
-            final_confs.append(e_conf)
-            final_langs.append("en")
-        else:
-            final_texts.append(h_txt)
-            final_confs.append(h_conf)
-            final_langs.append("he")
+                    final_texts[line_idx] = combined_text
+                    final_confs[line_idx] = float(sum(span_confs) / max(1, len(span_confs)))
+                    final_langs[line_idx] = "mixed"
+                elif e_scores[line_idx] > h_scores[line_idx]:
+                    final_texts[line_idx] = en_texts[line_idx]
+                    final_confs[line_idx] = en_confs[line_idx]
+                    final_langs[line_idx] = "en"
+                else:
+                    final_texts[line_idx] = heb_texts[line_idx]
+                    final_confs[line_idx] = heb_confs[line_idx]
+                    final_langs[line_idx] = "he"
 
     return final_texts, final_confs, final_langs

@@ -1,29 +1,79 @@
 # -*- coding: utf-8 -*-
 """
-TorahNotesOCR - Offline Hebrew OCR Engine (v1.4.4)
-Wraps the Mishkefet-v1 CTC neural recognizer for Hebrew handwriting,
+TorahNotesOCR - Offline Hebrew & Bilingual OCR Engine (v1.6)
+Wraps Mishkefet-v1 (CTC Hebrew handwriting recognizer) and TrOCR-small (English),
 providing:
+- Thread-safe lazy model loading (threading.Lock) with smart PyTorch CPU thread tuning & CUDA auto-detect
+- Safe WordUnigramLM beam decoding (beam=10, word_weight=0.12) fused with user profile vocabulary
+- Hebrew charset masking (eliminating unused Arabic/European chars from Mishkefet's 198-char vocab)
+- Single-pass page segmentation (reusing segmentation from upright 180° check across he, en, he+en)
 - 4-point perspective dewarping ("CamScanner" flatten) & dark-desk cropping
-  with pixel-exact inverse coordinate mapping back to displayed viewer pixels
-- Automatic Looseleaf Paper Cleaner:
-    * 1.2% edge inset eliminating dark desk slivers along paper borders
-    * Automatic circular black binder-hole detection & white-paper fill
-    * Automatic vertical red margin-line detection & ink-preserving removal
-    * Automatic pale-blue horizontal ruled-line detection & suppression
-- Shadow lighting normalization (optional full LAB background flattening)
-- Sideways landscape auto-orientation & 180° upside-down verification
-- Open two-page notebook spread detection & RTL splitting (Right Page -> Left Page)
-- Region-of-Interest (ROI) partial/margin-note recognition
-- Fast (Greedy) vs. High-Accuracy (Beam Search) decoding toggle
+  with pixel-exact inverse coordinate + deskew mapping back to displayed viewer pixels
+- Ink-safe Looseleaf Paper Cleaner:
+    * Circular dark binder-hole detection & local-paper fill (left & right margins)
+    * Dual-side (left 25% & right 25%) thin vertical red margin-line detection (>=45% vertical continuity,
+      width <= 8px) preserving red pen handwriting
+    * Horizontal-morphologically gated pale-blue ruled-line suppression preserving curved blue pen ink
+- Auto-gated contrast boost (only when dynamic range p95 - p5 < 65, e.g. faint pencil)
+- Stateless per-call overrides & cancellation support on recognize_page()
 """
 
+from __future__ import annotations
+
 import os
+import re
 import sys
+import threading
 from pathlib import Path
-from typing import List, Dict, Any, Callable, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
 import cv2
 import numpy as np
 from PIL import Image, ImageEnhance, ImageOps
+
+_TORCH_CONFIG_LOCK = threading.Lock()
+_TORCH_THREADS_CONFIGURED = False
+
+
+def _configure_torch_once() -> None:
+    """Configures PyTorch CPU thread count sensibly once per process."""
+    global _TORCH_THREADS_CONFIGURED
+    if _TORCH_THREADS_CONFIGURED:
+        return
+    with _TORCH_CONFIG_LOCK:
+        if _TORCH_THREADS_CONFIGURED:
+            return
+        try:
+            import torch
+
+            env_threads = os.environ.get("OHR_HAKSAV_CPU_THREADS", "").strip()
+            if env_threads.isdigit():
+                n_threads = max(1, int(env_threads))
+            else:
+                n_threads = min(os.cpu_count() or 4, 8)
+            torch.set_num_threads(n_threads)
+        except Exception:
+            pass
+        _TORCH_THREADS_CONFIGURED = True
+
+
+def _resolve_device() -> Optional[str]:
+    """Returns explicit OHR_HAKSAV_DEVICE override or None (auto-selects CUDA if available)."""
+    env_dev = os.environ.get("OHR_HAKSAV_DEVICE", "").strip()
+    return env_dev if env_dev else None
+
+
+def _oriented_line_kernel(length: int, angle_deg: float, vertical: bool = False) -> np.ndarray:
+    """Builds a 1px-thick oriented straight line morphological kernel."""
+    length = max(3, int(length))
+    drop = int(round(np.tan(np.radians(angle_deg)) * (length - 1)))
+    kh = abs(drop) + 1
+    kernel = np.zeros((kh, length), np.uint8)
+    y0 = 0 if drop >= 0 else kh - 1
+    cv2.line(kernel, (0, y0), (length - 1, y0 + drop), 1, 1)
+    if vertical:
+        return np.ascontiguousarray(kernel.T)
+    return kernel
 
 
 def _order_quad_points(pts: np.ndarray) -> np.ndarray:
@@ -38,12 +88,21 @@ def _order_quad_points(pts: np.ndarray) -> np.ndarray:
     return rect
 
 
-def _map_box_to_original(box: Optional[dict], coord_info: Optional[dict], orig_w: int, orig_h: int) -> Optional[dict]:
+def _map_box_to_original(
+    box: Optional[dict],
+    coord_info: Optional[dict],
+    orig_w: int,
+    orig_h: int,
+    skew: float = 0.0,
+    proc_size: Optional[Tuple[int, int]] = None,
+) -> Optional[dict]:
     """
-    Maps a bounding box dict {'x','y','w','h'} from cropped/perspective-warped OCR space
+    Maps a bounding box dict {'x','y','w','h'} from deskewed/cropped/perspective-warped OCR space
     back into exact original displayed-image coordinates so DocumentViewer highlights align pixel-for-pixel.
     """
-    if not box or not isinstance(box, dict) or not coord_info:
+    if not box or not isinstance(box, dict):
+        return box
+    if not coord_info and abs(float(skew or 0.0)) <= 1e-3:
         return box
     try:
         x = float(box.get("x", 0))
@@ -51,7 +110,39 @@ def _map_box_to_original(box: Optional[dict], coord_info: Optional[dict], orig_w
         bw = float(box.get("w", 0))
         bh = float(box.get("h", 0))
 
-        # Undo any inner safety border inset first
+        # 1. Undo segment_page deskew rotation (segment_page rotated work_image CCW by +skew around proc center)
+        skew_val = float(skew or 0.0)
+        if abs(skew_val) > 1e-3:
+            pw, ph = proc_size if proc_size is not None else (orig_w, orig_h)
+            cx, cy = float(pw) / 2.0, float(ph) / 2.0
+            M_unskew = cv2.getRotationMatrix2D((cx, cy), -skew_val, 1.0)
+            corners_2d = np.array(
+                [
+                    [x, y, 1.0],
+                    [x + bw, y, 1.0],
+                    [x + bw, y + bh, 1.0],
+                    [x, y + bh, 1.0],
+                ],
+                dtype="float32",
+            )
+            unskewed = (M_unskew @ corners_2d.T).T
+            ux1 = max(0.0, float(np.min(unskewed[:, 0])))
+            uy1 = max(0.0, float(np.min(unskewed[:, 1])))
+            ux2 = min(float(pw), float(np.max(unskewed[:, 0])))
+            uy2 = min(float(ph), float(np.max(unskewed[:, 1])))
+            x, y = ux1, uy1
+            bw = max(1.0, ux2 - ux1)
+            bh = max(1.0, uy2 - uy1)
+
+        if not coord_info:
+            return {
+                "x": int(round(x)),
+                "y": int(round(y)),
+                "w": max(1, int(round(bw))),
+                "h": max(1, int(round(bh))),
+            }
+
+        # 2. Undo any inner safety border inset
         inset_x = float(coord_info.get("inset_x", 0.0))
         inset_y = float(coord_info.get("inset_y", 0.0))
         x += inset_x
@@ -60,12 +151,15 @@ def _map_box_to_original(box: Optional[dict], coord_info: Optional[dict], orig_w
         mode = coord_info.get("mode", "identity")
         if mode == "perspective" and coord_info.get("M_inv") is not None:
             M_inv = coord_info["M_inv"]
-            corners = np.array([
-                [[x, y]],
-                [[x + bw, y]],
-                [[x + bw, y + bh]],
-                [[x, y + bh]]
-            ], dtype="float32")
+            corners = np.array(
+                [
+                    [[x, y]],
+                    [[x + bw, y]],
+                    [[x + bw, y + bh]],
+                    [[x, y + bh]],
+                ],
+                dtype="float32",
+            )
             mapped = cv2.perspectiveTransform(corners, M_inv).reshape(4, 2)
             min_x = max(0.0, float(np.min(mapped[:, 0])))
             min_y = max(0.0, float(np.min(mapped[:, 1])))
@@ -75,7 +169,7 @@ def _map_box_to_original(box: Optional[dict], coord_info: Optional[dict], orig_w
                 "x": int(round(min_x)),
                 "y": int(round(min_y)),
                 "w": max(1, int(round(max_x - min_x))),
-                "h": max(1, int(round(max_y - min_y)))
+                "h": max(1, int(round(max_y - min_y))),
             }
         elif mode == "crop":
             ox = float(coord_info.get("offset_x", 0.0))
@@ -88,7 +182,18 @@ def _map_box_to_original(box: Optional[dict], coord_info: Optional[dict], orig_w
                 "x": int(round(nx)),
                 "y": int(round(ny)),
                 "w": max(1, int(round(nw))),
-                "h": max(1, int(round(nh)))
+                "h": max(1, int(round(nh))),
+            }
+        elif abs(skew_val) > 1e-3 or inset_x != 0.0 or inset_y != 0.0:
+            nx = max(0.0, min(float(orig_w - 1), x))
+            ny = max(0.0, min(float(orig_h - 1), y))
+            nw = min(float(orig_w) - nx, bw)
+            nh = min(float(orig_h) - ny, bh)
+            return {
+                "x": int(round(nx)),
+                "y": int(round(ny)),
+                "w": max(1, int(round(nw))),
+                "h": max(1, int(round(nh))),
             }
     except Exception:
         pass
@@ -96,12 +201,20 @@ def _map_box_to_original(box: Optional[dict], coord_info: Optional[dict], orig_w
 
 
 class OCREngine:
+    HIGH_ACC_BEAM_WIDTH = 10
+    HIGH_ACC_WORD_WEIGHT = 0.12
+
     def __init__(self, model_dir: Optional[str] = None):
         self.model_dir = model_dir or self._resolve_model_dir()
         self.checkpoint_path = os.path.join(self.model_dir, "mishkefet-v1.pt")
+        self._load_lock = threading.Lock()
+        self._word_lm_lock = threading.Lock()
         self._recognizer = None
         self._english_recognizer = None
         self._hebrew_lexicon = None
+        self._word_lm = None
+        self._word_lm_loaded_attempted = False
+        self._word_lm_vocab_sig = None
         self._is_loaded = False
         self.language_mode = "he"  # 'he' (Hebrew only), 'he+en' (Simultaneous Hebrew+English), 'en' (English only)
         self.high_accuracy_mode = False
@@ -115,8 +228,8 @@ class OCREngine:
         if env_model_dir and os.path.exists(os.path.join(env_model_dir, "mishkefet-v1.pt")):
             return env_model_dir
 
-        if getattr(sys, 'frozen', False):
-            base_dir = getattr(sys, '_MEIPASS', os.path.dirname(sys.executable))
+        if getattr(sys, "frozen", False):
+            base_dir = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
         else:
             base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -124,34 +237,111 @@ class OCREngine:
             os.path.join(base_dir, "model_assets"),
             os.path.join(base_dir, "models"),
             base_dir,
-            os.path.expanduser(r"~/.cache/huggingface/hub/models--itayinbar--Mishkefet-v1/snapshots/16380452d62839f369c36f17312c94d5d1af1768")
+            os.path.expanduser(
+                r"~/.cache/huggingface/hub/models--itayinbar--Mishkefet-v1/snapshots/16380452d62839f369c36f17312c94d5d1af1768"
+            ),
         ]
         for c in candidates:
             if os.path.exists(os.path.join(c, "mishkefet-v1.pt")):
                 return c
         return candidates[0]
 
+    def _ensure_word_lm(self):
+        """Lazily loads WordUnigramLM from hebrew_words.pkl (with 1-char bonus disabled)."""
+        if self._word_lm is not None or self._word_lm_loaded_attempted:
+            return self._word_lm
+        with self._word_lm_lock:
+            if self._word_lm is not None or self._word_lm_loaded_attempted:
+                return self._word_lm
+            self._word_lm_loaded_attempted = True
+            candidates = [os.path.join(self.model_dir, "hebrew_words.pkl")]
+            try:
+                from core.resources import get_resource_path
+                candidates.append(get_resource_path(os.path.join("model_assets", "hebrew_words.pkl")))
+            except Exception:
+                pass
+            for path in candidates:
+                if os.path.isfile(path):
+                    try:
+                        from core.hebocr.wordlm import WordUnigramLM
+                        self._word_lm = WordUnigramLM.load(path)
+                        break
+                    except Exception:
+                        pass
+            return self._word_lm
+
+    def _sync_word_lm_with_learning(self, learning_engine) -> Optional[Any]:
+        """Fuses user profile vocabulary words into the WordUnigramLM when High-Accuracy mode is active."""
+        word_lm = self._ensure_word_lm()
+        if word_lm is None:
+            return None
+        if learning_engine is None or not hasattr(learning_engine, "get_profile_vocabulary_words"):
+            return word_lm
+
+        with self._word_lm_lock:
+            sig = (id(learning_engine), getattr(learning_engine, "_cache_version", None))
+            if sig != self._word_lm_vocab_sig or sig[1] is None:
+                try:
+                    vocab = learning_engine.get_profile_vocabulary_words(min_freq=1)
+                    if isinstance(vocab, dict):
+                        word_lm.boost_words(vocab, boost_factor=500, replace=True)
+                    self._word_lm_vocab_sig = sig
+                except Exception:
+                    pass
+        return word_lm
+
+    def _ensure_hebrew_lexicon(self):
+        if self._hebrew_lexicon is None:
+            from core.bilingual_ocr import HebrewLexicon
+            self._hebrew_lexicon = HebrewLexicon(model_dir=self.model_dir)
+        return self._hebrew_lexicon
+
     def load_model(self):
-        """Loads model into memory if not already loaded."""
+        """Thread-safely loads Mishkefet model into memory if not already loaded."""
         if self._is_loaded and self._recognizer is not None:
             return
+        with self._load_lock:
+            if self._is_loaded and self._recognizer is not None:
+                return
 
-        if not os.path.exists(self.checkpoint_path):
-            raise FileNotFoundError(
-                f"Mishkefet model checkpoint not found at: {self.checkpoint_path}.\n"
-                f"Please run 'python scripts/download_model.py' to download the weights from GitHub Releases."
+            if not os.path.exists(self.checkpoint_path):
+                raise FileNotFoundError(
+                    f"Mishkefet model checkpoint not found at: {self.checkpoint_path}.\n"
+                    f"Please run 'python scripts/download_model.py' to download the weights from GitHub Releases."
+                )
+
+            _configure_torch_once()
+            from core.hebocr.recognize import Recognizer, build_hebrew_allowed_mask
+
+            word_lm = self._ensure_word_lm() if self.high_accuracy_mode else None
+            beam_w = self.HIGH_ACC_BEAM_WIDTH if self.high_accuracy_mode else 0
+            word_w = self.HIGH_ACC_WORD_WEIGHT if (self.high_accuracy_mode and word_lm is not None) else 0.0
+
+            rec = Recognizer(
+                self.checkpoint_path,
+                device=_resolve_device(),
+                beam_width=beam_w,
+                word_lm=word_lm,
+                word_weight=word_w,
             )
-
-        from core.hebocr.recognize import Recognizer
-        beam_w = 5 if self.high_accuracy_mode else 0
-        self._recognizer = Recognizer(self.checkpoint_path, device="cpu", beam_width=beam_w)
-        self._is_loaded = True
+            # Mask out the unused Arabic/European chars in Mishkefet's 198-char vocab
+            rec.allowed_char_mask = build_hebrew_allowed_mask(rec.charset, allow_latin=True)
+            self._recognizer = rec
+            self._is_loaded = True
 
     def set_accuracy_mode(self, high_accuracy: bool):
-        """Switches between Fast Greedy (beam=0) and High-Accuracy Beam Search (beam=5) live."""
+        """Switches between Fast Greedy (beam=0) and High-Accuracy WordLM Beam Search (beam=10, word_weight=0.12) live."""
         self.high_accuracy_mode = bool(high_accuracy)
         if self._recognizer is not None:
-            self._recognizer.beam_width = 5 if self.high_accuracy_mode else 0
+            if self.high_accuracy_mode:
+                word_lm = self._ensure_word_lm()
+                self._recognizer.beam_width = self.HIGH_ACC_BEAM_WIDTH
+                self._recognizer.word_lm = word_lm
+                self._recognizer.word_weight = self.HIGH_ACC_WORD_WEIGHT if word_lm is not None else 0.0
+            else:
+                self._recognizer.beam_width = 0
+                self._recognizer.word_lm = None
+                self._recognizer.word_weight = 0.0
 
     def set_language_mode(self, mode: str) -> str:
         """Sets active OCR language mode: 'he', 'he+en', or 'en'."""
@@ -160,16 +350,23 @@ class OCREngine:
         return self.language_mode
 
     def load_english_model(self):
-        """Lazily loads the offline English handwriting + print recognizer (TrOCR-small)."""
+        """Thread-safely loads the offline English handwriting + print recognizer (TrOCR-small)."""
         if self._english_recognizer is not None and self._english_recognizer.is_ready():
             return
-        from core.bilingual_ocr import EnglishRecognizer, HebrewLexicon, resolve_english_model_dir
-        if self._english_recognizer is None:
-            en_dir = resolve_english_model_dir(self.model_dir)
-            self._english_recognizer = EnglishRecognizer(model_dir=en_dir, device="cpu")
-        if self._hebrew_lexicon is None:
-            self._hebrew_lexicon = HebrewLexicon(model_dir=self.model_dir)
-        self._english_recognizer.load()
+        with self._load_lock:
+            if self._english_recognizer is not None and self._english_recognizer.is_ready():
+                return
+            _configure_torch_once()
+            from core.bilingual_ocr import EnglishRecognizer, resolve_english_model_dir
+
+            if self._english_recognizer is None:
+                en_dir = resolve_english_model_dir(self.model_dir)
+                self._english_recognizer = EnglishRecognizer(
+                    model_dir=en_dir,
+                    device=_resolve_device(),
+                )
+            self._ensure_hebrew_lexicon()
+            self._english_recognizer.load()
 
     def is_english_ready(self) -> bool:
         return self._english_recognizer is not None and self._english_recognizer.is_ready()
@@ -206,7 +403,9 @@ class OCREngine:
             right = small_gray[:, -border_thickness:]
             border_pixels = np.concatenate([top.ravel(), bottom.ravel(), left.ravel(), right.ravel()])
             border_mean = float(np.mean(border_pixels))
-            center_mean = float(np.mean(small_gray[int(sh * 0.25) : int(sh * 0.75), int(sw * 0.25) : int(sw * 0.75)]))
+            center_mean = float(
+                np.mean(small_gray[int(sh * 0.25) : int(sh * 0.75), int(sw * 0.25) : int(sw * 0.75)])
+            )
 
             if center_mean - border_mean > 25.0:
                 blurred = cv2.GaussianBlur(small_gray, (5, 5), 0)
@@ -240,15 +439,20 @@ class OCREngine:
                             top_tilt = abs(tr[1] - tl[1]) / max(1.0, max_w)
                             side_tilt = abs(br[0] - tr[0]) / max(1.0, max_h)
                             if max_w > 0.35 * w and max_h > 0.35 * h and (top_tilt > 0.02 or side_tilt > 0.02):
-                                dst = np.array([
-                                    [0, 0],
-                                    [max_w - 1, 0],
-                                    [max_w - 1, max_h - 1],
-                                    [0, max_h - 1]
-                                ], dtype="float32")
+                                dst = np.array(
+                                    [
+                                        [0, 0],
+                                        [max_w - 1, 0],
+                                        [max_w - 1, max_h - 1],
+                                        [0, max_h - 1],
+                                    ],
+                                    dtype="float32",
+                                )
                                 M = cv2.getPerspectiveTransform(rect_orig, dst)
                                 M_inv = np.linalg.inv(M)
-                                warped = cv2.warpPerspective(arr, M, (max_w, max_h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+                                warped = cv2.warpPerspective(
+                                    arr, M, (max_w, max_h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
+                                )
 
                                 # Trim safety border inset so dark desk edges never bleed into OCR,
                                 # using a tiny top inset (0.3%) to preserve top-corner "בס\"ד" headers
@@ -264,11 +468,13 @@ class OCREngine:
                                     "mode": "perspective",
                                     "M_inv": M_inv,
                                     "inset_x": ix,
-                                    "inset_y": iy_top
+                                    "inset_y": iy_top,
                                 }
                                 try:
                                     from core.logger import log
-                                    log.info(f"Perspective dewarp applied: flattened {w}x{h} -> {warped.shape[1]}x{warped.shape[0]}")
+                                    log.info(
+                                        f"Perspective dewarp applied: flattened {w}x{h} -> {warped.shape[1]}x{warped.shape[0]}"
+                                    )
                                 except Exception:
                                     pass
                                 return Image.fromarray(warped), coord_info
@@ -291,7 +497,7 @@ class OCREngine:
                                 "offset_x": cx1,
                                 "offset_y": cy1,
                                 "inset_x": 0,
-                                "inset_y": 0
+                                "inset_y": 0,
                             }
                             return img.crop((cx1, cy1, cx2, cy2)), coord_info
         except Exception:
@@ -303,13 +509,138 @@ class OCREngine:
         cropped, _ = self.crop_document_if_desk_with_map(img)
         return cropped
 
+    @staticmethod
+    def _detect_and_clean_red_margin_strip(
+        rgb: np.ndarray,
+        gray: np.ndarray,
+        redness: np.ndarray,
+        r_f: np.ndarray,
+        g_f: np.ndarray,
+        b_f: np.ndarray,
+        x_start: int,
+        x_end: int,
+        paper_rgb: np.ndarray,
+    ) -> Tuple[Optional[int], Optional[np.ndarray], float]:
+        """
+        Detects a thin vertical red margin line inside [x_start:x_end], requiring vertical
+        morphological continuity spanning >= 45% of page height with width <= 8px, and erases
+        ONLY pixels on that thin vertical line mask (protecting red pen handwriting!).
+        Returns (global_median_x_or_None, global_x_per_row_or_None, coverage_ratio).
+        """
+        h, w, _ = rgb.shape
+        strip_w = x_end - x_start
+        if strip_w < 12 or h < 120:
+            return None, None, 0.0
+
+        s_red = redness[:, x_start:x_end]
+        s_r = r_f[:, x_start:x_end]
+        s_g = g_f[:, x_start:x_end]
+        s_b = b_f[:, x_start:x_end]
+        s_gray = gray[:, x_start:x_end]
+
+        red_px = (s_red > 10.0) & ((s_r - s_b) > 8.0) & ((s_r - s_g) > 6.0)
+        if int(np.count_nonzero(red_px)) < int(h * 0.45):
+            return None, None, 0.0
+
+        red_u8 = (red_px.astype(np.uint8) * 255)
+        # Exclude wide red regions (width > 8px) such as thick red pen drawings/highlights
+        thick_red = cv2.morphologyEx(red_u8, cv2.MORPH_OPEN, np.ones((1, 9), np.uint8))
+        thin_red = cv2.subtract(red_u8, thick_red)
+        if int(np.count_nonzero(thin_red.any(axis=1))) < int(h * 0.40):
+            return None, None, 0.0
+
+        # Bridge tiny vertical crossings where dark handwriting crosses the red margin line
+        thin_closed = cv2.morphologyEx(thin_red, cv2.MORPH_CLOSE, np.ones((7, 3), np.uint8))
+
+        # Require genuine vertical morphological continuity across a small slant fan (±2°)
+        seg_len = max(40, int(round(h * 0.08)))
+        vert_runs = np.zeros_like(thin_red)
+        for ang in (-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0):
+            vk = _oriented_line_kernel(seg_len, ang, vertical=True)
+            vert_runs = cv2.bitwise_or(vert_runs, cv2.morphologyEx(thin_closed, cv2.MORPH_OPEN, vk))
+
+        thin_dil = cv2.dilate(thin_red, np.ones((1, 3), np.uint8))
+        vert_thin = cv2.bitwise_and(vert_runs, thin_dil)
+        if int(np.count_nonzero(vert_thin.any(axis=1))) < int(h * 0.45):
+            return None, None, 0.0
+
+        # Fit linear track x(y) across 12 vertical bands on the surviving thin vertical line mask
+        n_bands = 12
+        band_h = max(1, h // n_bands)
+        band_ys: List[float] = []
+        band_xs: List[float] = []
+        for b_idx in range(n_bands):
+            by1 = b_idx * band_h
+            by2 = h if b_idx == n_bands - 1 else (b_idx + 1) * band_h
+            sub = vert_thin[by1:by2, :]
+            row_hits = np.where(sub.any(axis=1))[0]
+            if len(row_hits) >= max(4, int((by2 - by1) * 0.15)):
+                _, xs_b = np.where(sub > 0)
+                band_ys.append(0.5 * (by1 + by2))
+                band_xs.append(float(np.median(xs_b)))
+
+        if len(band_ys) < 3:
+            return None, None, 0.0
+
+        slope, intercept = np.polyfit(band_ys, band_xs, 1)
+        # Reject diagonal strokes (> ~4.5 deg slant)
+        if abs(float(slope)) > 0.08:
+            return None, None, 0.0
+
+        ys = np.arange(h, dtype=np.float32)
+        track_local = np.clip(float(slope) * ys + float(intercept), 0.0, float(strip_w - 1))
+
+        # Verify >= 45% vertical height continuity strictly along the fitted thin vertical track
+        ys_hit, xs_hit = np.where(vert_thin > 0)
+        on_track = np.abs(xs_hit.astype(np.float32) - track_local[ys_hit]) <= 5.5
+        covered_rows = int(np.unique(ys_hit[on_track]).size)
+        coverage = covered_rows / float(h)
+        if coverage < 0.45:
+            return None, None, coverage
+
+        # Build surgical thin-line mask: ONLY pixels within ±4.5px of track_local AND in thin_red (dilated ±1px)
+        # This guarantees nearby red pen handwriting is never erased!
+        col_grid = np.arange(strip_w, dtype=np.float32)[None, :]
+        near_track = np.abs(col_grid - track_local[:, None]) <= 4.5
+        # Protect dark blue/black handwriting ink crossing the line (low redness), while erasing dark-red in shadows
+        dark_ink = (s_gray < 115) & (s_red < 15.0)
+        erase_mask = near_track & (thin_dil > 0) & (~dark_ink)
+
+        if np.any(erase_mask):
+            chunk_h = 64
+            for cy1 in range(0, h, chunk_h):
+                cy2 = min(h, cy1 + chunk_h)
+                sub_mask = erase_mask[cy1:cy2, :]
+                if not np.any(sub_mask):
+                    continue
+                cx_global = x_start + int(round(float(np.mean(track_local[cy1:cy2]))))
+                # Sample clean paper immediately inward toward page center
+                if cx_global < w // 2:
+                    sample_x1 = min(w - 1, cx_global + 10)
+                    sample_x2 = min(w, cx_global + 34)
+                else:
+                    sample_x1 = max(0, cx_global - 34)
+                    sample_x2 = max(1, cx_global - 10)
+                local_bg = rgb[cy1:cy2, sample_x1:sample_x2]
+                local_fill = (
+                    np.percentile(local_bg.reshape(-1, 3), 75, axis=0).astype(np.uint8)
+                    if local_bg.size >= 30
+                    else paper_rgb
+                )
+                rgb[cy1:cy2, x_start:x_end][sub_mask] = local_fill
+
+        track_global = track_local + float(x_start)
+        red_margin_x = int(round(float(np.median(track_global))))
+        return red_margin_x, track_global, coverage
+
     def clean_looseleaf_artifacts(self, img: Image.Image) -> Tuple[Image.Image, Optional[int]]:
         """
         Automatically cleans standard looseleaf notebook artifacts WITHOUT erasing real ink:
           1. Circular dark binder holes in left/right 14% margins -> filled with local paper color
-          2. Vertical red looseleaf margin line -> red/pink pixels lifted to paper white (preserving crossing ink!)
-          3. Pale blue horizontal ruled lines (when detected) -> gently lifted to paper white so baseline lines
-             do not turn cursive 'כ' into 'ב'.
+          2. Vertical red looseleaf margin line in BOTH left 25% & right 25% (Hebrew notebooks / reverse looseleaf),
+             requiring >= 45% vertical continuity and width <= 8px so red pen handwriting is preserved
+          3. Pale blue horizontal ruled lines in the empty margin outside the red line, gated by horizontal
+             morphological opening so curved blue pen ink (including margin numbers!) is 100% preserved.
         Returns (cleaned_img, red_margin_x_or_None).
         """
         red_margin_x = None
@@ -325,7 +656,6 @@ class OCREngine:
             gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
 
             # 1. Detect & fill dark circular binder holes in left 14% and right 14% strips
-            # Uses MORPH_OPEN with an elliptical kernel so thin pale-blue ruled lines never fuse with dark holes!
             margin_w = int(w * 0.14)
             page_area = float(h * w)
             min_hole_area = max(120.0, page_area * 0.00035)
@@ -336,7 +666,6 @@ class OCREngine:
             close_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
             for x_off in (0, w - margin_w):
                 strip = gray[:, x_off : x_off + margin_w]
-                # Threshold below paper brightness; MORPH_OPEN((13,13)) wipes out thin ruled lines cleanly
                 dark_thresh = min(148, max(55, int(np.percentile(strip, 65)) - 70))
                 _, mask = cv2.threshold(strip, dark_thresh, 255, cv2.THRESH_BINARY_INV)
                 mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, open_k)
@@ -354,7 +683,6 @@ class OCREngine:
                             cx = x_off + bx + bw // 2
                             cy = by + bh // 2
                             rad = int(max(bw, bh) * 0.68) + 6
-                            # Estimate local paper color from surrounding neighborhood so shadowed margins blend cleanly
                             py1 = max(0, cy - rad - 24)
                             py2 = min(h, cy + rad + 24)
                             px1 = max(0, cx - rad - 24)
@@ -376,101 +704,77 @@ class OCREngine:
             b_f = rgb[:, :, 2].astype(np.float32)
             redness = r_f - 0.5 * (g_f + b_f)
 
-            # 2. Detect & surgically remove vertical red/pink looseleaf margin line
-            # Tracks slight page tilt across vertical bands and adapts to shaded paper!
-            col_red = redness.mean(axis=0)
-            med_red = float(np.median(col_red))
+            # 2. Search BOTH left 25% and right 25% for a continuous thin vertical red margin line
+            band_w = int(w * 0.25)
+            left_x, left_track, left_cov = self._detect_and_clean_red_margin_strip(
+                rgb, gray, redness, r_f, g_f, b_f, 0, band_w, paper_rgb
+            )
+            right_x, right_track, right_cov = self._detect_and_clean_red_margin_strip(
+                rgb, gray, redness, r_f, g_f, b_f, w - band_w, w, paper_rgb
+            )
 
-            left_lim = int(w * 0.25)
-            cand_x = int(np.argmax(col_red[:left_lim]))
-            red_line_x_per_row = None
-            if float(col_red[cand_x]) > med_red + 6.5:
-                red_margin_x = cand_x
-                # Fit a linear track x(y) across 6 vertical bands to follow slightly slanted red margin lines
-                band_pts_y = []
-                band_pts_x = []
-                n_bands = 6
-                band_h = max(1, h // n_bands)
-                search_x1 = max(0, cand_x - 45)
-                search_x2 = min(left_lim, cand_x + 46)
-                for b_idx in range(n_bands):
-                    by1 = b_idx * band_h
-                    by2 = h if b_idx == n_bands - 1 else (b_idx + 1) * band_h
-                    b_col = redness[by1:by2, search_x1:search_x2].mean(axis=0)
-                    if b_col.size > 0:
-                        rel_x = int(np.argmax(b_col))
-                        if float(b_col[rel_x]) > med_red + 5.5:
-                            band_pts_y.append(0.5 * (by1 + by2))
-                            band_pts_x.append(float(search_x1 + rel_x))
+            detected_margins: List[Tuple[str, int, np.ndarray, float]] = []
+            if left_x is not None and left_track is not None:
+                detected_margins.append(("left", left_x, left_track, left_cov))
+            if right_x is not None and right_track is not None:
+                detected_margins.append(("right", right_x, right_track, right_cov))
 
-                ys = np.arange(h, dtype=np.float32)
-                if len(band_pts_y) >= 2:
-                    slope, intercept = np.polyfit(band_pts_y, band_pts_x, 1)
-                    red_line_x_per_row = np.clip(slope * ys + intercept, 0, w - 1)
-                else:
-                    red_line_x_per_row = np.full(h, float(cand_x), dtype=np.float32)
+            if detected_margins:
+                detected_margins.sort(key=lambda item: item[3], reverse=True)
+                red_margin_x = detected_margins[0][1]
 
-                # Erase red/pink margin pixels within ±16px of tracked x(y) using local paper fill
+            # 3. Clean pale-blue HORIZONTAL ruled lines inside the margin outside any detected red margin line,
+            # intersecting HSV blue mask with horizontal morphological opening so curved blue pen margin numbers
+            # and handwriting are 100% preserved!
+            blue_excess = b_f - r_f
+            for side, mx, track_global, _ in detected_margins:
                 chunk_h = 64
                 for cy1 in range(0, h, chunk_h):
                     cy2 = min(h, cy1 + chunk_h)
-                    cx_mid = int(round(float(np.mean(red_line_x_per_row[cy1:cy2]))))
-                    bx1 = max(0, cx_mid - 16)
-                    bx2 = min(w, cx_mid + 17)
-                    band_red = redness[cy1:cy2, bx1:bx2]
-                    band_r = r_f[cy1:cy2, bx1:bx2]
-                    band_g = g_f[cy1:cy2, bx1:bx2]
-                    band_b = b_f[cy1:cy2, bx1:bx2]
-                    red_px_mask = (band_red > 12.0) & ((band_r - band_b) > 10.0) & ((band_r - band_g) > 8.0)
-                    if np.any(red_px_mask):
-                        red_u8 = (red_px_mask.astype(np.uint8) * 255)
-                        red_u8 = cv2.dilate(red_u8, np.ones((1, 3), np.uint8))
-                        # Protect dark blue/black handwriting ink (which never has high redness),
-                        # while still erasing dark-red margin segments in shadows!
-                        dark_ink = (gray[cy1:cy2, bx1:bx2] < 115) & (band_red < 15.0)
-                        erase_mask = (red_u8 > 0) & (~dark_ink)
-                        if np.any(erase_mask):
-                            # Local paper color from clean pixels immediately adjacent to the red line
-                            sample_x1 = min(w - 1, bx2 + 4)
-                            sample_x2 = min(w, bx2 + 28)
-                            local_bg = rgb[cy1:cy2, sample_x1:sample_x2]
-                            local_fill = (
-                                np.percentile(local_bg.reshape(-1, 3), 75, axis=0).astype(np.uint8)
-                                if local_bg.size >= 30
-                                else paper_rgb
-                            )
-                            rgb[cy1:cy2, bx1:bx2][erase_mask] = local_fill
-
-            # 3. Clean pale-blue ruled lines ONLY inside the empty left margin (strictly left of red_margin_x)
-            # using local vertical-chunk paper colors so shaded margins blend seamlessly without white stripes,
-            # while preserving 100% of faint blue ballpoint pen strokes inside the main writing area!
-            if red_margin_x is not None and red_margin_x > 20:
-                blue_excess = b_f - r_f
-                chunk_h = 64
-                for cy1 in range(0, h, chunk_h):
-                    cy2 = min(h, cy1 + chunk_h)
-                    cx_lim = int(round(float(np.min(red_line_x_per_row[cy1:cy2])))) - 2 if red_line_x_per_row is not None else (red_margin_x - 2)
-                    if cx_lim <= 10:
+                    if side == "left":
+                        sx1 = 0
+                        sx2 = int(round(float(np.min(track_global[cy1:cy2])))) - 2
+                    else:
+                        sx1 = int(round(float(np.max(track_global[cy1:cy2])))) + 2
+                        sx2 = w
+                    strip_w = sx2 - sx1
+                    if strip_w <= 16:
                         continue
-                    chunk_rgb = rgb[cy1:cy2, :cx_lim]
-                    chunk_gray = gray[cy1:cy2, :cx_lim]
-                    hsv_left = cv2.cvtColor(chunk_rgb, cv2.COLOR_RGB2HSV)
-                    hl, sl, vl = cv2.split(hsv_left)
-                    left_blue = (
-                        (hl >= 85) & (hl <= 138) &
-                        (sl >= 14) & (sl <= 185) &
-                        (vl >= 115) &
-                        (blue_excess[cy1:cy2, :cx_lim] >= 6.0) &
-                        (chunk_gray >= 110)
+                    chunk_rgb = rgb[cy1:cy2, sx1:sx2]
+                    chunk_gray = gray[cy1:cy2, sx1:sx2]
+                    hsv_strip = cv2.cvtColor(chunk_rgb, cv2.COLOR_RGB2HSV)
+                    hl, sl, vl = cv2.split(hsv_strip)
+                    blue_hsv = (
+                        (hl >= 85)
+                        & (hl <= 138)
+                        & (sl >= 14)
+                        & (sl <= 185)
+                        & (vl >= 115)
+                        & (blue_excess[cy1:cy2, sx1:sx2] >= 6.0)
+                        & (chunk_gray >= 110)
                     )
-                    if np.any(left_blue):
-                        non_blue = chunk_rgb[(~left_blue) & (chunk_gray >= 115)]
+                    if not np.any(blue_hsv):
+                        continue
+
+                    blue_u8 = (blue_hsv.astype(np.uint8) * 255)
+                    rule_k = max(14, min(strip_w - 2, max(22, int(w * 0.04))))
+                    horiz_blue = np.zeros_like(blue_u8)
+                    for ang in (-1.5, 0.0, 1.5):
+                        hk = _oriented_line_kernel(rule_k, ang, vertical=False)
+                        horiz_blue = cv2.bitwise_or(horiz_blue, cv2.morphologyEx(blue_u8, cv2.MORPH_OPEN, hk))
+                    thick_k = max(4, int(round(h * 0.008)))
+                    thick_blue = cv2.morphologyEx(horiz_blue, cv2.MORPH_OPEN, np.ones((thick_k, 1), np.uint8))
+                    thin_blue_lines = cv2.subtract(horiz_blue, thick_blue)
+                    erase_blue = (thin_blue_lines > 0) & blue_hsv
+
+                    if np.any(erase_blue):
+                        non_blue = chunk_rgb[(~erase_blue) & (chunk_gray >= 115)]
                         local_fill = (
                             np.percentile(non_blue, 70, axis=0).astype(np.uint8)
                             if len(non_blue) >= 40
                             else paper_rgb
                         )
-                        chunk_rgb[left_blue] = local_fill
+                        chunk_rgb[erase_blue] = local_fill
 
             if holes_removed > 0 or red_margin_x is not None:
                 try:
@@ -485,17 +789,33 @@ class OCREngine:
 
     def clean_shadows_and_lines(self, img: Image.Image) -> Image.Image:
         """
-        Normalizes uneven desk-lamp lighting/shadows and gently suppresses pale blue/cyan
-        looseleaf ruled lines while preserving dark pen and pencil handwriting strokes.
+        Normalizes uneven desk-lamp lighting/shadows and gently suppresses ONLY thin horizontal
+        pale blue/cyan looseleaf ruled lines (via horizontal morphological opening), preserving
+        100% of curved blue pen ink and pencil handwriting strokes.
         """
         try:
             rgb = np.array(img.convert("RGB"))
+            h, w, _ = rgb.shape
 
             hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
             h_ch, s_ch, v_ch = cv2.split(hsv)
-            blue_line_mask = (h_ch >= 88) & (h_ch <= 135) & (s_ch >= 22) & (s_ch <= 160) & (v_ch >= 140)
+            blue_hsv_mask = (h_ch >= 88) & (h_ch <= 135) & (s_ch >= 22) & (s_ch <= 160) & (v_ch >= 140)
             cleaned = rgb.copy()
-            cleaned[blue_line_mask] = np.clip(cleaned[blue_line_mask].astype(np.int32) + 55, 0, 255).astype(np.uint8)
+            if np.any(blue_hsv_mask) and w >= 40:
+                blue_u8 = (blue_hsv_mask.astype(np.uint8) * 255)
+                rule_k = max(25, int(round(w * 0.06)))
+                horiz_blue = np.zeros_like(blue_u8)
+                for ang in (-1.5, 0.0, 1.5):
+                    hk = _oriented_line_kernel(rule_k, ang, vertical=False)
+                    horiz_blue = cv2.bitwise_or(horiz_blue, cv2.morphologyEx(blue_u8, cv2.MORPH_OPEN, hk))
+                thick_k = max(5, int(round(h * 0.01)))
+                thick_blue = cv2.morphologyEx(horiz_blue, cv2.MORPH_OPEN, np.ones((thick_k, 1), np.uint8))
+                thin_horiz_blue = cv2.subtract(horiz_blue, thick_blue)
+                blue_line_mask = (thin_horiz_blue > 0) & blue_hsv_mask
+                if np.any(blue_line_mask):
+                    cleaned[blue_line_mask] = np.clip(
+                        cleaned[blue_line_mask].astype(np.int32) + 55, 0, 255
+                    ).astype(np.uint8)
 
             lab = cv2.cvtColor(cleaned, cv2.COLOR_RGB2LAB)
             l_ch, a_ch, b_ch = cv2.split(lab)
@@ -510,7 +830,9 @@ class OCREngine:
         except Exception:
             return img
 
-    def detect_and_split_two_page_spread(self, img: Image.Image, force: bool = False) -> Optional[Tuple[Image.Image, Image.Image]]:
+    def detect_and_split_two_page_spread(
+        self, img: Image.Image, force: bool = False
+    ) -> Optional[Tuple[Image.Image, Image.Image]]:
         """
         Detects an open two-page notebook photograph (left + right pages) by locating the
         dark vertical spine gutter in the middle 30% of the image.
@@ -564,7 +886,9 @@ class OCREngine:
                 if x_str > y_str * 1.08:
                     try:
                         from core.logger import log
-                        log.info(f"Auto-orient: Detected sideways notebook page ({w}x{h}, vert_energy={x_str:.1f} > horiz_energy={y_str:.1f}). Rotating 90° CW.")
+                        log.info(
+                            f"Auto-orient: Detected sideways notebook page ({w}x{h}, vert_energy={x_str:.1f} > horiz_energy={y_str:.1f}). Rotating 90° CW."
+                        )
                     except Exception:
                         pass
                     return img.rotate(270, expand=True), True
@@ -572,57 +896,116 @@ class OCREngine:
             pass
         return img, False
 
-    def verify_upright_orientation(self, img: Image.Image) -> Tuple[Image.Image, bool]:
+    def _score_orientation_crops(self, sample: List[Image.Image], mode: str) -> float:
+        """Scores a small sample of line crops for uprightness across 'he', 'en', or 'he+en'."""
+        if not sample:
+            return 0.0
+        if mode == "en":
+            if not self.is_english_ready():
+                return 0.0
+            from core.bilingual_ocr import score_english_hypothesis
+
+            texts, confs = self._english_recognizer.read(sample, return_confidence=True, max_new_tokens=32)
+            scores = [score_english_hypothesis(t, c)[0] for t, c in zip(texts, confs)]
+            return float(np.mean(scores)) if scores else 0.0
+
+        if mode == "he+en":
+            from core.bilingual_ocr import score_english_hypothesis, score_hebrew_hypothesis
+
+            lex = self._ensure_hebrew_lexicon()
+            heb_scores = [0.0] * len(sample)
+            en_scores = [0.0] * len(sample)
+            if self.is_ready():
+                htexts, hconfs = self._recognizer.read(sample, return_confidence=True, emitting_only=True)
+                heb_scores = [score_hebrew_hypothesis(t, c, lex)[0] for t, c in zip(htexts, hconfs)]
+            if self.is_english_ready():
+                etexts, econfs = self._english_recognizer.read(sample, return_confidence=True, max_new_tokens=32)
+                en_scores = [score_english_hypothesis(t, c)[0] for t, c in zip(etexts, econfs)]
+            combined = [max(hs, es) for hs, es in zip(heb_scores, en_scores)]
+            return float(np.mean(combined)) if combined else 0.0
+
+        # Default: 'he'
+        if not self.is_ready():
+            return 0.0
+        _, confs = self._recognizer.read(sample, return_confidence=True)
+        return float(np.mean(confs)) if confs else 0.0
+
+    def verify_upright_orientation_with_seg(
+        self,
+        img: Image.Image,
+        language_mode: Optional[str] = None,
+    ) -> Tuple[Image.Image, bool, Optional[Tuple[Any, Any, float]]]:
         """
-        Checks if a page is upside-down (180°) by comparing neural OCR confidence on
-        up to 2 middle line crops upright vs. rotated 180°.
-        Returns (img, was_flipped_180).
+        Checks if a page is upside-down (180°) across 'he', 'en', or 'he+en', AND returns the
+        initial `segment_page()` tuple when upright so `recognize_page()` never runs segmentation twice!
+        Returns (img, was_flipped_180, cached_seg_or_None).
         """
         try:
-            if not self.is_ready():
-                return img, False
+            from core.bilingual_ocr import normalize_language_mode
             from core.hebocr.page.segment import segment_page
 
-            crops, _, _ = segment_page(img)
+            mode = normalize_language_mode(language_mode or self.language_mode)
+            if mode == "he" and not self.is_ready():
+                return img, False, None
+            if mode == "en" and not self.is_english_ready():
+                return img, False, None
+            if mode == "he+en" and not (self.is_ready() or self.is_english_ready()):
+                return img, False, None
+
+            seg = segment_page(img)
+            crops = seg[0]
             if not crops:
-                return img, False
+                return img, False, seg
 
             mid = len(crops) // 2
             sample = crops[max(0, mid - 1) : min(len(crops), mid + 1)]
             if not sample:
-                return img, False
+                return img, False, seg
 
-            _, confs_up = self._recognizer.read(sample, return_confidence=True)
-            avg_up = float(np.mean(confs_up)) if confs_up else 0.0
-
+            avg_up = self._score_orientation_crops(sample, mode)
             if avg_up >= 0.72:
-                return img, False
+                return img, False, seg
 
             sample_flipped = [c.rotate(180) for c in sample]
-            _, confs_flip = self._recognizer.read(sample_flipped, return_confidence=True)
-            avg_flip = float(np.mean(confs_flip)) if confs_flip else 0.0
+            avg_flip = self._score_orientation_crops(sample_flipped, mode)
 
             if avg_flip > avg_up + 0.09:
                 try:
                     from core.logger import log
-                    log.info(f"Auto-orient 180° fix: Upright conf={avg_up:.2f}, Flipped 180° conf={avg_flip:.2f}. Flipping page upright.")
+                    log.info(
+                        f"Auto-orient 180° fix ({mode}): Upright score={avg_up:.2f}, Flipped 180° score={avg_flip:.2f}. Flipping page upright."
+                    )
                 except Exception:
                     pass
-                return img.rotate(180), True
+                return img.rotate(180), True, None
+            return img, False, seg
         except Exception:
             pass
-        return img, False
+        return img, False, None
+
+    def verify_upright_orientation(
+        self,
+        img: Image.Image,
+        language_mode: Optional[str] = None,
+    ) -> Tuple[Image.Image, bool]:
+        """Backward-compatible wrapper returning (img, was_flipped_180)."""
+        out_img, flipped, _ = self.verify_upright_orientation_with_seg(img, language_mode=language_mode)
+        return out_img, flipped
 
     def preprocess_image_with_meta(
         self,
         img: Image.Image,
-        enhance_contrast: bool = True,
+        enhance_contrast: Optional[bool] = None,
         auto_crop_desk: bool = True,
         auto_orient: bool = True,
-        clean_shadows_lines: Optional[bool] = None
+        clean_shadows_lines: Optional[bool] = None,
+        clean_looseleaf: Optional[bool] = None,
     ) -> Tuple[Image.Image, dict]:
         """
-        Cleans and standardizes image for optimal Hebrew handwriting recognition.
+        Cleans and standardizes image for optimal handwriting recognition.
+        By default (`enhance_contrast=None`), destructive unconditional Contrast/Sharpness boosting
+        is disabled — a gentle contrast lift is only applied if image dynamic range (p95 - p5) < 65
+        (e.g. faint pencil notes).
         Returns (preprocessed_img, meta_dict) containing inverse coordinate mapping & red_margin_x.
         """
         if img.mode != "RGB":
@@ -639,35 +1022,46 @@ class OCREngine:
         if auto_crop_desk:
             img, coord_info = self.crop_document_if_desk_with_map(img)
 
+        use_looseleaf = self.clean_looseleaf if clean_looseleaf is None else bool(clean_looseleaf)
         red_margin_x = None
-        if self.clean_looseleaf:
+        if use_looseleaf:
             img, red_margin_x = self.clean_looseleaf_artifacts(img)
 
-        use_clean = self.clean_shadows_lines if clean_shadows_lines is None else clean_shadows_lines
+        use_clean = self.clean_shadows_lines if clean_shadows_lines is None else bool(clean_shadows_lines)
         if use_clean:
             img = self.clean_shadows_and_lines(img)
 
-        if enhance_contrast:
-            enhancer = ImageEnhance.Contrast(img)
-            img = enhancer.enhance(1.30)
-            sharpener = ImageEnhance.Sharpness(img)
-            img = sharpener.enhance(1.18)
+        # Gentle contrast lift ONLY when explicitly requested OR dynamic range is very low (faint pencil)
+        if enhance_contrast is True:
+            img = ImageEnhance.Contrast(img).enhance(1.22)
+        elif enhance_contrast is None:
+            try:
+                gray_check = np.asarray(img.convert("L"), dtype=np.float32)
+                if gray_check.size > 0:
+                    p_ink, p5, p95 = np.percentile(gray_check, [0.2, 5, 95])
+                    # Require BOTH p95-p5 < 65 AND p95-p0.2 < 85 so sparse high-contrast pages (<1% dark ink)
+                    # are never mistaken for faint low-contrast pencil scans.
+                    if float(p95 - p5) < 65.0 and float(p95 - p_ink) < 85.0:
+                        img = ImageEnhance.Contrast(img).enhance(1.22)
+            except Exception:
+                pass
 
         meta = {
             "coord_info": coord_info,
             "orig_size": (orig_w, orig_h),
             "proc_size": img.size,
-            "red_margin_x": red_margin_x
+            "red_margin_x": red_margin_x,
         }
         return img, meta
 
     def preprocess_image(
         self,
         img: Image.Image,
-        enhance_contrast: bool = True,
+        enhance_contrast: Optional[bool] = None,
         auto_crop_desk: bool = True,
         auto_orient: bool = True,
-        clean_shadows_lines: Optional[bool] = None
+        clean_shadows_lines: Optional[bool] = None,
+        clean_looseleaf: Optional[bool] = None,
     ) -> Image.Image:
         """Backward-compatible wrapper returning preprocessed image."""
         out, _ = self.preprocess_image_with_meta(
@@ -675,7 +1069,8 @@ class OCREngine:
             enhance_contrast=enhance_contrast,
             auto_crop_desk=auto_crop_desk,
             auto_orient=auto_orient,
-            clean_shadows_lines=clean_shadows_lines
+            clean_shadows_lines=clean_shadows_lines,
+            clean_looseleaf=clean_looseleaf,
         )
         return out
 
@@ -683,15 +1078,20 @@ class OCREngine:
         self,
         image_or_path: Any,
         box: Tuple[int, int, int, int],
-        learning_engine = None,
-        language_mode: Optional[str] = None
+        learning_engine=None,
+        language_mode: Optional[str] = None,
+        clean_looseleaf: Optional[bool] = None,
+        clean_shadows_lines: Optional[bool] = None,
+        high_accuracy: Optional[bool] = None,
+        cancel_event: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
         Recognizes handwriting strictly inside a user-drawn selection box (x, y, w, h).
         Ideal for margin notes (hagahos) or re-scanning a single paragraph.
         """
         if isinstance(image_or_path, (str, Path)):
-            img = ImageOps.exif_transpose(Image.open(str(image_or_path)))
+            with Image.open(str(image_or_path)) as im:
+                img = ImageOps.exif_transpose(im).copy()
         else:
             img = image_or_path
 
@@ -709,27 +1109,59 @@ class OCREngine:
             auto_crop_desk=False,
             auto_orient=False,
             verify_180=False,
-            language_mode=language_mode
+            language_mode=language_mode,
+            clean_looseleaf=clean_looseleaf,
+            clean_shadows_lines=clean_shadows_lines,
+            high_accuracy=high_accuracy,
+            cancel_event=cancel_event,
+        )
+
+    @staticmethod
+    def _is_cancelled(cancel_event: Optional[Any]) -> bool:
+        return bool(
+            cancel_event is not None
+            and callable(getattr(cancel_event, "is_set", None))
+            and cancel_event.is_set()
         )
 
     def recognize_page(
         self,
         image_or_path: Any,
-        learning_engine = None,
+        learning_engine=None,
         progress_callback: Optional[Callable[[int, int, str], None]] = None,
         auto_crop_desk: bool = True,
         auto_orient: bool = True,
         verify_180: Optional[bool] = None,
-        language_mode: Optional[str] = None
+        language_mode: Optional[str] = None,
+        clean_looseleaf: Optional[bool] = None,
+        clean_shadows_lines: Optional[bool] = None,
+        high_accuracy: Optional[bool] = None,
+        cancel_event: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
         Runs full-page segmentation and OCR recognition on an image,
         filtering looseleaf margin noise and mapping line bounding boxes
         back into exact displayed-image coordinates.
-        Supports 'he' (Hebrew only), 'he+en' (Simultaneous Hebrew + English), and 'en' (English only).
+        Supports per-call overrides (`clean_looseleaf`, `clean_shadows_lines`, `high_accuracy`,
+        `language_mode`, `cancel_event`) without mutating shared engine state.
         """
         from core.bilingual_ocr import normalize_language_mode
+
         active_lang = normalize_language_mode(language_mode or self.language_mode)
+        eff_high_acc = self.high_accuracy_mode if high_accuracy is None else bool(high_accuracy)
+
+        def _cancelled_result(img_size: Tuple[int, int] = (0, 0)) -> Dict[str, Any]:
+            return {
+                "lines": [],
+                "full_text": "",
+                "corrections_applied": 0,
+                "image_size": img_size,
+                "language_mode": active_lang,
+                "cancelled": True,
+            }
+
+        if self._is_cancelled(cancel_event):
+            return _cancelled_result()
 
         if active_lang in ("he", "he+en"):
             self.load_model()
@@ -738,43 +1170,85 @@ class OCREngine:
                 progress_callback(3, 100, "Loading offline English OCR engine...")
             self.load_english_model()
 
+        if self._is_cancelled(cancel_event):
+            return _cancelled_result()
+
         if isinstance(image_or_path, (str, Path)):
-            img = Image.open(str(image_or_path))
+            with Image.open(str(image_or_path)) as im:
+                img = im.copy()
         else:
             img = image_or_path
 
-        img, meta = self.preprocess_image_with_meta(img, auto_crop_desk=auto_crop_desk, auto_orient=auto_orient)
+        img, meta = self.preprocess_image_with_meta(
+            img,
+            auto_crop_desk=auto_crop_desk,
+            auto_orient=auto_orient,
+            clean_shadows_lines=clean_shadows_lines,
+            clean_looseleaf=clean_looseleaf,
+        )
         proc_w, proc_h = meta["proc_size"]
         orig_w, orig_h = meta["orig_size"]
         coord_info = meta["coord_info"]
         red_margin_x = meta["red_margin_x"]
 
-        do_verify_180 = self.check_upside_down if verify_180 is None else verify_180
+        if self._is_cancelled(cancel_event):
+            return _cancelled_result((orig_w, orig_h))
+
+        do_verify_180 = self.check_upside_down if verify_180 is None else bool(verify_180)
         flipped_180 = False
-        if do_verify_180 and active_lang != "en":
+        cached_seg = None
+        if do_verify_180:
             if progress_callback:
                 progress_callback(5, 100, "Checking page orientation...")
-            img, flipped_180 = self.verify_upright_orientation(img)
+            img, flipped_180, cached_seg = self.verify_upright_orientation_with_seg(
+                img, language_mode=active_lang
+            )
+            if flipped_180 and red_margin_x is not None:
+                red_margin_x = proc_w - red_margin_x
+
+        if self._is_cancelled(cancel_event):
+            return _cancelled_result((orig_w, orig_h))
 
         if progress_callback:
             progress_callback(10, 100, "Segmenting handwriting lines...")
 
+        # Per-call Hebrew decode configuration (never mutates shared self._recognizer!)
+        if eff_high_acc and active_lang in ("he", "he+en"):
+            word_lm = self._sync_word_lm_with_learning(learning_engine)
+            hebrew_read_kwargs: Dict[str, Any] = {
+                "beam_width": self.HIGH_ACC_BEAM_WIDTH,
+                "word_lm": word_lm,
+                "word_weight": self.HIGH_ACC_WORD_WEIGHT if word_lm is not None else 0.0,
+            }
+        else:
+            hebrew_read_kwargs = {
+                "beam_width": 0,
+                "word_lm": None,
+                "word_weight": 0.0,
+            }
+
         if active_lang == "he":
-            raw_results = self._recognizer.read_page(img)
+            raw_results = self._recognizer.read_page(
+                img,
+                pre_segmented=cached_seg if not flipped_180 else None,
+                **hebrew_read_kwargs,
+            )
 
             if isinstance(raw_results, tuple) and len(raw_results) == 2:
-                page_transcript, line_records = raw_results
+                _, line_records = raw_results
             elif isinstance(raw_results, list):
                 line_records = raw_results
-                page_transcript = ""
             else:
                 line_records = [raw_results]
-                page_transcript = ""
         else:
-            from core.hebocr.page.segment import segment_page
             from core.bilingual_ocr import recognize_lines_bilingual
+            from core.hebocr.page.segment import segment_page
 
-            crops, boxes, angle = segment_page(img)
+            if cached_seg is not None and not flipped_180:
+                crops, boxes, angle = cached_seg
+            else:
+                crops, boxes, angle = segment_page(img)
+
             if not crops:
                 line_records = []
             else:
@@ -782,9 +1256,11 @@ class OCREngine:
                     crops=crops,
                     hebrew_recognizer=self._recognizer,
                     english_recognizer=self._english_recognizer,
-                    lexicon=self._hebrew_lexicon,
+                    lexicon=self._ensure_hebrew_lexicon(),
                     language_mode=active_lang,
                     progress_callback=progress_callback,
+                    hebrew_read_kwargs=hebrew_read_kwargs,
+                    cancel_event=cancel_event,
                 )
                 line_records = [
                     {
@@ -797,33 +1273,39 @@ class OCREngine:
                     for t, c, b, lang in zip(texts, confs, boxes, langs)
                 ]
 
+        if self._is_cancelled(cancel_event):
+            return _cancelled_result((orig_w, orig_h))
+
         total_lines = len(line_records)
         lines_data = []
         full_text_lines = []
         total_corrections = 0
 
         for idx, line_item in enumerate(line_records):
+            if self._is_cancelled(cancel_event):
+                return _cancelled_result((orig_w, orig_h))
+
             if progress_callback and active_lang == "he":
                 pct = 20 + int((idx / max(1, total_lines)) * 75)
                 progress_callback(pct, 100, f"Reading line {idx + 1} of {total_lines}...")
 
             if isinstance(line_item, dict):
-                raw_line_text = str(line_item.get('text', '')).strip()
-                confidence = float(line_item.get('confidence', 1.0))
-                box = line_item.get('box', None)
-                skew = float(line_item.get('skew', 0.0))
-                line_lang = str(line_item.get('language', active_lang if active_lang != 'he+en' else 'he'))
+                raw_line_text = str(line_item.get("text", "")).strip()
+                confidence = float(line_item.get("confidence", 1.0))
+                box = line_item.get("box", None)
+                skew = float(line_item.get("skew", 0.0))
+                line_lang = str(line_item.get("language", active_lang if active_lang != "he+en" else "he"))
             else:
-                raw_line_text = getattr(line_item, 'text', str(line_item)).strip()
-                confidence = getattr(line_item, 'confidence', 1.0)
-                box = getattr(line_item, 'box', None)
-                skew = getattr(line_item, 'skew', 0.0)
-                line_lang = active_lang if active_lang != 'he+en' else 'he'
+                raw_line_text = getattr(line_item, "text", str(line_item)).strip()
+                confidence = getattr(line_item, "confidence", 1.0)
+                box = getattr(line_item, "box", None)
+                skew = getattr(line_item, "skew", 0.0)
+                line_lang = active_lang if active_lang != "he+en" else "he"
 
             if not raw_line_text or raw_line_text.startswith("{'text'") or raw_line_text.startswith("[{'text'"):
                 continue
 
-            # Filter out stray border/margin noise boxes (e.g. top dark edge strip or residual left-margin speck)
+            # Filter out stray border/margin noise boxes
             if isinstance(box, dict):
                 bx = float(box.get("x", 0))
                 by = float(box.get("y", 0))
@@ -835,51 +1317,68 @@ class OCREngine:
                 if (by < 18 or (by + bh) > proc_h - 12) and clean_len <= 2 and bh < 60:
                     continue
 
-                # 2. Tiny 1-2 char noise blob strictly inside the far-left binder-hole margin (left of red margin line)
-                if red_margin_x is not None and (bx + bw) < (red_margin_x - 10) and clean_len <= 3 and bw < proc_w * 0.12:
-                    continue
+                # 2. Tiny 1-3 char noise blob strictly inside the empty binder-hole margin outside red_margin_x
+                if red_margin_x is not None and clean_len <= 3 and bw < proc_w * 0.12:
+                    if red_margin_x < proc_w * 0.5 and (bx + bw) < (red_margin_x - 10):
+                        continue
+                    if red_margin_x >= proc_w * 0.5 and bx > (red_margin_x + 10):
+                        continue
 
-                # 3. Single stray character box smaller than 4% width on extreme left/right edge
+                # 3. Single stray character box smaller than 8% width on extreme left/right edge
                 if clean_len <= 1 and (bx < proc_w * 0.06 or (bx + bw) > proc_w * 0.96) and bw < proc_w * 0.08:
                     continue
 
             # Strip single isolated phantom Hebrew edge letters caused by thin paper border strokes
             if line_lang != "en":
-                import re as _re
-                raw_line_text = _re.sub(r'^[ןך]\s+', '', raw_line_text)
-                raw_line_text = _re.sub(r'\s+[ןך]$', '', raw_line_text)
+                raw_line_text = re.sub(r"^[ןך]\s+", "", raw_line_text)
+                raw_line_text = re.sub(r"\s+[ןך]$", "", raw_line_text)
             raw_line_text = raw_line_text.strip()
             if not raw_line_text:
                 continue
 
-            if learning_engine and line_lang != "en":
-                clean_text, applied = learning_engine.apply_corrections(raw_line_text)
+            if learning_engine:
+                try:
+                    clean_text, applied = learning_engine.apply_corrections(raw_line_text, line_lang=line_lang)
+                except TypeError:
+                    # Safe fallback for legacy/mock learning_engine taking only (text,)
+                    if line_lang != "en":
+                        clean_text, applied = learning_engine.apply_corrections(raw_line_text)
+                    else:
+                        clean_text, applied = raw_line_text, []
                 total_corrections += len(applied)
             else:
                 clean_text = raw_line_text
                 applied = []
 
-            # Map bounding box from preprocessed/warped OCR coordinates back to displayed image pixels!
+            # Map bounding box from deskewed/preprocessed/warped OCR coordinates back to displayed image pixels!
             mapped_box = box
             if isinstance(box, dict):
+                work_box = dict(box)
                 if flipped_180:
-                    box = {
-                        "x": int(proc_w - box.get("x", 0) - box.get("w", 0)),
-                        "y": int(proc_h - box.get("y", 0) - box.get("h", 0)),
-                        "w": int(box.get("w", 0)),
-                        "h": int(box.get("h", 0))
+                    work_box = {
+                        "x": int(proc_w - work_box.get("x", 0) - work_box.get("w", 0)),
+                        "y": int(proc_h - work_box.get("y", 0) - work_box.get("h", 0)),
+                        "w": int(work_box.get("w", 0)),
+                        "h": int(work_box.get("h", 0)),
                     }
-                mapped_box = _map_box_to_original(box, coord_info, orig_w, orig_h)
+                mapped_box = _map_box_to_original(
+                    work_box,
+                    coord_info,
+                    orig_w,
+                    orig_h,
+                    skew=skew,
+                    proc_size=(proc_w, proc_h),
+                )
 
             lines_data.append({
-                'index': len(lines_data),
-                'text': clean_text,
-                'raw_text': raw_line_text,
-                'confidence': confidence,
-                'box': mapped_box,
-                'skew': skew,
-                'language': line_lang,
-                'applied': applied
+                "index": len(lines_data),
+                "text": clean_text,
+                "raw_text": raw_line_text,
+                "confidence": confidence,
+                "box": mapped_box,
+                "skew": skew,
+                "language": line_lang,
+                "applied": applied,
             })
             if clean_text:
                 full_text_lines.append(clean_text)
@@ -888,9 +1387,9 @@ class OCREngine:
             progress_callback(100, 100, "Done!")
 
         return {
-            'lines': lines_data,
-            'full_text': "\n".join(full_text_lines),
-            'corrections_applied': total_corrections,
-            'image_size': (orig_w, orig_h),
-            'language_mode': active_lang
+            "lines": lines_data,
+            "full_text": "\n".join(full_text_lines),
+            "corrections_applied": total_corrections,
+            "image_size": (orig_w, orig_h),
+            "language_mode": active_lang,
         }

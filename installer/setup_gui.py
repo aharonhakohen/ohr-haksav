@@ -1,38 +1,39 @@
 # -*- coding: utf-8 -*-
 """
-Ohr HaKsav - Modern Windows Installation Wizard GUI
+Ohr HaKsav - Modern Windows Installation Wizard GUI (v1.6)
 Features the 3D logo banner, high-contrast typography, folder selection,
-shortcut creation, and automatic launch.
+multi-path domain/OneDrive shortcut creation & cleanup, and automatic launch.
 """
 
-import os
-import sys
+import csv
+import glob
+import io
 import json
+import os
 import shutil
 import subprocess
+import sys
+import tempfile
 import time
 
 from PyQt6.QtWidgets import (
-    QApplication, QWizard, QWizardPage, QVBoxLayout, QHBoxLayout, 
-    QLabel, QLineEdit, QPushButton, QCheckBox, QProgressBar, 
-    QFileDialog, QMessageBox, QFrame
+    QApplication, QWizard, QWizardPage, QVBoxLayout, QHBoxLayout,
+    QLabel, QLineEdit, QPushButton, QCheckBox, QProgressBar,
+    QFileDialog, QMessageBox
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QPixmap, QIcon, QFont, QColor, QPalette
+from PyQt6.QtGui import QPixmap, QIcon, QColor, QPalette
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 APP_ROOT = os.path.dirname(BASE_DIR)
 
+
 def get_resource_path(rel_path: str) -> str:
     """
     Resolve absolute path to resource files.
-    Works for:
-      1. PyInstaller single-file mode (sys._MEIPASS)
-      2. PyInstaller onedir mode (sys.executable dir)
-      3. Development source tree (relative to TorahNotesOCR root)
-      4. installer folder fallback
+    Works for PyInstaller onefile/onedir and development source trees.
     """
-    if hasattr(sys, '_MEIPASS'):
+    if hasattr(sys, "_MEIPASS"):
         candidate = os.path.join(sys._MEIPASS, rel_path)
         if os.path.exists(candidate):
             return candidate
@@ -40,7 +41,7 @@ def get_resource_path(rel_path: str) -> str:
         if os.path.exists(candidate_bare):
             return candidate_bare
 
-    if getattr(sys, 'frozen', False):
+    if getattr(sys, "frozen", False):
         candidate = os.path.join(os.path.dirname(sys.executable), rel_path)
         if os.path.exists(candidate):
             return candidate
@@ -55,13 +56,17 @@ def get_resource_path(rel_path: str) -> str:
 
     return rel_path
 
+
 def get_app_version() -> str:
     vpath = get_resource_path("version.json")
     try:
         with open(vpath, "r", encoding="utf-8") as f:
-            return json.load(f).get("version", "1.1.2")
+            ver = str(json.load(f).get("version", "")).strip()
+            if ver:
+                return ver
     except Exception:
-        return "1.1.2"
+        pass
+    return "1.6.0"
 
 
 def get_windows_desktop_dirs() -> list:
@@ -71,8 +76,7 @@ def get_windows_desktop_dirs() -> list:
     Folder Redirection (e.g. \\fileserver\userdata$\<user>\Desktop), and OneDrive.
     """
     candidates = []
-    
-    # 1. Windows Shell API (CSIDL_DESKTOPDIRECTORY = 0x0010)
+
     try:
         import ctypes
         buf = ctypes.create_unicode_buffer(260)
@@ -83,7 +87,6 @@ def get_windows_desktop_dirs() -> list:
     except Exception:
         pass
 
-    # 2. Windows Registry: User Shell Folders
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as k:
@@ -94,19 +97,16 @@ def get_windows_desktop_dirs() -> list:
     except Exception:
         pass
 
-    # 3. OneDrive Desktop
     onedrive = os.environ.get("OneDrive", "").strip()
     if onedrive:
         od_desktop = os.path.join(onedrive, "Desktop")
         if os.path.exists(od_desktop):
             candidates.append(od_desktop)
 
-    # 4. Standard local profile Desktop
     local_desktop = os.path.join(os.path.expanduser("~"), "Desktop")
     if os.path.exists(local_desktop):
         candidates.append(local_desktop)
 
-    # Deduplicate while preserving order (case-insensitive on Windows)
     seen = set()
     result = []
     for c in candidates:
@@ -125,8 +125,7 @@ def get_windows_start_menu_dirs() -> list:
     Roaming Profiles, and local AppData.
     """
     candidates = []
-    
-    # 1. Windows Shell API (CSIDL_PROGRAMS = 0x0002)
+
     try:
         import ctypes
         buf = ctypes.create_unicode_buffer(260)
@@ -137,7 +136,6 @@ def get_windows_start_menu_dirs() -> list:
     except Exception:
         pass
 
-    # 2. Windows Registry
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as k:
@@ -148,7 +146,6 @@ def get_windows_start_menu_dirs() -> list:
     except Exception:
         pass
 
-    # 3. Local APPDATA Start Menu
     local_sm = os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs")
     if os.path.exists(local_sm):
         candidates.append(local_sm)
@@ -167,43 +164,50 @@ def get_windows_start_menu_dirs() -> list:
 def create_windows_shortcut(lnk_path: str, target_exe: str, icon_path: str, description: str) -> bool:
     """
     Create Windows .lnk shortcut using native Windows Script Host (cscript) first,
-    falling back to PowerShell. Does not require ExecutionPolicy permissions and
-    functions reliably on UNC domain shares and restricted workstation environments.
+    falling back to PowerShell.
     """
-    import tempfile
-    
     target_dir = os.path.dirname(lnk_path)
     os.makedirs(target_dir, exist_ok=True)
     exe_dir = os.path.dirname(target_exe)
 
-    # Method 1: Windows Script Host (VBScript via cscript) - Built-in, zero policy restriction
+    # Method 1: Windows Script Host (VBScript via cscript)
+    vbs_file = ""
     try:
-        vbs_script = f'''Set oWS = WScript.CreateObject("WScript.Shell")
-sLinkFile = "{lnk_path}"
-Set oLink = oWS.CreateShortcut(sLinkFile)
-oLink.TargetPath = "{target_exe}"
-oLink.WorkingDirectory = "{exe_dir}"
-oLink.IconLocation = "{icon_path}"
-oLink.Description = "{description}"
-oLink.Save
-'''
-        fd, vbs_file = tempfile.mkstemp(suffix=".vbs")
-        with open(fd, "w", encoding="utf-8") as f:
+        vbs_lnk = lnk_path.replace('"', '""')
+        vbs_target = target_exe.replace('"', '""')
+        vbs_dir = exe_dir.replace('"', '""')
+        vbs_ico = icon_path.replace('"', '""')
+        vbs_desc = description.replace('"', '""')
+        vbs_script = (
+            'Set oWS = WScript.CreateObject("WScript.Shell")\n'
+            f'sLinkFile = "{vbs_lnk}"\n'
+            'Set oLink = oWS.CreateShortcut(sLinkFile)\n'
+            f'oLink.TargetPath = "{vbs_target}"\n'
+            f'oLink.WorkingDirectory = "{vbs_dir}"\n'
+            f'oLink.IconLocation = "{vbs_ico}"\n'
+            f'oLink.Description = "{vbs_desc}"\n'
+            'oLink.Save\n'
+        )
+        fd, vbs_file = tempfile.mkstemp(suffix=".vbs", prefix="ohr_haksav_sc_")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(vbs_script)
-        
+
         res = subprocess.run(
             ["cscript", "//nologo", vbs_file],
             capture_output=True,
             text=True,
-            creationflags=0x08000000
+            creationflags=0x08000000,
         )
-        if os.path.exists(vbs_file):
-            os.remove(vbs_file)
-            
         if res.returncode == 0 and os.path.exists(lnk_path):
             return True
     except Exception:
         pass
+    finally:
+        if vbs_file and os.path.exists(vbs_file):
+            try:
+                os.remove(vbs_file)
+            except Exception:
+                pass
 
     # Method 2: PowerShell fallback
     try:
@@ -212,19 +216,19 @@ oLink.Save
         dir_esc = exe_dir.replace("'", "''")
         ico_esc = icon_path.replace("'", "''")
         desc_esc = description.replace("'", "''")
-        ps_cmd = f"""
-        $ws = New-Object -ComObject WScript.Shell;
-        $s = $ws.CreateShortcut('{lnk_esc}');
-        $s.TargetPath = '{target_esc}';
-        $s.WorkingDirectory = '{dir_esc}';
-        $s.IconLocation = '{ico_esc}';
-        $s.Description = '{desc_esc}';
-        $s.Save();
-        """
+        ps_cmd = (
+            "$ws = New-Object -ComObject WScript.Shell; "
+            f"$s = $ws.CreateShortcut('{lnk_esc}'); "
+            f"$s.TargetPath = '{target_esc}'; "
+            f"$s.WorkingDirectory = '{dir_esc}'; "
+            f"$s.IconLocation = '{ico_esc}'; "
+            f"$s.Description = '{desc_esc}'; "
+            "$s.Save();"
+        )
         res = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
             capture_output=True,
-            creationflags=0x08000000
+            creationflags=0x08000000,
         )
         if res.returncode == 0 and os.path.exists(lnk_path):
             return True
@@ -237,14 +241,12 @@ oLink.Save
 def create_common_start_menu_shortcut(target_exe: str, icon_path: str, description: str, allow_uac: bool = True) -> bool:
     """
     Creates Ohr HaKsav.lnk in the local All-Users Start Menu (C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs).
-    On Windows 11 domain PCs with Folder Redirection (UNC Start Menu \\\\server\\...), Windows 11's Start Menu
-    ignores shortcuts stored on UNC shares and ONLY indexes local ProgramData Start Menu shortcuts.
-    If not running elevated, optionally triggers a single clean UAC elevation prompt via ShellExecuteW('runas').
+    On Windows 11 domain PCs with Folder Redirection, Windows ignores UNC Start Menu shortcuts.
+    Uses a unique temp script with properly escaped paths if UAC elevation is requested.
     """
-    import tempfile
     common_sm = os.path.join(
         os.environ.get("PROGRAMDATA", r"C:\ProgramData"),
-        r"Microsoft\Windows\Start Menu\Programs"
+        r"Microsoft\Windows\Start Menu\Programs",
     )
     lnk_path = os.path.join(common_sm, "Ohr HaKsav.lnk")
     if create_windows_shortcut(lnk_path, target_exe, icon_path, description):
@@ -255,13 +257,15 @@ def create_common_start_menu_shortcut(target_exe: str, icon_path: str, descripti
 
     try:
         import ctypes
+        fd, ps_script = tempfile.mkstemp(suffix=".ps1", prefix="ohr_haksav_sm_")
         lnk_esc = lnk_path.replace("'", "''")
         target_esc = target_exe.replace("'", "''")
         dir_esc = os.path.dirname(target_exe).replace("'", "''")
         ico_esc = icon_path.replace("'", "''")
         desc_esc = description.replace("'", "''")
-        ps_script = os.path.join(tempfile.gettempdir(), "ohr_haksav_startmenu_shortcut.ps1")
-        with open(ps_script, "w", encoding="utf-8") as f:
+        ps_esc = ps_script.replace("'", "''")
+
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(
                 "$ws = New-Object -ComObject WScript.Shell\n"
                 f"$s = $ws.CreateShortcut('{lnk_esc}')\n"
@@ -270,7 +274,7 @@ def create_common_start_menu_shortcut(target_exe: str, icon_path: str, descripti
                 f"$s.IconLocation = '{ico_esc}'\n"
                 f"$s.Description = '{desc_esc}'\n"
                 "$s.Save()\n"
-                f"Remove-Item -Path '{ps_script}' -Force -ErrorAction SilentlyContinue\n"
+                f"Remove-Item -Path '{ps_esc}' -Force -ErrorAction SilentlyContinue\n"
             )
         ret = ctypes.windll.shell32.ShellExecuteW(
             None,
@@ -278,7 +282,7 @@ def create_common_start_menu_shortcut(target_exe: str, icon_path: str, descripti
             "powershell.exe",
             f'-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File "{ps_script}"',
             None,
-            0
+            0,
         )
         if ret > 32:
             for _ in range(25):
@@ -301,6 +305,38 @@ def register_app_paths(exe_path: str):
     except Exception:
         pass
 
+
+def _kill_running_ohr_haksav_instances() -> bool:
+    """Terminates running OhrHaKsav.exe and any legacy versioned OhrHaKsav_v*.exe processes."""
+    killed_any = False
+    try:
+        chk = subprocess.run(
+            ["tasklist", "/fo", "csv", "/nh"],
+            capture_output=True,
+            text=True,
+            creationflags=0x08000000,
+        )
+        targets = set()
+        for row in csv.reader(io.StringIO(chk.stdout)):
+            if not row:
+                continue
+            img_name = row[0].strip()
+            low = img_name.lower()
+            if low == "ohrhaksav.exe" or (low.startswith("ohrhaksav_v") and low.endswith(".exe")):
+                targets.add(img_name)
+
+        for img_name in targets:
+            subprocess.run(
+                ["taskkill", "/f", "/im", img_name],
+                capture_output=True,
+                creationflags=0x08000000,
+            )
+            killed_any = True
+    except Exception:
+        pass
+    return killed_any
+
+
 class InstallWorker(QThread):
     progress = pyqtSignal(int, str)
     finished = pyqtSignal(bool, str)
@@ -319,17 +355,12 @@ class InstallWorker(QThread):
             os.makedirs(self.target_dir, exist_ok=True)
             self.progress.emit(3, "Checking running processes...")
 
-            # 1. Gracefully close any running OhrHaKsav.exe to prevent file-locking conflicts
-            try:
-                chk = subprocess.run(["tasklist", "/fi", "imagename eq OhrHaKsav.exe"], capture_output=True, text=True)
-                if "OhrHaKsav.exe" in chk.stdout:
-                    self.progress.emit(4, "Closing active Ohr HaKsav instance for upgrade...")
-                    subprocess.run(["taskkill", "/f", "/im", "OhrHaKsav.exe"], capture_output=True)
-                    time.sleep(1)
-            except Exception:
-                pass
+            # 1. Close any running OhrHaKsav.exe or legacy OhrHaKsav_v*.exe to prevent lock conflicts
+            if _kill_running_ohr_haksav_instances():
+                self.progress.emit(4, "Closed active Ohr HaKsav instance for upgrade...")
+                time.sleep(1.0)
 
-            # 2. When upgrading an existing installation, cleanly remove old application binaries
+            # 2. Cleanly remove old application binaries & orphaned OhrHaKsav_v*.exe copies
             # Note: User data (%APPDATA%\OhrHaKsav) is completely isolated and never touched!
             if os.path.exists(self.target_dir):
                 self.progress.emit(6, "Refreshing application directory...")
@@ -337,28 +368,30 @@ class InstallWorker(QThread):
                     p = os.path.join(self.target_dir, item)
                     if os.path.exists(p):
                         shutil.rmtree(p, ignore_errors=True)
-                old_exe = os.path.join(self.target_dir, "OhrHaKsav.exe")
-                if os.path.exists(old_exe):
-                    try:
-                        os.remove(old_exe)
-                    except Exception:
-                        pass
+
+                for exe_candidate in [os.path.join(self.target_dir, "OhrHaKsav.exe")] + glob.glob(
+                    os.path.join(self.target_dir, "OhrHaKsav_v*.exe")
+                ):
+                    if os.path.exists(exe_candidate):
+                        try:
+                            os.remove(exe_candidate)
+                        except Exception:
+                            pass
 
             self.progress.emit(8, "Preparing destination folder...")
 
             # Check if an embedded payload.zip is present (single-file installer mode)
-            base_dir = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+            base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
             payload_candidates = [
                 os.path.join(base_dir, "payload.zip"),
-                os.path.join(os.path.dirname(sys.executable), "payload.zip") if getattr(sys, 'frozen', False) else "",
+                os.path.join(os.path.dirname(sys.executable), "payload.zip") if getattr(sys, "frozen", False) else "",
                 os.path.join(APP_ROOT, "dist", "payload.zip"),
-                get_resource_path("payload.zip")
+                get_resource_path("payload.zip"),
             ]
             embedded_zip = next((p for p in payload_candidates if p and os.path.exists(p)), None)
 
             if embedded_zip:
-                # Extract embedded offline zip payload
-                with zipfile.ZipFile(embedded_zip, 'r') as zf:
+                with zipfile.ZipFile(embedded_zip, "r") as zf:
                     infolist = zf.infolist()
                     total = len(infolist)
                     for idx, info in enumerate(infolist):
@@ -366,9 +399,8 @@ class InstallWorker(QThread):
                         pct = 10 + int((idx / max(1, total)) * 75)
                         self.progress.emit(pct, f"Extracting: {os.path.basename(info.filename)}")
             else:
-                # Fallback: copy files from directory
                 all_files = []
-                for root, dirs, files in os.walk(self.source_dir):
+                for root, _dirs, files in os.walk(self.source_dir):
                     for f in files:
                         src_f = os.path.join(root, f)
                         rel_f = os.path.relpath(src_f, self.source_dir)
@@ -379,7 +411,7 @@ class InstallWorker(QThread):
                     dst_f = os.path.join(self.target_dir, rel_f)
                     os.makedirs(os.path.dirname(dst_f), exist_ok=True)
                     shutil.copy2(src_f, dst_f)
-                    
+
                     pct = 10 + int((idx / max(1, total_files)) * 75)
                     self.progress.emit(pct, f"Copying: {os.path.basename(rel_f)}")
 
@@ -387,124 +419,117 @@ class InstallWorker(QThread):
             exe_path = os.path.join(self.target_dir, "OhrHaKsav.exe")
             ico_path = os.path.join(self.target_dir, "assets", "ohr_haksav.ico")
             if not os.path.exists(ico_path):
+                ico_path = os.path.join(self.target_dir, "_internal", "assets", "ohr_haksav.ico")
+            if not os.path.exists(ico_path):
                 ico_path = exe_path
 
-            # Create shortcuts across all active desktop and start menu directories
-            # (including redirected network shares and local profiles)
+            desktop_dirs = get_windows_desktop_dirs()
+            sm_dirs = get_windows_start_menu_dirs()
+
             if self.create_desktop:
-                for d_dir in get_windows_desktop_dirs():
+                for d_dir in desktop_dirs:
                     lnk = os.path.join(d_dir, "Ohr HaKsav.lnk")
                     create_windows_shortcut(
                         lnk,
                         exe_path,
                         ico_path,
-                        "Ohr HaKsav - Offline Torah Notes OCR Studio"
+                        "Ohr HaKsav - Offline Torah Notes OCR Studio",
                     )
 
             if self.create_startmenu:
-                sm_dirs = get_windows_start_menu_dirs()
                 has_unc_redirect = any(d.startswith("\\\\") for d in sm_dirs)
                 for sm_dir in sm_dirs:
-                    # Single clean top-level shortcut directly in Programs for Windows 11 'All apps' & Search
                     top_lnk = os.path.join(sm_dir, "Ohr HaKsav.lnk")
                     create_windows_shortcut(
                         top_lnk,
                         exe_path,
                         ico_path,
-                        "Ohr HaKsav - Offline Torah Notes OCR Studio"
+                        "Ohr HaKsav - Offline Torah Notes OCR Studio",
                     )
-                    # Clean up redundant legacy subfolder duplicate (Windows 11 deduplicates/hides colliding folder+lnk)
                     legacy_sub = os.path.join(sm_dir, "Ohr HaKsav")
                     if os.path.isdir(legacy_sub):
                         shutil.rmtree(legacy_sub, ignore_errors=True)
 
-                # Always ensure a local ProgramData Start Menu shortcut exists when elevated,
-                # or prompt once via UAC on Windows 11 PCs with UNC-redirected Start Menus
-                # (since Windows 11 does not index .lnk shortcuts stored on UNC network shares).
                 create_common_start_menu_shortcut(
                     exe_path,
                     ico_path,
                     "Ohr HaKsav - Offline Torah Notes OCR Studio",
-                    allow_uac=has_unc_redirect
+                    allow_uac=has_unc_redirect,
                 )
 
-            # Register HKCU App Paths and Windows Add/Remove Programs (HKCU Uninstall)
             register_app_paths(exe_path)
-            self._register_uninstall(self.target_dir, exe_path, ico_path)
+            self._register_uninstall(self.target_dir, exe_path, ico_path, desktop_dirs, sm_dirs)
 
             self.progress.emit(100, "Installation completed successfully!")
             self.finished.emit(True, exe_path)
         except Exception as e:
             self.finished.emit(False, str(e))
 
-    def _create_shortcut(self, lnk_path: str, target_exe: str, icon_path: str, description: str):
-        """Creates Windows shortcut (.lnk) with hardened parameters and string escaping."""
-        lnk_esc = lnk_path.replace("'", "''")
-        target_esc = target_exe.replace("'", "''")
-        dir_esc = os.path.dirname(target_exe).replace("'", "''")
-        ico_esc = icon_path.replace("'", "''")
-        desc_esc = description.replace("'", "''")
-        ps_cmd = f"""
-        $ws = New-Object -ComObject WScript.Shell;
-        $s = $ws.CreateShortcut('{lnk_esc}');
-        $s.TargetPath = '{target_esc}';
-        $s.WorkingDirectory = '{dir_esc}';
-        $s.IconLocation = '{ico_esc}';
-        $s.Description = '{desc_esc}';
-        $s.Save();
-        """
-        subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
-            capture_output=True,
-            creationflags=0x08000000
-        )
-
-    def _register_uninstall(self, target_dir: str, exe_path: str, ico_path: str):
-        """Registers the application in Windows Settings / Control Panel Installed Apps."""
+    def _register_uninstall(
+        self,
+        target_dir: str,
+        exe_path: str,
+        ico_path: str,
+        desktop_dirs: list,
+        sm_dirs: list,
+    ):
+        """Registers the application in Windows Installed Apps and writes a UTF-8 domain-aware uninstall.bat."""
         import winreg
         try:
             uninstaller_bat = os.path.join(target_dir, "uninstall.bat")
-            desktop_lnk = os.path.join(os.path.expanduser("~"), "Desktop", "Ohr HaKsav.lnk")
-            start_menu_top_lnk = os.path.join(
-                os.environ.get("APPDATA", ""), 
-                r"Microsoft\Windows\Start Menu\Programs\Ohr HaKsav.lnk"
+
+            del_lines = []
+            seen_lnks = set()
+            for d_dir in desktop_dirs:
+                lnk = os.path.join(d_dir, "Ohr HaKsav.lnk")
+                norm = os.path.normpath(lnk).lower()
+                if norm not in seen_lnks:
+                    seen_lnks.add(norm)
+                    del_lines.append(f'if exist "{lnk}" del /f /q "{lnk}" >nul 2>&1')
+
+            for sm_dir in sm_dirs:
+                top_lnk = os.path.join(sm_dir, "Ohr HaKsav.lnk")
+                sub_dir = os.path.join(sm_dir, "Ohr HaKsav")
+                norm_lnk = os.path.normpath(top_lnk).lower()
+                if norm_lnk not in seen_lnks:
+                    seen_lnks.add(norm_lnk)
+                    del_lines.append(f'if exist "{top_lnk}" del /f /q "{top_lnk}" >nul 2>&1')
+                    del_lines.append(f'if exist "{sub_dir}" rmdir /s /q "{sub_dir}" >nul 2>&1')
+
+            del_lines.append(
+                'if exist "%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Ohr HaKsav.lnk" '
+                'del /f /q "%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Ohr HaKsav.lnk" >nul 2>&1'
             )
-            start_menu_dir = os.path.join(
-                os.environ.get("APPDATA", ""), 
-                r"Microsoft\Windows\Start Menu\Programs\Ohr HaKsav"
+            shortcut_cleanup_block = "\n".join(del_lines)
+
+            bat_content = (
+                "@echo off\n"
+                "chcp 65001 >nul\n"
+                "title Uninstalling Ohr HaKsav...\n"
+                "echo ===================================================\n"
+                "echo Uninstalling Ohr HaKsav (אור הכתב)...\n"
+                "echo ===================================================\n"
+                "\n"
+                "echo [1/3] Removing desktop and start menu shortcuts...\n"
+                f"{shortcut_cleanup_block}\n"
+                "\n"
+                "echo [2/3] Removing Windows registry entry...\n"
+                'reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OhrHaKsav" /f >nul 2>&1\n'
+                'reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KsavKooker" /f >nul 2>&1\n'
+                'reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\OhrHaKsav.exe" /f >nul 2>&1\n'
+                "\n"
+                "echo [3/3] Removing application files...\n"
+                'cd /d "%TEMP%"\n'
+                f'start /b "" cmd /c timeout /t 2 /nobreak ^>nul ^& rmdir /s /q "{target_dir}"\n'
+                "\n"
+                "echo.\n"
+                "echo Ohr HaKsav has been removed from your computer.\n"
+                "echo.\n"
+                "timeout /t 3\n"
             )
-            
-            # Generate clean uninstaller batch script
-            bat_content = f"""@echo off
-title Uninstalling Ohr HaKsav...
-echo ===================================================
-echo Uninstalling Ohr HaKsav (אור הכתב)...
-echo ===================================================
-
-echo [1/3] Removing desktop and start menu shortcuts...
-if exist "{desktop_lnk}" del /f /q "{desktop_lnk}"
-if exist "{start_menu_top_lnk}" del /f /q "{start_menu_top_lnk}"
-if exist "{start_menu_dir}" rmdir /s /q "{start_menu_dir}"
-if exist "%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Ohr HaKsav.lnk" del /f /q "%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Ohr HaKsav.lnk" >nul 2>&1
-
-echo [2/3] Removing Windows registry entry...
-reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OhrHaKsav" /f >nul 2>&1
-reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KsavKooker" /f >nul 2>&1
-reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\OhrHaKsav.exe" /f >nul 2>&1
-
-echo [3/3] Removing application files...
-cd /d "%TEMP%"
-start /b "" cmd /c timeout /t 2 /nobreak ^>nul ^& rmdir /s /q "{target_dir}"
-
-echo.
-echo Ohr HaKsav has been removed from your computer.
-echo.
-timeout /t 3
-"""
             with open(uninstaller_bat, "w", encoding="utf-8") as f:
                 f.write(bat_content)
 
-            # Write Windows Registry entry under HKCU
             key_path = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\OhrHaKsav"
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as key:
                 winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "Ohr HaKsav (אור הכתב)")
@@ -515,11 +540,12 @@ timeout /t 3
                 winreg.SetValueEx(key, "UninstallString", 0, winreg.REG_SZ, f'"{uninstaller_bat}"')
                 winreg.SetValueEx(key, "QuietUninstallString", 0, winreg.REG_SZ, f'cmd /c "{uninstaller_bat}"')
                 winreg.SetValueEx(key, "EstimatedSize", 0, winreg.REG_DWORD, 1180000)
-                winreg.SetValueEx(key, "URLInfoAbout", 0, winreg.REG_SZ, "https://github.com/aharonhakohen/TorahNotesOCR")
+                winreg.SetValueEx(key, "URLInfoAbout", 0, winreg.REG_SZ, "https://github.com/aharonhakohen/ohr-haksav")
                 winreg.SetValueEx(key, "NoModify", 0, winreg.REG_DWORD, 1)
                 winreg.SetValueEx(key, "NoRepair", 0, winreg.REG_DWORD, 1)
         except Exception as err:
             print(f"Notice: Windows uninstall registration: {err}")
+
 
 class ModernSetupWizard(QWizard):
     def __init__(self, source_app_dir: str):
@@ -536,12 +562,10 @@ class ModernSetupWizard(QWizard):
         self.setButtonText(QWizard.WizardButton.FinishButton, "Finish")
         self.setButtonText(QWizard.WizardButton.CancelButton, "Cancel")
 
-        # Set Window Icon
         icon_path = get_resource_path(os.path.join("assets", "ohr_haksav.ico"))
         if os.path.exists(icon_path):
             self.setWindowIcon(QIcon(icon_path))
 
-        # Explicit Palette for native Windows elements
         pal = self.palette()
         pal.setColor(QPalette.ColorRole.Window, QColor("#ffffff"))
         pal.setColor(QPalette.ColorRole.WindowText, QColor("#0f172a"))
@@ -551,7 +575,6 @@ class ModernSetupWizard(QWizard):
         pal.setColor(QPalette.ColorRole.ButtonText, QColor("#0f172a"))
         self.setPalette(pal)
 
-        # High-Contrast Modern Windows Wizard Styling
         self.setStyleSheet("""
             QWizard {
                 background-color: #f8fafc;
@@ -617,13 +640,28 @@ class ModernSetupWizard(QWizard):
             }
         """)
 
-        # Add Pages
         self.setPage(0, self._create_welcome_page())
         self.setPage(1, self._create_destination_page())
         self.setPage(2, self._create_options_page())
         self.setPage(3, self._create_installing_page())
         self.setPage(4, self._create_finished_page())
+
+        # Unify Page 2 and Page 4 launch checkboxes so user's choice is always respected
+        self.chk_launch.toggled.connect(self._sync_launch_to_finish)
+        self.chk_finish_launch.toggled.connect(self._sync_finish_to_launch)
         self._style_buttons()
+
+    def _sync_launch_to_finish(self, checked: bool):
+        if self.chk_finish_launch.isChecked() != checked:
+            self.chk_finish_launch.blockSignals(True)
+            self.chk_finish_launch.setChecked(checked)
+            self.chk_finish_launch.blockSignals(False)
+
+    def _sync_finish_to_launch(self, checked: bool):
+        if self.chk_launch.isChecked() != checked:
+            self.chk_launch.blockSignals(True)
+            self.chk_launch.setChecked(checked)
+            self.chk_launch.blockSignals(False)
 
     def _style_buttons(self):
         b_next = self.button(QWizard.WizardButton.NextButton)
@@ -638,17 +676,9 @@ class ModernSetupWizard(QWizard):
                     padding: 6px 18px;
                     min-width: 65px;
                 }
-                QPushButton:hover {
-                    background-color: #1d4ed8;
-                }
-                QPushButton:pressed {
-                    background-color: #1e40af;
-                }
-                QPushButton:disabled {
-                    background-color: #94a3b8;
-                    border-color: #94a3b8;
-                    color: #e2e8f0;
-                }
+                QPushButton:hover { background-color: #1d4ed8; }
+                QPushButton:pressed { background-color: #1e40af; }
+                QPushButton:disabled { background-color: #94a3b8; border-color: #94a3b8; color: #e2e8f0; }
             """)
         b_finish = self.button(QWizard.WizardButton.FinishButton)
         if b_finish:
@@ -662,17 +692,9 @@ class ModernSetupWizard(QWizard):
                     padding: 6px 18px;
                     min-width: 65px;
                 }
-                QPushButton:hover {
-                    background-color: #15803d;
-                }
-                QPushButton:pressed {
-                    background-color: #166534;
-                }
-                QPushButton:disabled {
-                    background-color: #94a3b8;
-                    border-color: #94a3b8;
-                    color: #e2e8f0;
-                }
+                QPushButton:hover { background-color: #15803d; }
+                QPushButton:pressed { background-color: #166534; }
+                QPushButton:disabled { background-color: #94a3b8; border-color: #94a3b8; color: #e2e8f0; }
             """)
 
     def _create_welcome_page(self) -> QWizardPage:
@@ -683,17 +705,19 @@ class ModernSetupWizard(QWizard):
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(20)
 
-        # Left 3D Banner
         logo_path = get_resource_path(os.path.join("assets", "ohr_haksav.png"))
         if os.path.exists(logo_path):
             lbl_banner = QLabel()
-            pix = QPixmap(logo_path).scaled(220, 220, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            pix = QPixmap(logo_path).scaled(
+                220, 220,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
             lbl_banner.setPixmap(pix)
             lbl_banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
             lbl_banner.setStyleSheet("background: transparent; border: none;")
             layout.addWidget(lbl_banner)
 
-        # Right Text
         right_box = QVBoxLayout()
         right_box.setSpacing(10)
 
@@ -708,11 +732,10 @@ class ModernSetupWizard(QWizard):
         lbl_desc = QLabel(
             "This wizard will install <b>Ohr HaKsav (אור הכתב)</b> on your computer.<br><br>"
             "Ohr HaKsav operates <b>100% offline with zero internet connection required</b>, providing:<br>"
-            "• Offline neural OCR recognition for handwritten Hebrew cursive and print<br>"
-            "• Side-by-side editing and proofreading directly alongside notebook photos<br>"
-            "• Multi-user handwriting profiles and multi-profile rule stacking<br>"
-            "• Self-learning mistake memory engine with one-click backup and restore<br>"
-            "• Formatted Right-to-Left Microsoft Word (.docx) export.<br><br>"
+            "• Offline neural OCR for Hebrew cursive, bilingual Hebrew+English, and English notes<br>"
+            "• Multi-page PDF import, two-page spread splitting &amp; margin-note region scan<br>"
+            "• Multi-user handwriting profiles, rule stacking &amp; interactive Memory Studio<br>"
+            "• Formatted Right-to-Left &amp; Two-Column Sefer Microsoft Word (.docx) export.<br><br>"
             "Click <b>Next</b> to continue, or Cancel to exit Setup."
         )
         lbl_desc.setWordWrap(True)
@@ -732,7 +755,6 @@ class ModernSetupWizard(QWizard):
         layout.setSpacing(14)
         layout.setContentsMargins(24, 20, 24, 20)
 
-        # Default path in LocalAppData
         default_dir = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Programs", "Ohr HaKsav")
 
         lbl_prompt = QLabel("Destination Folder:")
@@ -749,8 +771,8 @@ class ModernSetupWizard(QWizard):
         dir_box.addWidget(btn_browse)
         layout.addLayout(dir_box)
 
-        lbl_space = QLabel("Required free space: ~450 MB  |  Standalone installation with zero external dependencies.")
-        lbl_space.setStyleSheet("color: #64748b; font-size: 12px;")
+        lbl_space = QLabel("Required free space: ~1.15 GB  |  Standalone installation with bundled offline AI models.")
+        lbl_space.setStyleSheet("color: #475569; font-size: 12px;")
         layout.addWidget(lbl_space)
 
         existing_exe = os.path.join(default_dir, "OhrHaKsav.exe")
@@ -831,11 +853,14 @@ class ModernSetupWizard(QWizard):
         layout.setContentsMargins(20, 20, 20, 20)
         layout.setSpacing(20)
 
-        # 3D Logo on finish
         logo_path = get_resource_path(os.path.join("assets", "ohr_haksav.png"))
         if os.path.exists(logo_path):
             lbl_banner = QLabel()
-            pix = QPixmap(logo_path).scaled(220, 220, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            pix = QPixmap(logo_path).scaled(
+                220, 220,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
             lbl_banner.setPixmap(pix)
             lbl_banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
             lbl_banner.setStyleSheet("background: transparent; border: none;")
@@ -858,7 +883,6 @@ class ModernSetupWizard(QWizard):
         lbl_msg.setStyleSheet("color: #334155; font-size: 13px; line-height: 1.5;")
         right_box.addWidget(lbl_msg)
 
-        # Launch checkbox directly on the Finish page
         self.chk_finish_launch = QCheckBox("Launch Ohr HaKsav now")
         self.chk_finish_launch.setChecked(True)
         self.chk_finish_launch.setStyleSheet("font-weight: 600; color: #0f172a; font-size: 13px; margin-top: 10px;")
@@ -871,17 +895,18 @@ class ModernSetupWizard(QWizard):
     def initializePage(self, page_id: int):
         super().initializePage(page_id)
         self._style_buttons()
-        if page_id == 3:  # Installing page
-            back_btn = self.button(QWizard.WizardButton.BackButton)
-            if back_btn:
-                back_btn.setEnabled(False)
-            next_btn = self.button(QWizard.WizardButton.NextButton)
-            if next_btn:
-                next_btn.setEnabled(False)
-            cancel_btn = self.button(QWizard.WizardButton.CancelButton)
-            if cancel_btn:
-                cancel_btn.setEnabled(False)
+        if page_id == 3:
+            for btn_role in (
+                QWizard.WizardButton.BackButton,
+                QWizard.WizardButton.NextButton,
+                QWizard.WizardButton.CancelButton,
+            ):
+                btn = self.button(btn_role)
+                if btn:
+                    btn.setEnabled(False)
             self._start_installation()
+        elif page_id == 4:
+            self._sync_launch_to_finish(self.chk_launch.isChecked())
 
     def _start_installation(self):
         target_dir = self.txt_dest.text().strip()
@@ -890,7 +915,7 @@ class ModernSetupWizard(QWizard):
             target_dir,
             self.chk_desktop.isChecked(),
             self.chk_startmenu.isChecked(),
-            self.version
+            self.version,
         )
         self.worker.progress.connect(self._on_install_progress)
         self.worker.finished.connect(self._on_install_finished)
@@ -914,13 +939,7 @@ class ModernSetupWizard(QWizard):
                 cancel_btn.setEnabled(True)
 
     def accept(self):
-        # If launch checked on finish page (or options page), launch detached process with proper cwd
-        should_launch = True
-        if hasattr(self, "chk_finish_launch"):
-            should_launch = self.chk_finish_launch.isChecked()
-        elif hasattr(self, "chk_launch"):
-            should_launch = self.chk_launch.isChecked()
-
+        should_launch = self.chk_finish_launch.isChecked()
         if should_launch and self.installed_exe_path and os.path.exists(self.installed_exe_path):
             try:
                 exe_dir = os.path.dirname(self.installed_exe_path)
@@ -929,28 +948,25 @@ class ModernSetupWizard(QWizard):
                 subprocess.Popen(
                     [self.installed_exe_path],
                     cwd=exe_dir,
+                    shell=False,
                     creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
-                    close_fds=True
+                    close_fds=True,
                 )
-            except Exception as err:
+            except Exception:
                 try:
                     os.startfile(self.installed_exe_path)
                 except Exception:
                     pass
         super().accept()
 
+
 def main():
     app = QApplication(sys.argv)
-    
-    # Locate compiled app folder
-    # Priority: dist/OhrHaKsav, or bundled
     dist_dir = os.path.join(APP_ROOT, "dist", "OhrHaKsav")
-    if not os.path.exists(dist_dir):
-        dist_dir = os.path.join(APP_ROOT, "dist", "OhrHaKsav")
-
     wizard = ModernSetupWizard(dist_dir)
     wizard.show()
     sys.exit(app.exec())
+
 
 if __name__ == "__main__":
     main()

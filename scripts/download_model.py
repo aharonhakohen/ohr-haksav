@@ -11,7 +11,7 @@ import shutil
 import sys
 import urllib.request
 
-MODEL_URL = "https://github.com/aharonhakohen/TorahNotesOCR/releases/download/v1.0.0/mishkefet-v1.pt"
+MODEL_URL = "https://github.com/aharonhakohen/ohr-haksav/releases/download/v1.0.0/mishkefet-v1.pt"
 ENGLISH_MODEL_ID = "microsoft/trocr-small-handwritten"
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TARGET_PATH = os.path.join(BASE_DIR, "model_assets", "mishkefet-v1.pt")

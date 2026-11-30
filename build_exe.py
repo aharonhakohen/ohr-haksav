@@ -122,7 +122,12 @@ def create_payload_zip(src_dir: str, out_zip: str):
     t0 = time.time()
     with zipfile.ZipFile(out_zip, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for root, dirs, files in os.walk(src_dir):
+            rel_root = os.path.relpath(root, src_dir)
             for f in files:
+                fl = f.lower()
+                # Skip duplicate versioned EXE alias (OhrHaKsav_vX.Y.Z.exe); installer/updater clones OhrHaKsav.exe locally
+                if rel_root == "." and fl.startswith("ohrhaksav_v") and fl.endswith(".exe"):
+                    continue
                 full_path = os.path.join(root, f)
                 rel_path = os.path.relpath(full_path, src_dir)
                 zf.write(full_path, rel_path)
@@ -133,15 +138,19 @@ def create_payload_zip(src_dir: str, out_zip: str):
 def create_delta_patch_zip(src_dir: str, out_zip: str):
     """
     Creates a lightweight code-only delta patch zip excluding heavy unchanging binary engines
-    (torch, PyQt6, cv2, fitz, model_assets, numpy, PIL), unchanging runtime metadata, and the
-    duplicate version-labeled EXE alias (which the updater recreates locally in 0.05s).
-    Updates only OhrHaKsav.exe, version.json, assets, and base_library.zip (~49 MB instead of 468 MB!).
+    (torch, transformers, PyQt6, cv2, fitz, model_assets, numpy, PIL, etc.), unchanging runtime
+    metadata, and the duplicate version-labeled EXE alias.
     """
     print(f"\nPackaging lightweight code-only delta patch to {out_zip}...")
     t0 = time.time()
     skip_dirs = {
-        "torch", "PyQt6", "cv2", "fitz", "pymupdf", "model_assets",
-        "numpy", "PIL", "scipy", "sklearn", "sympy", "llvmlite",
+        "torch", "torchaudio", "torchvision", "transformers", "huggingface_hub",
+        "tokenizers", "hf_xet", "sentencepiece", "safetensors", "onnx", "onnxruntime",
+        "PyQt6", "cv2", "fitz", "pymupdf", "model_assets",
+        "numpy", "PIL", "scipy", "sklearn", "sympy", "mpmath", "llvmlite",
+        "cryptography", "lxml", "docx", "pydantic", "pydantic_core",
+        "pygments", "networkx", "fontTools", "setuptools", "pkg_resources",
+        "urllib3", "charset_normalizer", "idna", "requests", "httpx", "aiohttp",
         "_tcl_data", "_tk_data", "tcl8", "tk8", "tzdata", "dateutil", "certifi"
     }
     with zipfile.ZipFile(out_zip, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
@@ -198,27 +207,15 @@ def build(force_rebuild: bool = False):
     core_files = [
         os.path.join(BASE_DIR, "version.json"),
         os.path.join(BASE_DIR, "main.py"),
-        os.path.join(BASE_DIR, "ui", "main_window.py"),
-        os.path.join(BASE_DIR, "ui", "image_viewer.py"),
-        os.path.join(BASE_DIR, "ui", "dictionary_dialog.py"),
-        os.path.join(BASE_DIR, "ui", "learn_preview_dialog.py"),
-        os.path.join(BASE_DIR, "ui", "export_dialog.py"),
-        os.path.join(BASE_DIR, "ui", "text_editor.py"),
-        os.path.join(BASE_DIR, "ui", "update_dialog.py"),
-        os.path.join(BASE_DIR, "ui", "update_banner.py"),
-        os.path.join(BASE_DIR, "ui", "help_dialog.py"),
-        os.path.join(BASE_DIR, "ui", "about_dialog.py"),
-        os.path.join(BASE_DIR, "ui", "splash_screen.py"),
-        os.path.join(BASE_DIR, "ui", "theme.py"),
-        os.path.join(BASE_DIR, "installer", "setup_gui.py"),
-        os.path.join(BASE_DIR, "ui", "i18n.py"),
-        os.path.join(BASE_DIR, "core", "learning_engine.py"),
-        os.path.join(BASE_DIR, "core", "ocr_engine.py"),
-        os.path.join(BASE_DIR, "core", "bilingual_ocr.py"),
-        os.path.join(BASE_DIR, "core", "docx_exporter.py"),
-        os.path.join(BASE_DIR, "core", "logger.py"),
-        ico_path
+        ico_path,
     ]
+    for src_sub in ("core", "ui", "installer"):
+        sub_root = os.path.join(BASE_DIR, src_sub)
+        if os.path.isdir(sub_root):
+            for r, _, fs in os.walk(sub_root):
+                for fn in fs:
+                    if fn.endswith(".py"):
+                        core_files.append(os.path.join(r, fn))
     needs_app_rebuild = force_rebuild or not os.path.exists(app_exe)
     if not needs_app_rebuild and os.path.exists(app_exe):
         exe_mtime = os.path.getmtime(app_exe)
@@ -229,7 +226,7 @@ def build(force_rebuild: bool = False):
 
     app_version_info = generate_version_info(
         version, "OhrHaKsav.exe",
-        "Ohr HaKsav - Offline Torah Notes & Hebrew Handwriting OCR Studio",
+        "Ohr HaKsav - Offline Torah Notes & Hebrew/English Handwriting OCR Studio",
         os.path.join(BASE_DIR, "app_version_info.txt")
     )
 
@@ -237,6 +234,15 @@ def build(force_rebuild: bool = False):
         print(f"\n[1/4] Compiling OhrHaKsav.exe (v{version}) directory with optimizations & embedded version info...")
         if os.path.exists(app_output):
             shutil.rmtree(app_output, ignore_errors=True)
+        excluded_modules = [
+            "scipy", "matplotlib", "pandas", "onnx", "onnxruntime", "av",
+            "jedi", "IPython", "notebook", "pytest", "_pytest", "redis",
+            "sympy", "mpmath", "torchaudio", "torchvision", "tkinter", "_tkinter",
+            "cryptography", "hf_xet", "tokenizers", "pygments", "networkx",
+            "fontTools", "setuptools", "rich", "aiohttp", "zmq",
+            "torch.testing", "torch.onnx", "torch._inductor", "torchgen",
+            "transformers.trainer", "transformers.training_args",
+        ]
         cmd = [
             sys.executable, "-m", "PyInstaller",
             "--noconfirm",
@@ -254,23 +260,18 @@ def build(force_rebuild: bool = False):
             "--hidden-import", "PIL",
             "--hidden-import", "fitz",
             "--hidden-import", "docx",
+            "--hidden-import", "core.resources",
+            "--hidden-import", "core.rule_engine",
+            "--hidden-import", "core.bilingual_ocr",
             "--hidden-import", "core.hebocr.recognize",
             "--hidden-import", "core.hebocr.wordlm",
-            "--hidden-import", "core.hebocr.lm",
-            "--hidden-import", "core.bilingual_ocr",
             "--hidden-import", "transformers",
             "--hidden-import", "sentencepiece",
             "--hidden-import", "safetensors",
-            "--exclude-module", "scipy",
-            "--exclude-module", "matplotlib",
-            "--exclude-module", "pandas",
-            "--exclude-module", "onnxruntime",
-            "--exclude-module", "av",
-            "--exclude-module", "jedi",
-            "--exclude-module", "IPython",
-            "--exclude-module", "notebook",
-            os.path.join(BASE_DIR, "main.py")
         ]
+        for mod in excluded_modules:
+            cmd.extend(["--exclude-module", mod])
+        cmd.append(os.path.join(BASE_DIR, "main.py"))
         subprocess.check_call(cmd, cwd=BASE_DIR)
 
         sign_executable(app_exe)

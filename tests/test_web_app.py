@@ -62,11 +62,12 @@ def test_stateless_learning_engine_and_extract() -> None:
     assert len(normalized) == 2
 
     le = StatelessLearningEngine(normalized)
-    text_out, applied = le.apply_corrections("חשה אמר ביון ברור תום לאפעיל")
+    text_out, applied = le.apply_corrections("חשה אמר ביון ברור תוס ראש השנה לאפעיל")
     assert "משה" in text_out
     assert "כיון" in text_out
     assert "ברור" in text_out
     assert "תוס'" in text_out
+    assert "ראש השנה" in text_out
     assert "לאפעיל" in text_out
     assert len(applied) >= 3
 

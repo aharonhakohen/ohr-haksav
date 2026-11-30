@@ -1,26 +1,37 @@
 # -*- coding: utf-8 -*-
 """
-TorahNotesOCR - Document Image Viewer
-QGraphicsView supporting pan, zoom, 90-degree rotations, contrast enhancement,
-and OCR line bounding box overlays.
+TorahNotesOCR - Document Image Viewer (v1.6)
+QGraphicsView supporting:
+- Inviting empty-state drag-and-drop prompt when no page is loaded
+- Ctrl+Wheel zoom (plain Wheel scrolls naturally!)
+- Escape-to-cancel Region-of-Interest lasso selection
+- Pan, zoom, fit-to-window, fit-to-width, 90-degree rotations, Ink contrast enhancement
+- Synchronized OCR line bounding box overlays
 """
 
+from __future__ import annotations
+
 from PyQt6.QtWidgets import (
-    QGraphicsView, QGraphicsScene, QGraphicsPixmapItem, 
-    QGraphicsRectItem, QWidget, QVBoxLayout, QHBoxLayout, 
-    QPushButton, QLabel, QSlider
+    QGraphicsView, QGraphicsScene, QLabel, QVBoxLayout, QWidget
 )
-from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QPointF
+from PyQt6.QtCore import Qt, QRectF, pyqtSignal
 from PyQt6.QtGui import (
-    QPixmap, QImage, QPainter, QColor, QPen, QBrush, 
-    QTransform, QWheelEvent, QMouseEvent
+    QPixmap, QImage, QPainter, QColor, QPen, QBrush,
+    QWheelEvent, QMouseEvent, QKeyEvent
 )
 from PIL import Image, ImageEnhance, ImageOps
+
+from ui.i18n import t
+
 
 class DocumentViewer(QGraphicsView):
     zoom_changed = pyqtSignal(float)
     line_clicked = pyqtSignal(int)
-    region_selected = pyqtSignal(tuple)  # (x, y, w, h) in displayed image pixels
+    region_selected = pyqtSignal(tuple)       # (x, y, w, h) in displayed image pixels
+    selection_mode_changed = pyqtSignal(bool) # notifies toolbar checkable button
+
+    MIN_ZOOM = 0.10
+    MAX_ZOOM = 12.0
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -29,8 +40,8 @@ class DocumentViewer(QGraphicsView):
 
         # Rendering options
         self.setRenderHints(
-            QPainter.RenderHint.Antialiasing | 
-            QPainter.RenderHint.SmoothPixmapTransform
+            QPainter.RenderHint.Antialiasing
+            | QPainter.RenderHint.SmoothPixmapTransform
         )
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
@@ -52,16 +63,81 @@ class DocumentViewer(QGraphicsView):
         self._sel_origin = None
         self._sel_rect_item = None
 
+        # Inviting Empty-State Overlay (mouse-transparent so drag-and-drop passes right through!)
+        self._empty_overlay = QWidget(self.viewport())
+        self._empty_overlay.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._empty_overlay.setStyleSheet("background: transparent;")
+        ov_lay = QVBoxLayout(self._empty_overlay)
+        ov_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ov_lay.setSpacing(6)
+
+        self._lbl_empty_icon = QLabel("📄")
+        self._lbl_empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._lbl_empty_icon.setStyleSheet("font-size: 40px; background: transparent;")
+        ov_lay.addWidget(self._lbl_empty_icon)
+
+        self._lbl_empty_title = QLabel(t("viewer_empty_title"))
+        self._lbl_empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._lbl_empty_title.setProperty("role", "heading")
+        self._lbl_empty_title.setWordWrap(True)
+        ov_lay.addWidget(self._lbl_empty_title)
+
+        self._lbl_empty_sub = QLabel(t("viewer_empty_sub"))
+        self._lbl_empty_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._lbl_empty_sub.setProperty("role", "muted")
+        self._lbl_empty_sub.setWordWrap(True)
+        ov_lay.addWidget(self._lbl_empty_sub)
+
+        self._update_empty_overlay()
+
+    def retranslate_ui(self):
+        self._lbl_empty_title.setText(t("viewer_empty_title"))
+        self._lbl_empty_sub.setText(t("viewer_empty_sub"))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._empty_overlay.setGeometry(self.viewport().rect())
+
+    def _update_empty_overlay(self):
+        has_img = self.pixmap_item is not None
+        self._empty_overlay.setVisible(not has_img)
+        if not has_img:
+            self._empty_overlay.setGeometry(self.viewport().rect())
+
+    def clear_image(self):
+        """Resets viewer to the inviting empty state."""
+        self.set_selection_mode(False)
+        self.current_pil_img = None
+        self.pixmap_item = None
+        self.rotation_angle = 0
+        self.contrast_enhanced = False
+        self.bounding_boxes = []
+        self.rect_items.clear()
+        self._sel_rect_item = None
+        self.scene.clear()
+        self.resetTransform()
+        self._current_zoom = 1.0
+        self.zoom_changed.emit(self._current_zoom)
+        self._update_empty_overlay()
+
     def set_selection_mode(self, enabled: bool):
         """Enables or disables lasso region-of-interest drawing mode."""
-        self._selection_mode = bool(enabled)
+        new_val = bool(enabled)
+        changed = (self._selection_mode != new_val)
+        self._selection_mode = new_val
         if self._selection_mode:
             self.setDragMode(QGraphicsView.DragMode.NoDrag)
             self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+            self.setFocus()
         else:
             self.setDragMode(QGraphicsView.DragMode.ScrollHandDrag)
             self.viewport().unsetCursor()
             self._clear_sel_rect()
+        if changed:
+            self.selection_mode_changed.emit(self._selection_mode)
+
+    def is_selection_mode(self) -> bool:
+        return self._selection_mode
 
     def _clear_sel_rect(self):
         if self._sel_rect_item is not None:
@@ -74,8 +150,8 @@ class DocumentViewer(QGraphicsView):
 
     def load_image(self, pil_image: Image.Image, rotation: int = 0):
         """Loads a PIL image into the graphics scene."""
-        from PIL import ImageOps
-        self.current_pil_img = ImageOps.exif_transpose(pil_image)
+        self.set_selection_mode(False)
+        self.current_pil_img = ImageOps.exif_transpose(pil_image).copy()
         self.rotation_angle = rotation
         self.contrast_enhanced = False
         self.bounding_boxes = []
@@ -85,57 +161,49 @@ class DocumentViewer(QGraphicsView):
     def _update_display(self):
         """Applies rotation, contrast, and converts PIL to QPixmap."""
         if self.current_pil_img is None:
+            self._update_empty_overlay()
             return
 
         img = self.current_pil_img.copy()
 
-        # Handle EXIF & rotation
         if self.rotation_angle % 360 != 0:
-            # PIL rotate counter-clockwise by default, so use -angle
             img = img.rotate(-self.rotation_angle, expand=True)
 
-        # Contrast enhancement if active
         if self.contrast_enhanced:
             enhancer = ImageEnhance.Contrast(img)
             img = enhancer.enhance(1.6)
             sharpener = ImageEnhance.Sharpness(img)
             img = sharpener.enhance(1.3)
 
-        # Convert to QPixmap
         if img.mode != "RGB":
             img = img.convert("RGB")
         data = img.tobytes("raw", "RGB")
-        qimg = QImage(data, img.width, img.height, img.width * 3, QImage.Format.Format_RGB888)
+        qimg = QImage(data, img.width, img.height, img.width * 3, QImage.Format.Format_RGB888).copy()
         pixmap = QPixmap.fromImage(qimg)
 
-        # Update scene
         self.scene.clear()
         self.rect_items.clear()
         self._sel_rect_item = None
         self.pixmap_item = self.scene.addPixmap(pixmap)
         self.scene.setSceneRect(QRectF(pixmap.rect()))
+        self._update_empty_overlay()
 
-        # Re-render bounding boxes if any
         self._render_bounding_boxes()
 
     def rotate_cw(self):
-        """Rotates image 90 degrees Clockwise."""
         self.rotation_angle = (self.rotation_angle + 90) % 360
         self._update_display()
 
     def rotate_ccw(self):
-        """Rotates image 90 degrees Counter-Clockwise."""
         self.rotation_angle = (self.rotation_angle - 90) % 360
         self._update_display()
 
-    def toggle_contrast(self):
-        """Toggles high-contrast filter for faint ink or pencil."""
+    def toggle_contrast(self) -> bool:
         self.contrast_enhanced = not self.contrast_enhanced
         self._update_display()
         return self.contrast_enhanced
 
     def fit_to_window(self):
-        """Fits entire document within view."""
         if self.pixmap_item is None:
             return
         self.resetTransform()
@@ -146,54 +214,66 @@ class DocumentViewer(QGraphicsView):
             self.zoom_changed.emit(self._current_zoom)
 
     def fit_to_width(self):
-        """Zooms to fit page width."""
         if self.pixmap_item is None:
             return
         self.resetTransform()
         rect = self.scene.sceneRect()
         vw = self.viewport().width() - 20
         if rect.width() > 0 and vw > 0:
-            factor = vw / rect.width()
+            factor = max(self.MIN_ZOOM, min(self.MAX_ZOOM, vw / rect.width()))
             self.scale(factor, factor)
             self._current_zoom = factor
             self.zoom_changed.emit(self._current_zoom)
 
-    def zoom_in(self):
-        self.scale(1.25, 1.25)
-        self._current_zoom *= 1.25
+    def _apply_zoom_factor(self, factor: float):
+        if self.pixmap_item is None:
+            return
+        cur = self.transform().m11()
+        target = max(self.MIN_ZOOM, min(self.MAX_ZOOM, cur * factor))
+        actual_factor = target / max(cur, 1e-6)
+        self.scale(actual_factor, actual_factor)
+        self._current_zoom = self.transform().m11()
         self.zoom_changed.emit(self._current_zoom)
+
+    def zoom_in(self):
+        self._apply_zoom_factor(1.25)
 
     def zoom_out(self):
-        self.scale(0.8, 0.8)
-        self._current_zoom *= 0.8
-        self.zoom_changed.emit(self._current_zoom)
+        self._apply_zoom_factor(0.8)
 
     def wheelEvent(self, event: QWheelEvent):
-        """Smooth mouse-wheel zooming anchored at cursor."""
-        if event.modifiers() == Qt.KeyboardModifier.ControlModifier or True:
+        """Ctrl+Wheel zooms anchored at cursor; plain Wheel scrolls vertically."""
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
             factor = 1.15 if event.angleDelta().y() > 0 else 0.87
-            self.scale(factor, factor)
-            self._current_zoom *= factor
-            self.zoom_changed.emit(self._current_zoom)
+            self._apply_zoom_factor(factor)
             event.accept()
         else:
             super().wheelEvent(event)
 
+    def keyPressEvent(self, event: QKeyEvent):
+        if event.key() == Qt.Key.Key_Escape and self._selection_mode:
+            self.set_selection_mode(False)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def set_bounding_boxes(self, boxes: list):
-        """Sets OCR line boxes for overlay display."""
         clean_boxes = []
         for b in boxes:
             if isinstance(b, dict):
-                if 'box' in b and isinstance(b['box'], dict):
-                    clean_boxes.append(b['box'])
-                elif 'x' in b and 'y' in b:
+                if "box" in b and isinstance(b["box"], dict):
+                    clean_boxes.append(b["box"])
+                elif "x" in b and "y" in b:
                     clean_boxes.append(b)
         self.bounding_boxes = clean_boxes
         self._render_bounding_boxes()
 
     def _render_bounding_boxes(self):
         for item in self.rect_items:
-            self.scene.removeItem(item)
+            try:
+                self.scene.removeItem(item)
+            except Exception:
+                pass
         self.rect_items.clear()
 
         pen = QPen(QColor(59, 130, 246, 140), 1)
@@ -201,16 +281,15 @@ class DocumentViewer(QGraphicsView):
 
         for idx, box in enumerate(self.bounding_boxes):
             if isinstance(box, dict):
-                x = box.get('x', 0)
-                y = box.get('y', 0)
-                w = box.get('w', 0)
-                h = box.get('h', 0)
+                x = box.get("x", 0)
+                y = box.get("y", 0)
+                w = box.get("w", 0)
+                h = box.get("h", 0)
                 rect_item = self.scene.addRect(QRectF(x, y, w, h), pen, brush)
                 rect_item.setToolTip(f"Line {idx + 1} (Click to jump in editor)")
                 self.rect_items.append(rect_item)
 
     def highlight_line(self, line_index: int):
-        """Highlights a specific line bounding box and gently centers view."""
         for idx, item in enumerate(self.rect_items):
             if idx == line_index:
                 item.setPen(QPen(QColor(234, 179, 8, 255), 3))
@@ -221,7 +300,6 @@ class DocumentViewer(QGraphicsView):
                 item.setBrush(QBrush(QColor(59, 130, 246, 20)))
 
     def mousePressEvent(self, event: QMouseEvent):
-        """Handles ROI lasso start OR click on line bounding box to focus editor."""
         if self._selection_mode and event.button() == Qt.MouseButton.LeftButton and self.pixmap_item is not None:
             self._clear_sel_rect()
             self._sel_origin = self.mapToScene(event.pos())
