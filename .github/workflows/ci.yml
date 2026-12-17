@@ -27,6 +27,11 @@ jobs:
         pip install -r requirements-web.txt
         pip install PyQt6 pytest httpx
 
+    - name: Download Offline OCR Models
+      run: |
+        python scripts/download_model.py --english
+
     - name: Run Full Test Suite
       run: |
+        $env:QT_QPA_PLATFORM = "offscreen"
         pytest tests/ -v
