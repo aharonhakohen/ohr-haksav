@@ -162,7 +162,10 @@ def estimate_char_height(binary: np.ndarray) -> float:
 
     if len(heights) >= 5:
         med = float(np.median(heights))
-        body = [ch for ch in heights if ch >= med * 0.55]
+        if len(heights) >= 12:
+            body = [ch for ch in heights if med * 0.50 <= ch <= med * 2.8]
+        else:
+            body = [ch for ch in heights if ch >= med * 0.55]
         return float(np.percentile(body, 60)) if body else med
     if heights:
         return float(np.median(heights))
@@ -394,6 +397,38 @@ def _is_hollow_checkbox(binary: np.ndarray, box: LineBox, char_height: float) ->
     return corners_hit >= 3
 
 
+def _is_hollow_frame(
+    smeared_roi: np.ndarray,
+    ch: float,
+    smear_x: int,
+    pitch: float,
+) -> bool:
+    """Return True only for empty hollow box/frame outlines, never irregular multi-line paragraphs."""
+    rh, rw = smeared_roi.shape
+    fill_ratio = float(np.count_nonzero(smeared_roi)) / max(1.0, float(rw * rh))
+    pad_x = max(1, int(rw * 0.12))
+    pad_y = max(1, int(rh * 0.12))
+    if rh > 2 * pad_y and rw > 2 * pad_x:
+        interior = smeared_roi[pad_y : rh - pad_y, pad_x : rw - pad_x]
+        interior_fill = float(np.count_nonzero(interior)) / max(1.0, float(interior.size))
+    else:
+        interior_fill = fill_ratio
+
+    if fill_ratio >= 0.22 and interior_fill >= 0.15:
+        return False
+
+    # Inspect rows strictly inside outer left/right frame rails: empty box frames have only
+    # vertical side rails here, whereas indented/jagged multi-line paragraphs have real horizontal ink bars.
+    rail_w = min(max(4, int(rw * 0.12)), smear_x + max(8, int(round(ch * 0.4))))
+    if rh <= 2 * pad_y or rw <= 2 * rail_w + 4:
+        return True
+    inner = smeared_roi[pad_y : rh - pad_y, rail_w : rw - rail_w]
+    min_bar_ink = max(10, int(round(ch * 0.85)))
+    active_rows = int(np.count_nonzero(np.count_nonzero(inner, axis=1) >= min_bar_ink))
+    min_expected_rows = max(3, int(round(inner.shape[0] / max(pitch * 2.5, ch * 3.5))))
+    return active_rows < min_expected_rows
+
+
 def find_lines(binary: np.ndarray, pitch: float, char_height: float | None = None) -> list[LineBox]:
     """Group ink into text lines by run-length smearing.
 
@@ -415,8 +450,8 @@ def find_lines(binary: np.ndarray, pitch: float, char_height: float | None = Non
 
     n, _, stats, _ = cv2.connectedComponentsWithStats(smeared, connectivity=8)
     min_w = max(8.0, stroke_scale * 0.65)
-    min_h = max(6.0, ch * 0.45)
-    min_area = max(36.0, ch * stroke_scale * 0.20)
+    min_h = max(5.0, ch * 0.35)
+    min_area = max(32.0, ch * stroke_scale * 0.16)
     hollow_h_thresh = max(pitch * 6.0, ch * 10.0)
 
     boxes = []
@@ -431,22 +466,11 @@ def find_lines(binary: np.ndarray, pitch: float, char_height: float | None = Non
         if w < min_w or h < min_h:
             continue
         if h > hollow_h_thresh:
-            # Distinguish a hollow box outline or vertical page edge from a dense
-            # multi-line paragraph whose ascenders/descenders welded many lines together.
-            # Hollow frames have very low smeared fill (especially in their interior);
-            # dense merged paragraphs have solid horizontal smeared bars throughout and
-            # must be kept so `split_tall` can slice them back into individual lines.
+            # Reject thin vertical page edges and genuine empty rectangular frames while
+            # preserving jagged/indented dense multi-line paragraphs for `split_tall`.
             if w < stroke_scale * 2.0 and h > pitch * 12.0:
                 continue
-            fill_ratio = float(area) / max(1.0, float(w * h))
-            pad_x = max(1, int(w * 0.12))
-            pad_y = max(1, int(h * 0.12))
-            if h > 2 * pad_y and w > 2 * pad_x:
-                interior = smeared[y + pad_y : y + h - pad_y, x + pad_x : x + w - pad_x]
-                interior_fill = float(np.count_nonzero(interior)) / max(1.0, float(interior.size))
-            else:
-                interior_fill = fill_ratio
-            if fill_ratio < 0.22 or interior_fill < 0.15:
+            if _is_hollow_frame(smeared[y : y + h, x : x + w], ch, smear_x, pitch):
                 continue
         if area < min_area:
             continue
@@ -565,7 +589,7 @@ def split_tall(
                         bot_peak = float(np.max(smooth[cut:])) if cut < len(smooth) else 0.0
                         ref_peak = min(top_peak, bot_peak)
                         # Only slice a 2-pitch box if a genuine inter-line valley exists
-                        if ref_peak > 0 and float(smooth[cut]) > 0.72 * ref_peak:
+                        if ref_peak > 0 and float(smooth[cut]) > 0.86 * ref_peak:
                             continue
                     cuts.append(cut)
         cuts.append(box.h)

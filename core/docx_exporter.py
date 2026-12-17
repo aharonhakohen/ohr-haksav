@@ -16,8 +16,9 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 
 _HEBREW_RE = re.compile(r"[\u0590-\u05FF]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
-# Matches contiguous English/Latin phrases (including internal spaces, digits, and common English punctuation)
-_LATIN_SPAN_RE = re.compile(r"[A-Za-z][A-Za-z0-9\s.,:;!?()'\"/\-]*[A-Za-z0-9]|[A-Za-z]")
+# Matches contiguous English/Latin phrases (including balanced punctuation & parentheses)
+_LATIN_SPAN_RE = re.compile(r"[A-Za-z][A-Za-z0-9\s.,:;!?()'\"/\-\[\]{}]*[A-Za-z0-9]|[A-Za-z]")
+_TRAILING_CLOSER_RE = re.compile(r"^[ \t]*[\)\]\}\"']+[.,;:!?]?")
 # XML 1.0 illegal ASCII control characters that crash lxml / python-docx
 _XML_ILLEGAL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
@@ -39,7 +40,7 @@ def set_rtl_paragraph(p, is_rtl: bool = True):
 
 
 def _split_bidi_runs(text: str) -> List[Tuple[str, bool]]:
-    """Splits mixed Hebrew/English text into [(segment, is_rtl), ...] runs."""
+    """Splits mixed Hebrew/English text into [(segment, is_rtl), ...] runs without splitting closing brackets."""
     has_heb = bool(_HEBREW_RE.search(text))
     has_lat = bool(_LATIN_RE.search(text))
     if not has_lat:
@@ -51,9 +52,25 @@ def _split_bidi_runs(text: str) -> List[Tuple[str, bool]]:
     pos = 0
     for m in _LATIN_SPAN_RE.finditer(text):
         start, end = m.span()
+        if start < pos:
+            continue
+        seg = text[start:end]
+        # Keep closing ) / ] / } attached to an English phrase when opened inside the English run
+        has_unclosed = (
+            seg.count("(") > seg.count(")")
+            or seg.count("[") > seg.count("]")
+            or seg.count("{") > seg.count("}")
+            or (seg.count('"') % 2 == 1)
+        )
+        if has_unclosed and end < len(text):
+            tail_m = _TRAILING_CLOSER_RE.match(text[end:])
+            if tail_m and not _HEBREW_RE.search(tail_m.group(0)):
+                end += len(tail_m.group(0))
+                seg = text[start:end]
+
         if start > pos:
             runs.append((text[pos:start], True))
-        runs.append((text[start:end], False))
+        runs.append((seg, False))
         pos = end
     if pos < len(text):
         runs.append((text[pos:], True))
@@ -155,7 +172,15 @@ def export_notes_to_docx(
     """
     doc = docx.Document()
 
-    # Configure first section (Header / Title area) as RTL
+    pages_have_heb = any(
+        _HEBREW_RE.search(str(pg.get("text", ""))) or _HEBREW_RE.search(str(pg.get("date", "")))
+        for pg in pages
+    )
+    pages_have_lat = any(_LATIN_RE.search(str(pg.get("text", ""))) for pg in pages)
+    is_english_doc = bool(pages_have_lat and not pages_have_heb and not _HEBREW_RE.search(author_name or ""))
+    sect_bidi_val = '0' if is_english_doc else '1'
+
+    # Configure first section direction (LTR for pure English, RTL for Hebrew/Mixed)
     for section in doc.sections:
         section.top_margin = Inches(0.85)
         section.bottom_margin = Inches(0.85)
@@ -167,7 +192,7 @@ def export_notes_to_docx(
         if bidi is None:
             bidi = OxmlElement('w:bidi')
             sectPr.append(bidi)
-        bidi.set(qn('w:val'), '1')
+        bidi.set(qn('w:val'), sect_bidi_val)
 
     # Main Document Header
     if document_title:
@@ -194,7 +219,7 @@ def export_notes_to_docx(
         if bidi is None:
             bidi = OxmlElement('w:bidi')
             b_sectPr.append(bidi)
-        bidi.set(qn('w:val'), '1')
+        bidi.set(qn('w:val'), sect_bidi_val)
 
         cols = b_sectPr.find(qn('w:cols'))
         if cols is None:
@@ -214,16 +239,20 @@ def export_notes_to_docx(
                 add_hebrew_paragraph(doc, "• • •", align=WD_ALIGN_PARAGRAPH.CENTER, font_size=10, space_after=6, space_before=8, font_name=font_name)
 
         page_num = page_data.get("page_num", i + 1)
-        title = page_data.get("title", f"עמוד {page_num}")
+        default_page_lbl = f"Page {page_num}" if is_english_doc else f"עמוד {page_num}"
+        title = page_data.get("title") or default_page_lbl
         date_str = page_data.get("date", "")
         text = page_data.get("text", "")
 
         if include_page_headers:
+            hdr_align = WD_ALIGN_PARAGRAPH.LEFT if is_english_doc else WD_ALIGN_PARAGRAPH.RIGHT
+            marker_align = WD_ALIGN_PARAGRAPH.RIGHT if is_english_doc else WD_ALIGN_PARAGRAPH.LEFT
+            marker_text = f"[Page {page_num}]" if is_english_doc else f"[דף {page_num}]"
             if title:
-                add_hebrew_paragraph(doc, title, align=WD_ALIGN_PARAGRAPH.RIGHT, font_size=14 if layout_mode == "two_column" else 16, bold=True, space_after=3, space_before=6, font_name=font_name)
+                add_hebrew_paragraph(doc, title, align=hdr_align, font_size=14 if layout_mode == "two_column" else 16, bold=True, space_after=3, space_before=6, font_name=font_name)
             if date_str:
-                add_hebrew_paragraph(doc, date_str, align=WD_ALIGN_PARAGRAPH.RIGHT, font_size=11, bold=True, space_after=8, space_before=0, font_name=font_name)
-            add_hebrew_paragraph(doc, f"[דף {page_num}]", align=WD_ALIGN_PARAGRAPH.LEFT, font_size=9, bold=False, space_after=4, space_before=0, font_name=font_name)
+                add_hebrew_paragraph(doc, date_str, align=hdr_align, font_size=11, bold=True, space_after=8, space_before=0, font_name=font_name)
+            add_hebrew_paragraph(doc, marker_text, align=marker_align, font_size=9, bold=False, space_after=4, space_before=0, font_name=font_name)
 
         paragraphs = text.split("\n")
         for para in paragraphs:

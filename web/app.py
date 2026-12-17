@@ -867,18 +867,28 @@ async def scan_stream(
                                 break
 
                             img_w, img_h = result.get("image_size", pil_img.size)
+                            flipped_180 = bool(result.get("flipped_180"))
+                            preview_img = pil_img.rotate(180) if flipped_180 else pil_img
                             formatted_lines: List[Dict[str, Any]] = []
                             raw_lines: List[str] = []
                             for line in result.get("lines", []):
                                 raw_lines.append(line.get("raw_text", ""))
+                                lbox = line.get("box")
+                                if flipped_180 and isinstance(lbox, dict) and img_w > 0 and img_h > 0:
+                                    lbox = {
+                                        "x": max(0, int(img_w) - int(lbox.get("x", 0)) - int(lbox.get("w", 0))),
+                                        "y": max(0, int(img_h) - int(lbox.get("y", 0)) - int(lbox.get("h", 0))),
+                                        "w": int(lbox.get("w", 0)),
+                                        "h": int(lbox.get("h", 0)),
+                                    }
                                 formatted_lines.append(
                                     {
                                         "index": line.get("index", len(formatted_lines)),
                                         "text": line.get("text", ""),
                                         "raw_text": line.get("raw_text", ""),
                                         "confidence": round(float(line.get("confidence", 1.0)), 4),
-                                        "box": line.get("box"),
-                                        "nbox": _normalize_box(line.get("box"), img_w, img_h),
+                                        "box": lbox,
+                                        "nbox": _normalize_box(lbox, img_w, img_h),
                                         "language": line.get("language", active_lang if active_lang != "he+en" else "he"),
                                         "applied": [list(pair) for pair in line.get("applied", [])],
                                     }
@@ -891,7 +901,7 @@ async def scan_stream(
                                     "page_num": page_idx + 1,
                                     "title": page_title,
                                     "language_mode": active_lang,
-                                    "image_data_url": _encode_preview_data_url(pil_img),
+                                    "image_data_url": _encode_preview_data_url(preview_img),
                                     "image_width": img_w,
                                     "image_height": img_h,
                                     "lines": formatted_lines,

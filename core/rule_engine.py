@@ -245,10 +245,62 @@ SAFE_COMMON_HEBREW: Set[str] = {
 
 CURSIVE_CHAR_SWAPS: Dict[str, Tuple[str, ...]] = {
     "ב": ("כ", "צ"),
+    "כ": ("ב",),
+    "צ": ("ב", "ע"),
+    "ע": ("צ",),
     "ק": ("ת",),
+    "ת": ("ק", "ח", "ה"),
+    "ח": ("ה", "ת"),
+    "ה": ("ח", "ת"),
     "ד": ("ר",),
+    "ר": ("ד", "ו"),
     "נ": ("ז",),
+    "ז": ("נ",),
+    "ו": ("י", "ן", "ר"),
+    "י": ("ו",),
+    "ן": ("ו",),
+    "ס": ("ם",),
+    "ם": ("ס",),
 }
+
+# Core Talmudic, Aramaic & Yeshivish study terms seeded into WordUnigramLM alongside Wikipedia Hebrew
+TORAH_ARAMAIC_DOMAIN_VOCAB: Tuple[str, ...] = (
+    "אמאי", "תיובתא", "קשיא", "תיקו", "מסתברא", "איתמר", "איבעיא", "פשיטא",
+    "דחי", "ליכא", "איכא", "היכא", "כדאמר", "כדאמרינן", "תאנא", "תנינא",
+    "מינה", "שמע", "למימרא", "במאי", "עסקינן", "דכולי", "עלמא", "מיהו",
+    "השתא", "מעיקרא", "לבתר", "אפילו", "דלמא", "דילמא", "מדאורייתא", "מדרבנן",
+    "אסמכתא", "גזירה", "היקש", "סברא", "חילוק", "מיגו", "חזקה", "רובא",
+    "ספק", "טומאה", "טהרה", "איסור", "היתר", "מוקצה", "מלאכה", "תולדה",
+    "קושיא", "תירוץ", "מחלוקת", "לכאורה", "ממילא", "איפכא", "ברייתא", "משנה",
+    "גמרא", "תוספות", "ראשונים", "אחרונים", "פוסקים", "שו\"ע", "ש\"ך", "ט\"ז",
+    "רש\"י", "תוס'", "רמב\"ם", "רמב\"ן", "רשב\"א", "ריטב\"א", "ר\"ן", "ראב\"ד",
+    "רי\"ף", "רא\"ש", "מג\"א", "רמ\"א", "מהר\"ם", "מהרש\"א", "רע\"א", "קצות",
+    "נתיבות", "חזון", "איש", "גר\"א", "נפק\"מ", "קמ\"ל", "סד\"א", "ממ\"נ",
+    "א\"כ", "משא\"כ", "צ\"ע", "צ\"ל", "עיי\"ש", "דו\"ק", "וק\"ל", "בס\"ד",
+    "ברכות", "שבת", "עירובין", "פסחים", "יומא", "סוכה", "ביצה", "מגילה",
+    "כתובות", "נדרים", "גיטין", "קידושין", "בבא", "קמא", "מציעא", "בתרא",
+    "סנהדרין", "מכות", "שבועות", "חולין", "זבחים", "מנחות", "חגיגה", "מועד",
+)
+
+
+def get_domain_torah_vocab() -> Dict[str, int]:
+    """Return weighted Torah, rabbinic, and Aramaic domain vocabulary for WordLM domain priors."""
+    vocab: Dict[str, int] = {}
+    for w in TORAH_ARAMAIC_DOMAIN_VOCAB:
+        vocab[w] = max(vocab.get(w, 0), 25)
+    for w in DEFAULT_VOCABULARY:
+        vocab[w] = max(vocab.get(w, 0), 20)
+    for w in TORAH_CURSIVE_TARGETS:
+        vocab[w] = max(vocab.get(w, 0), 15)
+    for _, corr in DEFAULT_CORRECTIONS:
+        for tok in tokenize_for_diff(corr):
+            if _HEBREW_RE.search(tok) and len(tok) >= 2:
+                vocab[tok] = max(vocab.get(tok, 0), 18)
+    for corr in BUILTIN_CURSIVE_FIXES.values():
+        for tok in tokenize_for_diff(corr):
+            if _HEBREW_RE.search(tok) and len(tok) >= 2:
+                vocab[tok] = max(vocab.get(tok, 0), 15)
+    return vocab
 
 DEFAULT_VOCABULARY: List[str] = [
     "בבא", "קמא", "מציעא", "בתרא", "כיצד", "הרגל", "מועדת", "להלך", "כדרכה",
@@ -380,15 +432,19 @@ def resolve_cursive_swap(
     word: str,
     known_targets: Set[str],
     is_common_hebrew_fn: Optional[Callable[[str], bool]] = None,
+    lexicon_freq_fn: Optional[Callable[[str], int]] = None,
+    extra_swaps: Optional[Dict[str, Tuple[str, ...]]] = None,
 ) -> Optional[str]:
     """
     If `word` (Hebrew, len >= 4) is NOT a known valid Hebrew word, checks whether
     stripping a phantom trailing 'ן' or swapping 1 cursive-confusable letter
-    produces a unique exact match in `known_targets`.
+    produces a unique exact match in `known_targets` (or an unambiguous high-frequency lexicon word).
     """
     if len(word) < 4 or word in SAFE_COMMON_HEBREW or word in known_targets:
         return None
     if is_common_hebrew_fn is not None and is_common_hebrew_fn(word):
+        return None
+    if lexicon_freq_fn is not None and lexicon_freq_fn(word) >= 8:
         return None
 
     # 1. Strip phantom trailing 'ן' glued from a vertical red margin line
@@ -399,18 +455,37 @@ def resolve_cursive_swap(
         if stem in BUILTIN_CURSIVE_FIXES:
             return BUILTIN_CURSIVE_FIXES[stem]
 
-    # 2. Single-character cursive confusions
-    matches: Set[str] = set()
+    # 2. Single-character cursive confusions (combining built-in + learned writer swaps)
+    target_matches: Set[str] = set()
+    lex_candidates: List[Tuple[str, int]] = []
+    seen_cands: Set[str] = set()
     for idx, ch in enumerate(word):
-        swaps = CURSIVE_CHAR_SWAPS.get(ch)
-        if not swaps:
+        alts: List[str] = list(CURSIVE_CHAR_SWAPS.get(ch, ()))
+        if extra_swaps and ch in extra_swaps:
+            for a in extra_swaps[ch]:
+                if a not in alts:
+                    alts.append(a)
+        if not alts:
             continue
-        for alt in swaps:
+        for alt in alts:
             cand = word[:idx] + alt + word[idx + 1 :]
+            if cand in seen_cands:
+                continue
+            seen_cands.add(cand)
             if cand in known_targets:
-                matches.add(cand)
-    if len(matches) == 1:
-        return next(iter(matches))
+                target_matches.add(cand)
+            elif lexicon_freq_fn is not None:
+                freq = int(lexicon_freq_fn(cand))
+                if freq >= 120:
+                    lex_candidates.append((cand, freq))
+
+    if len(target_matches) == 1:
+        return next(iter(target_matches))
+    if not target_matches and lex_candidates:
+        lex_candidates.sort(key=lambda item: item[1], reverse=True)
+        top_cand, top_freq = lex_candidates[0]
+        if len(lex_candidates) == 1 or top_freq >= lex_candidates[1][1] * 5:
+            return top_cand
     return None
 
 
@@ -427,11 +502,15 @@ class CompiledRuleApplier:
         known_targets: Set[str],
         is_common_hebrew_fn: Optional[Callable[[str], bool]] = None,
         enable_contextual_acronyms: bool = True,
+        lexicon_freq_fn: Optional[Callable[[str], int]] = None,
+        extra_swaps: Optional[Dict[str, Tuple[str, ...]]] = None,
     ):
         self.rule_map = dict(rule_map)
         self.known_targets = set(known_targets)
         self.is_common_hebrew_fn = is_common_hebrew_fn
         self.enable_contextual_acronyms = enable_contextual_acronyms
+        self.lexicon_freq_fn = lexicon_freq_fn
+        self.extra_swaps = extra_swaps
 
         # Separate English/Latin user rules so pure-English lines can apply user rules
         # without ever firing Hebrew rules or Hebrew cursive swaps!
@@ -492,7 +571,13 @@ class CompiledRuleApplier:
         if _HEBREW_RE.search(result):
             def _cursive_cb(m: re.Match) -> str:
                 tok = m.group(0)
-                fixed = resolve_cursive_swap(tok, self.known_targets, self.is_common_hebrew_fn)
+                fixed = resolve_cursive_swap(
+                    tok,
+                    self.known_targets,
+                    self.is_common_hebrew_fn,
+                    lexicon_freq_fn=self.lexicon_freq_fn,
+                    extra_swaps=self.extra_swaps,
+                )
                 if fixed and fixed != tok:
                     applied.append((tok, fixed))
                     return fixed

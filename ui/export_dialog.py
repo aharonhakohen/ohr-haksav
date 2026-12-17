@@ -16,8 +16,9 @@ from ui.i18n import t, get_current_language
 
 
 class WordExportDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, english_mode: bool = False):
         super().__init__(parent)
+        self.english_mode = bool(english_mode)
         self.is_hebrew = (get_current_language() == "he")
         self.setLayoutDirection(
             Qt.LayoutDirection.RightToLeft if self.is_hebrew else Qt.LayoutDirection.LeftToRight
@@ -40,18 +41,21 @@ class WordExportDialog(QDialog):
         form = QFormLayout(grp_meta)
         form.setSpacing(8)
 
-        self.inp_title = QLineEdit(t("export_default_title"))
-        self.inp_title.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        default_doc_title = "Handwritten Notes" if self.english_mode else t("export_default_title")
+        meta_dir = Qt.LayoutDirection.LeftToRight if self.english_mode else Qt.LayoutDirection.RightToLeft
+
+        self.inp_title = QLineEdit(default_doc_title)
+        self.inp_title.setLayoutDirection(meta_dir)
         form.addRow(t("export_lbl_title"), self.inp_title)
 
         self.inp_subtitle = QLineEdit("")
-        self.inp_subtitle.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        self.inp_subtitle.setPlaceholderText(t("export_subtitle_placeholder"))
+        self.inp_subtitle.setLayoutDirection(meta_dir)
+        self.inp_subtitle.setPlaceholderText("" if self.english_mode else t("export_subtitle_placeholder"))
         form.addRow(t("export_lbl_subtitle"), self.inp_subtitle)
 
         self.inp_author = QLineEdit("")
-        self.inp_author.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        self.inp_author.setPlaceholderText(t("export_author_placeholder"))
+        self.inp_author.setLayoutDirection(meta_dir)
+        self.inp_author.setPlaceholderText("" if self.english_mode else t("export_author_placeholder"))
         form.addRow(t("export_lbl_author"), self.inp_author)
         layout.addWidget(grp_meta)
 
@@ -67,6 +71,10 @@ class WordExportDialog(QDialog):
 
         self.cmb_font = QComboBox()
         self.cmb_font.addItems(["David", "FrankRuehl", "Miriam", "Narkisim", "Times New Roman"])
+        if self.english_mode:
+            idx = self.cmb_font.findText("Times New Roman")
+            if idx >= 0:
+                self.cmb_font.setCurrentIndex(idx)
         fmt_form.addRow(t("export_lbl_font"), self.cmb_font)
 
         self.chk_headers = QCheckBox(t("export_chk_headers"))

@@ -54,7 +54,7 @@ def get_app_version(default: str = "1.6.0") -> str:
 
 
 def get_app_data_dir() -> str:
-    """Resolves persistent roaming data directory (honoring OHR_HAKSAV_DATA_DIR & custom_data_dir)."""
+    """Resolves persistent roaming data directory (honoring OHR_HAKSAV_DATA_DIR & legacy KsavKooker migration)."""
     env_dir = os.environ.get("OHR_HAKSAV_DATA_DIR") or os.environ.get("KSAV_KOOKER_DATA_DIR")
     if env_dir:
         os.makedirs(env_dir, exist_ok=True)
@@ -63,8 +63,33 @@ def get_app_data_dir() -> str:
     roaming = os.environ.get("APPDATA")
     if roaming:
         base_dir = os.path.join(roaming, "OhrHaKsav")
+        old_dir = os.path.join(roaming, "KsavKooker")
     else:
         base_dir = os.path.join(os.path.expanduser("~"), ".ohr_haksav")
+        old_dir = os.path.join(os.path.expanduser("~"), ".ksav_kooker")
+
+    # Seamlessly migrate profiles, backups, and settings if upgrading from legacy Ksav Kooker
+    if os.path.isdir(old_dir):
+        try:
+            import shutil
+            if not os.path.exists(base_dir):
+                shutil.copytree(old_dir, base_dir)
+            else:
+                cfg_dst = os.path.join(base_dir, "profiles_config.json")
+                cfg_src = os.path.join(old_dir, "profiles_config.json")
+                if not os.path.exists(cfg_dst) and os.path.exists(cfg_src):
+                    for sub in ("profiles", "backups"):
+                        src_sub = os.path.join(old_dir, sub)
+                        dst_sub = os.path.join(base_dir, sub)
+                        if os.path.isdir(src_sub) and not os.path.exists(dst_sub):
+                            shutil.copytree(src_sub, dst_sub)
+                    for fname in ("profiles_config.json", "ui_settings.json", "learned_corrections.db"):
+                        s_f = os.path.join(old_dir, fname)
+                        d_f = os.path.join(base_dir, fname)
+                        if os.path.isfile(s_f) and not os.path.exists(d_f):
+                            shutil.copy2(s_f, d_f)
+        except Exception:
+            pass
 
     settings_path = os.path.join(base_dir, "ui_settings.json")
     if os.path.isfile(settings_path):

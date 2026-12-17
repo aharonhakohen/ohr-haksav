@@ -63,13 +63,46 @@ def _atomic_write_json(path: str, data: Any):
     os.replace(tmp_path, path)
 
 
+def _get_windows_documents_dir() -> str:
+    """Resolve user's true Documents path (respecting Windows domain Folder Redirection & OneDrive)."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            buf = ctypes.create_unicode_buffer(260)
+            if ctypes.windll.shell32.SHGetFolderPathW(None, 0x0005, None, 0, buf) == 0:
+                val = buf.value.strip()
+                if val and os.path.isdir(val):
+                    return val
+        except Exception:
+            pass
+        try:
+            import winreg
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders",
+            ) as k:
+                val, _ = winreg.QueryValueEx(k, "Personal")
+                expanded = os.path.expandvars(val).strip()
+                if expanded and os.path.isdir(expanded):
+                    return expanded
+        except Exception:
+            pass
+    docs = os.path.join(os.path.expanduser("~"), "Documents")
+    return docs if os.path.isdir(docs) else os.path.expanduser("~")
+
+
+_MAX_PDF_RENDER_SIDE = 2400
+_HEB_TEXT_RE = re.compile(r"[\u0590-\u05FF]")
+_LAT_TEXT_RE = re.compile(r"[A-Za-z]")
+
+
 def _short_path_hash(path: str) -> str:
     return hashlib.sha1(os.path.abspath(path).encode("utf-8", errors="ignore")).hexdigest()[:8]
 
 
 class OCRWorker(QThread):
     progress = pyqtSignal(int, int, str)
-    finished = pyqtSignal(int, dict)  # (target_page_idx, result_dict)
+    scan_completed = pyqtSignal(int, dict)  # (target_page_idx, result_dict) - avoids shadowing QThread.finished
     cancelled = pyqtSignal(int)       # (target_page_idx,)
     error = pyqtSignal(int, str)      # (target_page_idx, error_msg)
 
@@ -141,8 +174,12 @@ class OCRWorker(QThread):
                 "lines": raw_result.get("lines", []),
                 "corrections_applied": int(raw_result.get("corrections_applied", len(applied_rules))),
                 "rules_details": applied_rules,
+                "language_mode": raw_result.get("language_mode", "he+en"),
+                "image_size": raw_result.get("image_size"),
+                "was_auto_oriented_90": bool(raw_result.get("was_auto_oriented_90", False)),
+                "flipped_180": bool(raw_result.get("flipped_180", False)),
             }
-            self.finished.emit(self.page_idx, final_result)
+            self.scan_completed.emit(self.page_idx, final_result)
         except Exception as e:
             if self.cancel_event.is_set() or self.isInterruptionRequested():
                 self.cancelled.emit(self.page_idx)
@@ -167,7 +204,7 @@ class ModelPreWarmWorker(QThread):
 
 
 class RegionOCRWorker(QThread):
-    finished = pyqtSignal(str, int)
+    region_completed = pyqtSignal(str, int)
     cancelled = pyqtSignal()
     error = pyqtSignal(str)
 
@@ -210,7 +247,7 @@ class RegionOCRWorker(QThread):
             if self.cancel_event.is_set() or self.isInterruptionRequested() or res.get("cancelled"):
                 self.cancelled.emit()
                 return
-            self.finished.emit(res.get("full_text", ""), int(res.get("corrections_applied", 0)))
+            self.region_completed.emit(res.get("full_text", ""), int(res.get("corrections_applied", 0)))
         except Exception as e:
             if self.cancel_event.is_set() or self.isInterruptionRequested():
                 self.cancelled.emit()
@@ -469,6 +506,7 @@ class MainWindow(QMainWindow):
 
         # Interactive connections between Viewer and Proofreading Editor
         self.viewer.line_clicked.connect(self._on_viewer_line_clicked)
+        self.viewer.remove_line_requested.connect(self._remove_line_at_index)
         self.viewer.region_selected.connect(self._on_region_selected)
         self.viewer.selection_mode_changed.connect(self._on_viewer_selection_mode_changed)
         self.viewer.zoom_changed.connect(self._on_viewer_zoom_changed)
@@ -997,6 +1035,26 @@ class MainWindow(QMainWindow):
         self.btn_contrast.clicked.connect(self.toggle_image_contrast)
         v_tools.addWidget(self.btn_contrast)
 
+        self.btn_view_cleaned = QPushButton(t("btn_view_cleaned"))
+        self.btn_view_cleaned.setCheckable(True)
+        self.btn_view_cleaned.setStyleSheet("padding: 3px 7px; font-size: 11.5px;")
+        self.btn_view_cleaned.setToolTip(t("btn_view_cleaned_tooltip"))
+        self.btn_view_cleaned.clicked.connect(self._toggle_view_cleaned)
+        v_tools.addWidget(self.btn_view_cleaned)
+
+        self.btn_remove_line = QPushButton(t("btn_remove_line"))
+        self.btn_remove_line.setStyleSheet("padding: 3px 7px; font-size: 11.5px;")
+        self.btn_remove_line.setToolTip(t("btn_remove_line_tooltip"))
+        self.btn_remove_line.clicked.connect(self._remove_selected_line)
+        v_tools.addWidget(self.btn_remove_line)
+
+        self.btn_undo_remove_line = QPushButton(t("btn_undo_remove_line"))
+        self.btn_undo_remove_line.setStyleSheet("padding: 3px 7px; font-size: 11.5px;")
+        self.btn_undo_remove_line.setToolTip(t("btn_undo_remove_line_tooltip"))
+        self.btn_undo_remove_line.setEnabled(False)
+        self.btn_undo_remove_line.clicked.connect(self._undo_last_removed_line)
+        v_tools.addWidget(self.btn_undo_remove_line)
+
         v_tools.addStretch()
         layout.addLayout(v_tools)
 
@@ -1197,6 +1255,12 @@ class MainWindow(QMainWindow):
         self.btn_split_spread.setToolTip(t("btn_split_tooltip"))
         self.btn_contrast.setText(t("btn_contrast"))
         self.btn_contrast.setToolTip(t("btn_contrast_tooltip"))
+        self.btn_view_cleaned.setText(t("btn_view_cleaned"))
+        self.btn_view_cleaned.setToolTip(t("btn_view_cleaned_tooltip"))
+        self.btn_remove_line.setText(t("btn_remove_line"))
+        self.btn_remove_line.setToolTip(t("btn_remove_line_tooltip"))
+        self.btn_undo_remove_line.setText(t("btn_undo_remove_line"))
+        self.btn_undo_remove_line.setToolTip(t("btn_undo_remove_line_tooltip"))
         self.btn_fit.setText(t("btn_fit"))
         self.btn_fit.setToolTip(t("btn_fit_tooltip"))
         self.btn_fit_width.setText(t("btn_fit_width"))
@@ -1263,9 +1327,13 @@ class MainWindow(QMainWindow):
                     os.makedirs(cache_dir, exist_ok=True)
                     with fitz.open(path) as doc:
                         log.info(f"Extracting {len(doc)} page(s) from PDF '{os.path.basename(path)}'...")
+                        base_scale = 200.0 / 72.0
                         for page_idx in range(len(doc)):
                             page = doc[page_idx]
-                            pix = page.get_pixmap(dpi=200)
+                            rect = page.rect
+                            max_pt = max(float(rect.width), float(rect.height), 1.0)
+                            render_scale = max(0.05, min(base_scale, _MAX_PDF_RENDER_SIDE / max_pt))
+                            pix = page.get_pixmap(matrix=fitz.Matrix(render_scale, render_scale), alpha=False)
                             out_img = os.path.join(cache_dir, f"{base_name}_p{page_idx + 1:02d}.png")
                             pix.save(out_img)
                             expanded_paths.append(out_img)
@@ -1279,23 +1347,20 @@ class MainWindow(QMainWindow):
             else:
                 expanded_paths.append(path)
 
+        spread_detected = False
         for path in expanded_paths:
             fname = os.path.basename(path)
             init_rot = 0
             try:
                 with Image.open(path) as im:
                     im_trans = ImageOps.exif_transpose(im)
-                    w, h = im_trans.size
-                    if w > h * 1.15:
-                        import numpy as np
-                        import cv2
-                        small = im_trans.convert("L").resize((300, 200))
-                        arr_sm = np.array(small)
-                        sob_y = cv2.Sobel(arr_sm, cv2.CV_64F, 0, 1, ksize=3)
-                        sob_x = cv2.Sobel(arr_sm, cv2.CV_64F, 1, 0, ksize=3)
-                        if float(np.mean(np.abs(sob_x))) > float(np.mean(np.abs(sob_y))) * 1.08:
+                    if im_trans.width > im_trans.height * 1.25 and self.ocr_engine.detect_and_split_two_page_spread(im_trans, force=False) is not None:
+                        spread_detected = True
+                    else:
+                        _, rotated = self.ocr_engine.auto_orient_if_sideways(im_trans)
+                        if rotated:
                             init_rot = 90
-                            log.info(f"Auto-orient on attach: {fname} is sideways ({w}x{h}). Default rotation set to 90° CW.")
+                            log.info(f"Auto-orient on attach: {fname} is sideways ({im_trans.width}x{im_trans.height}). Default rotation set to 90° CW.")
             except Exception:
                 pass
 
@@ -1333,6 +1398,8 @@ class MainWindow(QMainWindow):
         self.lbl_status.setText(f"{len(self.pages)} pages attached. Ready to scan.")
         self._update_page_list_items()
         self.save_session_state(immediate=True)
+        if spread_detected:
+            self.lbl_status.setText(t("spread_detected_hint"))
 
     def remove_selected_page(self):
         row = self.list_pages.currentRow()
@@ -1369,6 +1436,8 @@ class MainWindow(QMainWindow):
             self.editor.set_text("", "")
             self.viewer.clear_image()
             self.btn_contrast.setChecked(False)
+            self.btn_view_cleaned.setChecked(False)
+            self.btn_undo_remove_line.setEnabled(False)
             self._update_applied_rules_badge()
             self.lbl_status.setText(t("status_ready"))
         else:
@@ -1397,6 +1466,8 @@ class MainWindow(QMainWindow):
             self.list_pages.blockSignals(False)
             self.viewer.clear_image()
             self.btn_contrast.setChecked(False)
+            self.btn_view_cleaned.setChecked(False)
+            self.btn_undo_remove_line.setEnabled(False)
             self.editor.set_text("", "")
             self._update_applied_rules_badge()
             self.lbl_status.setText(t("status_ready"))
@@ -1412,6 +1483,68 @@ class MainWindow(QMainWindow):
         if pdata.get("post_ocr_text"):
             return pdata["post_ocr_text"]
         return pdata.get("raw_text", "")
+
+    @staticmethod
+    def _line_confs_and_langs(boxes: list) -> Tuple[List[float], List[str]]:
+        confs: List[float] = []
+        langs: List[str] = []
+        for ln in (boxes or ()):
+            if isinstance(ln, dict):
+                confs.append(float(ln.get("confidence", 1.0)))
+                langs.append(str(ln.get("language", "he") or "he"))
+        return confs, langs
+
+    def _sync_editor_direction_for_page(self, pdata: Optional[dict] = None):
+        if not hasattr(self, "editor"):
+            return
+        mode = getattr(self.ocr_engine, "language_mode", "he+en")
+        if mode == "en":
+            self.editor.set_text_direction(ltr=True)
+            return
+        if mode == "he":
+            self.editor.set_text_direction(ltr=False)
+            return
+        boxes = (pdata or {}).get("lines_boxes") or []
+        detected = {ln.get("language", "he") for ln in boxes if isinstance(ln, dict)}
+        if detected and "en" in detected and not ("he" in detected or "mixed" in detected):
+            self.editor.set_text_direction(ltr=True)
+        else:
+            txt = (pdata or {}).get("edited_text") or (pdata or {}).get("post_ocr_text") or ""
+            if txt.strip() and _LAT_TEXT_RE.search(txt) and not _HEB_TEXT_RE.search(txt):
+                self.editor.set_text_direction(ltr=True)
+            else:
+                self.editor.set_text_direction(ltr=False)
+
+    @staticmethod
+    def _rotate_boxes_for_page(boxes: list, old_w: int, old_h: int, cw_deg: int):
+        deg = cw_deg % 360
+        if deg == 0 or not boxes or old_w <= 0 or old_h <= 0:
+            return
+        for ln in boxes:
+            if not isinstance(ln, dict):
+                continue
+            b = ln.get("box") if isinstance(ln.get("box"), dict) else (ln if "x" in ln and "y" in ln else None)
+            if not isinstance(b, dict):
+                continue
+            x = int(b.get("x", 0))
+            y = int(b.get("y", 0))
+            w = int(b.get("w", 0))
+            h = int(b.get("h", 0))
+            if deg == 90:
+                b["x"], b["y"], b["w"], b["h"] = max(0, old_h - (y + h)), x, h, w
+            elif deg == 180:
+                b["x"], b["y"], b["w"], b["h"] = max(0, old_w - (x + w)), max(0, old_h - (y + h)), w, h
+            elif deg == 270:
+                b["x"], b["y"], b["w"], b["h"] = y, max(0, old_w - (x + w)), h, w
+
+    def _get_displayed_image_size(self, pdata: dict) -> Tuple[int, int]:
+        if self.viewer.current_pil_img is not None and 0 <= self.current_page_idx < len(self.pages) and self.pages[self.current_page_idx] is pdata:
+            w, h = self.viewer.current_pil_img.size
+            return (h, w) if (pdata.get("rotation", 0) % 180 != 0) else (w, h)
+        with Image.open(pdata["path"]) as im:
+            im_t = ImageOps.exif_transpose(im)
+            w, h = im_t.size
+        return (h, w) if (pdata.get("rotation", 0) % 180 != 0) else (w, h)
 
     def on_page_selected(self, row: int):
         if row < 0 or row >= len(self.pages):
@@ -1431,18 +1564,21 @@ class MainWindow(QMainWindow):
                 pil_img = ImageOps.exif_transpose(im).copy()
             self.viewer.load_image(pil_img, rotation=pdata.get("rotation", 0))
             self.btn_contrast.setChecked(False)
+            self.btn_view_cleaned.setChecked(False)
         except Exception as e:
             self.lbl_status.setText(f"Error loading image: {e}")
 
-        # Load bounding boxes & line confidences
+        # Load bounding boxes & calibrated per-line confidences + auto-sync RTL/LTR editor direction
         boxes = pdata.get("lines_boxes", [])
+        self._sync_editor_direction_for_page(pdata)
         self.viewer.set_bounding_boxes(boxes)
-        confs = [ln.get("confidence", 1.0) for ln in boxes if isinstance(ln, dict)]
+        confs, langs = self._line_confs_and_langs(boxes)
 
         # Load text into editor using post-OCR / last-learned baseline for accurate unlearned diff count!
         baseline = self._page_baseline_text(pdata)
-        self.editor.set_text(pdata.get("edited_text", ""), baseline, confidences=confs)
+        self.editor.set_text(pdata.get("edited_text", ""), baseline, confidences=confs, langs=langs)
 
+        self.btn_undo_remove_line.setEnabled(bool(pdata.get("_removed_line_stack")))
         self._update_applied_rules_badge()
         self._update_learn_button_status(immediate=True)
         self.save_session_state()
@@ -1456,16 +1592,127 @@ class MainWindow(QMainWindow):
     def rotate_image_cw(self):
         if 0 <= self.current_page_idx < len(self.pages):
             p = self.pages[self.current_page_idx]
+            try:
+                old_w, old_h = self._get_displayed_image_size(p)
+            except Exception:
+                old_w, old_h = 0, 0
             p["rotation"] = (p.get("rotation", 0) + 90) % 360
+            self.btn_view_cleaned.setChecked(False)
+            self.viewer.set_preview_override(None)
             self.viewer.rotate_cw()
+            if p.get("lines_boxes") and old_w and old_h:
+                self._rotate_boxes_for_page(p["lines_boxes"], old_w, old_h, 90)
+                self.viewer.set_bounding_boxes(p["lines_boxes"])
             self.save_session_state()
 
     def rotate_image_ccw(self):
         if 0 <= self.current_page_idx < len(self.pages):
             p = self.pages[self.current_page_idx]
+            try:
+                old_w, old_h = self._get_displayed_image_size(p)
+            except Exception:
+                old_w, old_h = 0, 0
             p["rotation"] = (p.get("rotation", 0) - 90) % 360
+            self.btn_view_cleaned.setChecked(False)
+            self.viewer.set_preview_override(None)
             self.viewer.rotate_ccw()
+            if p.get("lines_boxes") and old_w and old_h:
+                self._rotate_boxes_for_page(p["lines_boxes"], old_w, old_h, 270)
+                self.viewer.set_bounding_boxes(p["lines_boxes"])
             self.save_session_state()
+
+    def _toggle_view_cleaned(self, checked: bool):
+        if not checked or self.viewer.current_pil_img is None or self.current_page_idx < 0:
+            self.viewer.set_preview_override(None)
+            self.btn_view_cleaned.setChecked(False)
+            return
+        try:
+            pdata = self.pages[self.current_page_idx]
+            img = self.viewer.current_pil_img.copy()
+            rot = pdata.get("rotation", 0) % 360
+            if rot:
+                img = img.rotate(-rot, expand=True)
+            cleaned, _ = self.ocr_engine.preprocess_image_with_meta(
+                img,
+                auto_crop_desk=True,
+                auto_orient=False,
+            )
+            self.viewer.set_preview_override(cleaned)
+        except Exception as e:
+            self.viewer.set_preview_override(None)
+            self.btn_view_cleaned.setChecked(False)
+            self.lbl_status.setText(f"Cleaned preview unavailable: {e}")
+
+    def _remove_selected_line(self):
+        if self.current_page_idx < 0 or self.current_page_idx >= len(self.pages):
+            return
+        idx = getattr(self.viewer, "_selected_line_idx", -1)
+        if idx < 0:
+            idx = self.editor.text_edit.textCursor().blockNumber()
+        self._remove_line_at_index(idx)
+
+    def _remove_line_at_index(self, line_idx: int):
+        if self.current_page_idx < 0 or self.current_page_idx >= len(self.pages):
+            return
+        pdata = self.pages[self.current_page_idx]
+        boxes = pdata.get("lines_boxes") or []
+        if not (0 <= line_idx < len(boxes)):
+            return
+
+        cur_text = self.editor.get_text()
+        text_lines = cur_text.split("\n")
+        removed_text = text_lines[line_idx] if line_idx < len(text_lines) else ""
+        removed_box = boxes.pop(line_idx)
+        for i, ln in enumerate(boxes):
+            if isinstance(ln, dict):
+                ln["index"] = i
+
+        if line_idx < len(text_lines):
+            del text_lines[line_idx]
+        new_text = "\n".join(text_lines)
+
+        stack = pdata.setdefault("_removed_line_stack", [])
+        stack.append({"idx": line_idx, "box_entry": removed_box, "text": removed_text, "had_text_line": line_idx <= len(text_lines)})
+
+        pdata["edited_text"] = new_text
+        self.viewer.set_bounding_boxes(boxes)
+        confs, langs = self._line_confs_and_langs(boxes)
+        self.editor.update_text_preserving_undo(new_text, self._page_baseline_text(pdata), confidences=confs, langs=langs)
+        self.btn_undo_remove_line.setEnabled(True)
+        self._update_learn_button_status(immediate=True)
+        self.save_session_state()
+        self.lbl_status.setText(t("status_line_removed", idx=line_idx + 1, remaining=len(boxes)))
+
+    def _undo_last_removed_line(self):
+        if self.current_page_idx < 0 or self.current_page_idx >= len(self.pages):
+            return
+        pdata = self.pages[self.current_page_idx]
+        stack = pdata.get("_removed_line_stack") or []
+        if not stack:
+            self.btn_undo_remove_line.setEnabled(False)
+            return
+        entry = stack.pop()
+        boxes = pdata.setdefault("lines_boxes", [])
+        ins_idx = max(0, min(int(entry.get("idx", len(boxes))), len(boxes)))
+        boxes.insert(ins_idx, entry["box_entry"])
+        for i, ln in enumerate(boxes):
+            if isinstance(ln, dict):
+                ln["index"] = i
+
+        text_lines = self.editor.get_text().split("\n")
+        if entry.get("text") or entry.get("had_text_line"):
+            line_pos = max(0, min(ins_idx, len(text_lines)))
+            text_lines.insert(line_pos, entry.get("text", ""))
+        new_text = "\n".join(text_lines)
+
+        pdata["edited_text"] = new_text
+        self.viewer.set_bounding_boxes(boxes)
+        confs, langs = self._line_confs_and_langs(boxes)
+        self.editor.update_text_preserving_undo(new_text, self._page_baseline_text(pdata), confidences=confs, langs=langs)
+        self.btn_undo_remove_line.setEnabled(bool(stack))
+        self._update_learn_button_status(immediate=True)
+        self.save_session_state()
+        self.lbl_status.setText(t("status_line_restored", idx=ins_idx + 1))
 
     def toggle_image_contrast(self):
         active = self.viewer.toggle_contrast()
@@ -1546,10 +1793,15 @@ class MainWindow(QMainWindow):
             cancel_event=self._ocr_cancel_event,
         )
         self.active_worker.progress.connect(self._on_ocr_progress)
-        self.active_worker.finished.connect(self._on_ocr_finished)
+        self.active_worker.scan_completed.connect(self._on_ocr_finished)
         self.active_worker.cancelled.connect(self._on_ocr_cancelled)
         self.active_worker.error.connect(self._on_ocr_error)
+        self.active_worker.finished.connect(self._on_ocr_thread_exited)
         self.active_worker.start()
+
+    def _on_ocr_thread_exited(self):
+        if getattr(self, "_batch_scanning", False):
+            QTimer.singleShot(0, self._scan_next_batch_page)
 
     def _on_ocr_progress(self, cur, tot, msg):
         pct = int((cur / max(1, tot)) * 100)
@@ -1586,6 +1838,17 @@ class MainWindow(QMainWindow):
 
         if 0 <= resolved_idx < len(self.pages):
             p = self.pages[resolved_idx]
+            rot_delta = 0
+            if res.get("was_auto_oriented_90"):
+                rot_delta = (rot_delta + 90) % 360
+            if res.get("flipped_180"):
+                img_sz = res.get("image_size") or (0, 0)
+                if img_sz[0] > 0 and img_sz[1] > 0:
+                    self._rotate_boxes_for_page(res["lines"], int(img_sz[0]), int(img_sz[1]), 180)
+                rot_delta = (rot_delta + 180) % 360
+            if rot_delta:
+                p["rotation"] = (p.get("rotation", 0) + rot_delta) % 360
+
             p["raw_text"] = res["raw_text"]
             p["post_ocr_text"] = res["text"]
             p["edited_text"] = res["text"]
@@ -1593,10 +1856,21 @@ class MainWindow(QMainWindow):
             p["applied_rules"] = list(res.get("rules_details", []))
             p["status"] = t("page_status_scanned")
             p["lines_boxes"] = res["lines"]
+            p.pop("_removed_line_stack", None)
 
             if resolved_idx == self.current_page_idx:
-                confs = [ln.get("confidence", 1.0) for ln in res.get("lines", []) if isinstance(ln, dict)]
-                self.editor.set_text(res["text"], p["last_learned_text"], confidences=confs)
+                if rot_delta:
+                    try:
+                        with Image.open(p["path"]) as im:
+                            pil_img = ImageOps.exif_transpose(im).copy()
+                        self.viewer.load_image(pil_img, rotation=p.get("rotation", 0))
+                    except Exception:
+                        pass
+                self.btn_view_cleaned.setChecked(False)
+                self.btn_undo_remove_line.setEnabled(False)
+                self._sync_editor_direction_for_page(p)
+                confs, langs = self._line_confs_and_langs(res.get("lines", []))
+                self.editor.set_text(res["text"], p["last_learned_text"], confidences=confs, langs=langs)
                 self.viewer.set_bounding_boxes(res.get("lines", []))
                 self._update_applied_rules_badge()
 
@@ -1609,9 +1883,6 @@ class MainWindow(QMainWindow):
             log.info(
                 f"Page {resolved_idx + 1} scanned successfully: {len(res['lines'])} lines, {res['corrections_applied']} corrections."
             )
-
-        if getattr(self, "_batch_scanning", False):
-            QTimer.singleShot(150, self._scan_next_batch_page)
 
     def _on_ocr_error(self, page_idx: int, err_msg: str):
         self._batch_scanning = False
@@ -1687,6 +1958,9 @@ class MainWindow(QMainWindow):
     def _scan_next_batch_page(self):
         if not getattr(self, "_batch_scanning", False):
             return
+        if self._is_any_scan_running():
+            QTimer.singleShot(50, self._scan_next_batch_page)
+            return
 
         for i, p in enumerate(self.pages):
             if p.get("status") != t("page_status_scanned") and p.get("status") != t("page_status_processing"):
@@ -1702,10 +1976,11 @@ class MainWindow(QMainWindow):
     # Learning UX Redesign (Post-OCR Diff, Applied Rules Popover, Instant Apply, Teach)
     # =========================================================================
 
-    def _safe_apply_corrections(self, text: str) -> Tuple[str, List[Tuple[str, str]]]:
-        """Calls learning_engine.apply_corrections passing line_lang when supported."""
-        mode = self.ocr_engine.language_mode
-        line_lang = "en" if mode == "en" else ("mixed" if mode == "he+en" else "he")
+    def _safe_apply_corrections(self, text: str, line_lang: Optional[str] = None) -> Tuple[str, List[Tuple[str, str]]]:
+        """Calls learning_engine.apply_corrections passing per-line or active language_mode when supported."""
+        if line_lang is None:
+            mode = self.ocr_engine.language_mode
+            line_lang = "en" if mode == "en" else ("mixed" if mode == "he+en" else "he")
         try:
             sig = inspect.signature(self.learning_engine.apply_corrections)
             if "line_lang" in sig.parameters:
@@ -1713,6 +1988,23 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         return self.learning_engine.apply_corrections(text)
+
+    def _apply_rules_line_by_line(self, text: str) -> Tuple[str, List[Tuple[str, str]]]:
+        """Applies corrections line-by-line respecting English lines inside bilingual he+en mode."""
+        mode = self.ocr_engine.language_mode
+        if mode != "he+en":
+            return self._safe_apply_corrections(text, line_lang="en" if mode == "en" else "he")
+        out_lines: List[str] = []
+        all_applied: List[Tuple[str, str]] = []
+        for ln in text.split("\n"):
+            if not ln.strip():
+                out_lines.append(ln)
+                continue
+            eff = "en" if (_LAT_TEXT_RE.search(ln) and not _HEB_TEXT_RE.search(ln)) else "he"
+            fixed, applied = self._safe_apply_corrections(ln, line_lang=eff)
+            out_lines.append(fixed)
+            all_applied.extend(applied)
+        return "\n".join(out_lines), all_applied
 
     def _update_applied_rules_badge(self):
         if not hasattr(self, "btn_applied_rules"):
@@ -1778,8 +2070,8 @@ class MainWindow(QMainWindow):
             pdata["applied_rules"] = remaining
 
             boxes = pdata.get("lines_boxes", [])
-            confs = [ln.get("confidence", 1.0) for ln in boxes if isinstance(ln, dict)]
-            self.editor.set_text(reverted_text, self._page_baseline_text(pdata), confidences=confs)
+            confs, langs = self._line_confs_and_langs(boxes)
+            self.editor.update_text_preserving_undo(reverted_text, self._page_baseline_text(pdata), confidences=confs, langs=langs)
 
             self._update_applied_rules_badge()
             self._update_learn_button_status(immediate=True)
@@ -1922,7 +2214,7 @@ class MainWindow(QMainWindow):
             is_unmodified = (cur_txt.strip() == baseline.strip())
 
             if is_unmodified:
-                new_txt, applied = self._safe_apply_corrections(cur_txt)
+                new_txt, applied = self._apply_rules_line_by_line(cur_txt)
             elif specific_pairs:
                 # For already-edited pages, apply only the explicit new rule pairs cleanly
                 new_txt = cur_txt
@@ -1951,8 +2243,8 @@ class MainWindow(QMainWindow):
 
                 if idx == self.current_page_idx:
                     boxes = p.get("lines_boxes", [])
-                    confs = [ln.get("confidence", 1.0) for ln in boxes if isinstance(ln, dict)]
-                    self.editor.set_text(new_txt, self._page_baseline_text(p), confidences=confs)
+                    confs, langs = self._line_confs_and_langs(boxes)
+                    self.editor.update_text_preserving_undo(new_txt, self._page_baseline_text(p), confidences=confs, langs=langs)
                     self._update_applied_rules_badge()
 
         if pages_updated > 0:
@@ -2129,14 +2421,16 @@ class MainWindow(QMainWindow):
             # Also handle current page even if it hadn't been scanned yet (manual notes)
             if pages_updated == 0 and 0 <= self.current_page_idx < len(self.pages):
                 cur_txt = self.editor.get_text()
-                if raw in cur_txt:
-                    new_txt = cur_txt.replace(raw, corr)
+                pat = re.compile(
+                    r'(?<![\u0590-\u05FFA-Za-z0-9\'"])' + re.escape(raw) + r'(?![\u0590-\u05FFA-Za-z0-9\'"])'
+                )
+                new_txt, cnt = pat.subn(corr, cur_txt)
+                if cnt > 0:
                     p = self.pages[self.current_page_idx]
                     p["edited_text"] = new_txt
-                    p["last_learned_text"] = new_txt
                     boxes = p.get("lines_boxes", [])
-                    confs = [ln.get("confidence", 1.0) for ln in boxes if isinstance(ln, dict)]
-                    self.editor.set_text(new_txt, new_txt, confidences=confs)
+                    confs, langs = self._line_confs_and_langs(boxes)
+                    self.editor.update_text_preserving_undo(new_txt, confidences=confs, langs=langs)
                     pages_updated = 1
 
         self._refresh_profiles_ui()
@@ -2262,7 +2556,19 @@ class MainWindow(QMainWindow):
             self.pages[self.current_page_idx]["edited_text"] = self.editor.get_text()
 
         from ui.export_dialog import WordExportDialog
-        exp_dlg = WordExportDialog(self)
+        if 0 <= self.current_page_idx < len(self.pages):
+            self.pages[self.current_page_idx]["edited_text"] = self.editor.get_text()
+
+        all_texts = "\n".join(
+            (p.get("edited_text") or "").strip() or (p.get("raw_text") or "").strip()
+            for p in self.pages
+        )
+        english_only = bool(
+            (all_texts.strip() and _LAT_TEXT_RE.search(all_texts) and not _HEB_TEXT_RE.search(all_texts))
+            or (not all_texts.strip() and self.ocr_engine.language_mode == "en")
+        )
+
+        exp_dlg = WordExportDialog(self, english_mode=english_only)
         if exp_dlg.exec() != QDialog.DialogCode.Accepted:
             return
 
@@ -2275,7 +2581,7 @@ class MainWindow(QMainWindow):
         include_headers = opts["include_page_headers"]
 
         safe_title = "".join(c for c in title if c.isalnum() or c in (" ", "_", "-")).strip() or "Notes"
-        docs_dir = os.path.join(os.path.expanduser("~"), "Documents")
+        docs_dir = _get_windows_documents_dir()
         default_file = os.path.join(docs_dir, f"{safe_title}.docx")
         out_path, _ = QFileDialog.getSaveFileName(self, t("export_dialog_title"), default_file, t("export_filter"))
         if not out_path:
@@ -2289,9 +2595,10 @@ class MainWindow(QMainWindow):
         for i, p in enumerate(self.pages):
             text = (p.get("edited_text") or "").strip() or (p.get("raw_text") or "").strip()
             if text:
+                pg_lbl = f"Page {i + 1} ({p['filename']})" if english_only else f"עמוד {i + 1} ({p['filename']})"
                 pages_to_export.append({
                     "page_num": i + 1,
-                    "title": f"עמוד {i + 1} ({p['filename']})",
+                    "title": pg_lbl,
                     "text": text,
                 })
 
@@ -2300,7 +2607,11 @@ class MainWindow(QMainWindow):
             return
 
         try:
-            author_formatted = f"הערות וחידושים מאת {author}" if author else ""
+            author_formatted = (
+                (f"Notes by {author}" if english_only else f"הערות וחידושים מאת {author}")
+                if author
+                else ""
+            )
             from core.docx_exporter import export_notes_to_docx
             export_notes_to_docx(
                 pages_to_export,
@@ -2331,7 +2642,7 @@ class MainWindow(QMainWindow):
         if 0 <= self.current_page_idx < len(self.pages):
             self.pages[self.current_page_idx]["edited_text"] = self.editor.get_text()
 
-        docs_dir = os.path.join(os.path.expanduser("~"), "Documents")
+        docs_dir = _get_windows_documents_dir()
         default_file = os.path.join(docs_dir, "TorahNotes_Export.txt")
         out_path, _ = QFileDialog.getSaveFileName(
             self, t("btn_export_txt_opt"), default_file, "Text Files (*.txt);;All Files (*)"
@@ -2667,6 +2978,8 @@ class MainWindow(QMainWindow):
         self.list_pages.blockSignals(False)
         self.viewer.clear_image()
         self.btn_contrast.setChecked(False)
+        self.btn_view_cleaned.setChecked(False)
+        self.btn_undo_remove_line.setEnabled(False)
         self.editor.set_text("", "")
         self._update_applied_rules_badge()
         self.clear_saved_session()
@@ -2750,7 +3063,7 @@ class MainWindow(QMainWindow):
         if 0 <= self.current_page_idx < len(self.pages):
             self.pages[self.current_page_idx]["edited_text"] = self.editor.get_text()
 
-        docs_dir = os.path.join(os.path.expanduser("~"), "Documents")
+        docs_dir = _get_windows_documents_dir()
         default_path = os.path.join(docs_dir, "My_Torah_Notebook.ksav")
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Save Notebook Project", default_path, "Ohr HaKsav Notebook Project (*.ksav);;All Files (*)"
@@ -2775,7 +3088,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Save Project Error", f"Failed to save project:\n{e}")
 
     def open_notebook_project(self):
-        docs_dir = os.path.join(os.path.expanduser("~"), "Documents")
+        docs_dir = _get_windows_documents_dir()
         in_path, _ = QFileDialog.getOpenFileName(
             self, "Open Notebook Project", docs_dir, "Ohr HaKsav Notebook Project (*.ksav);;All Files (*)"
         )
@@ -2874,7 +3187,7 @@ class MainWindow(QMainWindow):
             box,
             cancel_event=self._ocr_cancel_event,
         )
-        self._region_worker.finished.connect(self._on_region_ocr_finished)
+        self._region_worker.region_completed.connect(self._on_region_ocr_finished)
         self._region_worker.cancelled.connect(self._on_region_ocr_cancelled)
         self._region_worker.error.connect(self._on_region_ocr_error)
         self._region_worker.start()
@@ -2906,6 +3219,16 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, t("notice_title"), "Please select an open two-page notebook photo first.")
             return
         pdata = self.pages[self.current_page_idx]
+        if (pdata.get("raw_text") or "").strip() or (self.editor.get_text() or "").strip():
+            ans = QMessageBox.question(
+                self,
+                t("spread_confirm_overwrite_title"),
+                t("spread_confirm_overwrite_msg"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
         try:
             with Image.open(pdata["path"]) as im:
                 pil_img = ImageOps.exif_transpose(im).copy()
@@ -3025,8 +3348,8 @@ class MainWindow(QMainWindow):
         if 0 <= self.current_page_idx < len(self.pages):
             pdata = self.pages[self.current_page_idx]
             boxes = pdata.get("lines_boxes", [])
-            confs = [ln.get("confidence", 1.0) for ln in boxes if isinstance(ln, dict)]
-            self.editor.set_text(pdata["edited_text"], self._page_baseline_text(pdata), confidences=confs)
+            confs, langs = self._line_confs_and_langs(boxes)
+            self.editor.update_text_preserving_undo(pdata["edited_text"], self._page_baseline_text(pdata), confidences=confs, langs=langs)
 
         self._update_learn_button_status(immediate=True)
         self._update_page_list_items()

@@ -17,11 +17,9 @@ from PIL import Image
 
 LINE_HEIGHT = 64
 
-# The benchmark's longest line needs ~2433 px once scaled to a 64 px height
-# (111 characters, aspect ratio 38:1). A tighter cap silently truncates the
-# right-hand end of a fifth of the test set, so the ceiling is set above the
-# real maximum rather than at a round number.
-MAX_WIDTH = 2560
+# Wide lines or unsplit sparse headings scale cleanly without horizontal squishing;
+# 3840px at CNN width stride 4 produces 960 time steps, well under PositionalEncoding's 2048 limit.
+MAX_WIDTH = 3840
 MIN_WIDTH = 16
 
 

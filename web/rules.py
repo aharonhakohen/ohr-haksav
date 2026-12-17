@@ -18,6 +18,7 @@ from core.rule_engine import (
     extract_corrections as _core_extract_corrections,
     extract_corrections_with_context,
     resolve_cursive_swap,
+    tokenize_for_diff,
 )
 
 MAX_USER_RULES = 5000
@@ -82,6 +83,7 @@ class StatelessLearningEngine:
 
     def __init__(self, user_rules: Optional[List[Dict[str, Any]]] = None) -> None:
         self.user_rules = normalize_user_rules(user_rules or [])
+        self._cache_version = hash(json.dumps(self.user_rules, sort_keys=True, ensure_ascii=False))
 
         # Built-in cursive fixes first, then default yeshiva abbreviations, then user overrides/disables.
         rule_map: Dict[str, str] = dict(BUILTIN_CURSIVE_FIXES)
@@ -105,8 +107,9 @@ class StatelessLearningEngine:
                 continue
             disabled_raws.discard(raw)
             rule_map[raw] = corr
-            for hw in re.findall(r"[\u0590-\u05FF]{4,}", corr):
-                known_targets.add(hw)
+            for hw in tokenize_for_diff(corr):
+                if _HEBREW_RE.search(hw) and len(hw) >= 4:
+                    known_targets.add(hw)
 
         self.rule_map = rule_map
         self.known_targets = known_targets
@@ -117,6 +120,21 @@ class StatelessLearningEngine:
             is_common_hebrew_fn=(lambda w: w in self.disabled_raws) if self.disabled_raws else None,
             enable_contextual_acronyms=not bool(self.disabled_raws & _CONTEXTUAL_ACRONYM_RAWS),
         )
+
+    def get_profile_vocabulary_words(self, min_freq: int = 1) -> Dict[str, int]:
+        """Expose user-corrected vocabulary & Torah abbreviations to beam-search WordLM in Web Studio."""
+        vocab: Dict[str, int] = {}
+        min_f = max(1, int(min_freq))
+        for rule in self.user_rules:
+            if not rule.get("is_active", True):
+                continue
+            freq = max(1, int(rule.get("count", 1)))
+            if freq < min_f:
+                continue
+            for tok in tokenize_for_diff(rule["corrected_text"]):
+                if _HEBREW_RE.search(tok) and len(tok) >= 2:
+                    vocab[tok] = max(vocab.get(tok, 0), freq)
+        return vocab
 
     def _resolve_cursive_swap(self, word: str) -> Optional[str]:
         """Resolve single-character cursive confusions against known Torah targets."""

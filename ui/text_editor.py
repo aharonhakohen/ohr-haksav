@@ -489,24 +489,30 @@ class HebrewTextEditor(QWidget):
             self._maybe_emit_learn_rule(query, repl)
 
     # --- Low-Confidence Highlighting ---
-    def set_line_confidences(self, confidences: list, threshold: float = None):
+    def set_line_confidences(self, confidences: list, threshold: float = None, langs: list = None):
         self.line_confidences = list(confidences or [])
         valid = [c for c in self.line_confidences if isinstance(c, (int, float))]
         if not valid:
             self._low_conf_lines = []
         else:
-            if threshold is None:
-                med = sorted(valid)[len(valid) // 2]
-                if self._is_ltr:
-                    cutoff = min(0.88, max(0.68, med - 0.04))
-                else:
-                    cutoff = min(0.945, max(0.80, med - 0.02))
+            if threshold is not None:
+                self._low_conf_lines = [
+                    idx for idx, c in enumerate(self.line_confidences)
+                    if isinstance(c, (int, float)) and c < threshold
+                ]
+            elif langs and len(langs) == len(self.line_confidences):
+                # Use per-line calibrated cutoffs matching Web Studio / DocumentViewer (0.55 EN, 0.75 HE/Mixed)
+                self._low_conf_lines = [
+                    idx
+                    for idx, (c, lg) in enumerate(zip(self.line_confidences, langs))
+                    if isinstance(c, (int, float)) and c < (0.55 if lg == "en" else 0.75)
+                ]
             else:
-                cutoff = threshold
-            self._low_conf_lines = [
-                idx for idx, c in enumerate(self.line_confidences)
-                if isinstance(c, (int, float)) and c < cutoff
-            ]
+                cutoff = 0.55 if self._is_ltr else 0.75
+                self._low_conf_lines = [
+                    idx for idx, c in enumerate(self.line_confidences)
+                    if isinstance(c, (int, float)) and c < cutoff
+                ]
         self._low_conf_cursor_idx = -1
         self._apply_confidence_highlights()
         self._update_uncertain_badge()
@@ -550,7 +556,7 @@ class HebrewTextEditor(QWidget):
         cursor.insertText(text + " ")
         self.text_edit.setFocus()
 
-    def set_text(self, text: str, raw_text: str = None, confidences: list = None):
+    def set_text(self, text: str, raw_text: str = None, confidences: list = None, langs: list = None):
         """
         Loads page text into editor.
         `raw_text` represents the post-OCR / last-learned baseline used to count unlearned edits.
@@ -560,9 +566,24 @@ class HebrewTextEditor(QWidget):
         self.original_raw_text = raw_text if raw_text is not None else text
         self.text_edit.blockSignals(False)
         if confidences is not None:
-            self.set_line_confidences(confidences)
+            self.set_line_confidences(confidences, langs=langs)
         else:
             self.set_line_confidences([])
+        self._update_stats_now()
+
+    def update_text_preserving_undo(self, text: str, raw_text: str = None, confidences: list = None, langs: list = None):
+        """Updates editor text via a single QTextCursor edit block so Ctrl+Z undo history stays intact."""
+        self.text_edit.blockSignals(True)
+        cursor = self.text_edit.textCursor()
+        cursor.beginEditBlock()
+        cursor.select(QTextCursor.SelectionType.Document)
+        cursor.insertText(text)
+        cursor.endEditBlock()
+        if raw_text is not None:
+            self.original_raw_text = raw_text
+        self.text_edit.blockSignals(False)
+        if confidences is not None:
+            self.set_line_confidences(confidences, langs=langs)
         self._update_stats_now()
 
     def get_text(self) -> str:
