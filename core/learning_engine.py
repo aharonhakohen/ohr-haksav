@@ -15,6 +15,7 @@ Supports:
 from __future__ import annotations
 
 import contextlib
+import difflib
 import json
 import os
 import re
@@ -36,6 +37,7 @@ from core.rule_engine import (
     extract_corrections,
     extract_corrections_with_context,
     resolve_cursive_swap,
+    tokenize_for_diff,
 )
 
 __all__ = [
@@ -52,6 +54,9 @@ __all__ = [
 ]
 
 _DEFAULT_PAIR_SET = frozenset(DEFAULT_CORRECTIONS)
+_CONTEXTUAL_ACRONYM_TARGETS: Dict[str, str] = {"ראש": 'רא"ש', "הנציב": 'הנצי"ב'}
+_LEGACY_HARMFUL_RAWS = ("ראש", "פני", "הנציב", "תר", "יל", "צל", "מהו", "אונו")
+_HEBREW_CHAR_ONLY_RE = re.compile(r"[\u0590-\u05FF]")
 
 
 class LearningEngine:
@@ -110,17 +115,23 @@ class LearningEngine:
         self._applier_cache = None
         self._applier_cache_version = -1
 
-    def _is_common_hebrew(self, word: str) -> bool:
-        """Lazy HebrewLexicon check (count >= 20) protecting real Hebrew words from cursive-swap."""
+    def _ensure_hebrew_lexicon(self):
         if self._hebrew_lexicon is None:
             try:
                 from core.bilingual_ocr import HebrewLexicon
                 self._hebrew_lexicon = HebrewLexicon()
             except Exception:
                 self._hebrew_lexicon = False
-        if self._hebrew_lexicon:
-            return self._hebrew_lexicon.is_common_word(word, min_count=20)
-        return False
+        return self._hebrew_lexicon if self._hebrew_lexicon else None
+
+    def _is_common_hebrew(self, word: str) -> bool:
+        """Lazy HebrewLexicon check (count >= 20) protecting real Hebrew words from cursive-swap."""
+        lex = self._ensure_hebrew_lexicon()
+        return lex.is_common_word(word, min_count=20) if lex is not None else False
+
+    def _get_hebrew_word_freq(self, word: str) -> int:
+        lex = self._ensure_hebrew_lexicon()
+        return lex.word_freq(word) if lex is not None else 0
 
     # =========================================================================
     # Profile System Management
@@ -175,8 +186,9 @@ class LearningEngine:
             self._switch_connection_to_profile(self.active_profile_id)
 
     def _save_profiles_config(self):
+        tmp_path = self.config_path + ".tmp"
         try:
-            with open(self.config_path, "w", encoding="utf-8") as f:
+            with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(
                     {
                         "active_profile": self.active_profile_id,
@@ -187,7 +199,13 @@ class LearningEngine:
                     ensure_ascii=False,
                     indent=2,
                 )
+            os.replace(tmp_path, self.config_path)
         except Exception as e:
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except Exception:
+                pass
             print(f"Warning: Failed to save profiles config: {e}")
 
     def _get_profile_path(self, profile_id: str) -> str:
@@ -220,7 +238,7 @@ class LearningEngine:
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS replacements (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    raw_text TEXT UNIQUE COLLATE NOCASE,
+                    raw_text TEXT UNIQUE,
                     corrected_text TEXT NOT NULL,
                     count INTEGER DEFAULT 1,
                     is_active INTEGER DEFAULT 1,
@@ -228,6 +246,32 @@ class LearningEngine:
                     updated_at TEXT
                 )
             """)
+            # Migrate legacy UNIQUE COLLATE NOCASE schema so English case variants ('in' vs 'In') coexist cleanly
+            cursor.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='replacements'"
+            )
+            tbl_row = cursor.fetchone()
+            if tbl_row and tbl_row[0] and "NOCASE" in tbl_row[0].upper():
+                cursor.execute("""
+                    CREATE TABLE replacements_v2 (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        raw_text TEXT UNIQUE,
+                        corrected_text TEXT NOT NULL,
+                        count INTEGER DEFAULT 1,
+                        is_active INTEGER DEFAULT 1,
+                        created_at TEXT,
+                        updated_at TEXT
+                    )
+                """)
+                cursor.execute("""
+                    INSERT OR IGNORE INTO replacements_v2
+                    (id, raw_text, corrected_text, count, is_active, created_at, updated_at)
+                    SELECT id, raw_text, corrected_text, count, is_active, created_at, updated_at
+                    FROM replacements
+                """)
+                cursor.execute("DROP TABLE replacements")
+                cursor.execute("ALTER TABLE replacements_v2 RENAME TO replacements")
+
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS vocabulary (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -243,15 +287,46 @@ class LearningEngine:
                     raw_line TEXT,
                     corrected_line TEXT,
                     timestamp TEXT,
-                    pairs_json TEXT DEFAULT ''
+                    pairs_json TEXT DEFAULT '',
+                    prev_state_json TEXT DEFAULT ''
+                )
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS char_confusions (
+                    raw_ch TEXT NOT NULL,
+                    corr_ch TEXT NOT NULL,
+                    count INTEGER DEFAULT 1,
+                    PRIMARY KEY (raw_ch, corr_ch)
+                )
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT
                 )
             """)
 
-            # Safe schema migration for pre-v1.6 databases lacking history.pairs_json
+            # Safe schema migration for older databases lacking pairs_json / prev_state_json
             cursor.execute("PRAGMA table_info(history)")
             hist_cols = {row[1] for row in cursor.fetchall()}
             if "pairs_json" not in hist_cols:
                 cursor.execute("ALTER TABLE history ADD COLUMN pairs_json TEXT DEFAULT ''")
+            if "prev_state_json" not in hist_cols:
+                cursor.execute("ALTER TABLE history ADD COLUMN prev_state_json TEXT DEFAULT ''")
+
+            # Clean up untouched legacy pre-v1.6 harmful auto-seeded defaults once per upgraded DB
+            cursor.execute("SELECT value FROM meta WHERE key = 'purged_legacy_defaults_v16'")
+            if cursor.fetchone() is None:
+                placeholders = ",".join("?" for _ in _LEGACY_HARMFUL_RAWS)
+                cursor.execute(
+                    f"UPDATE replacements SET is_active = 0 "
+                    f"WHERE raw_text IN ({placeholders}) AND count <= 1 "
+                    f"AND COALESCE(created_at, '') = COALESCE(updated_at, '')",
+                    _LEGACY_HARMFUL_RAWS,
+                )
+                cursor.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('purged_legacy_defaults_v16', '1')"
+                )
 
             if seed_defaults:
                 # Seed default corrections if table is empty
@@ -748,7 +823,7 @@ class LearningEngine:
                         query = select_sql + (" WHERE is_active = 1" if active_only else "")
                         cur.execute(query)
                         for r in cur.fetchall():
-                            raw_key = r[1].lower()
+                            raw_key = r[1]
                             combined_rules[raw_key] = self._row_to_rule_dict(r, pid, pname)
                 except Exception:
                     pass
@@ -759,7 +834,7 @@ class LearningEngine:
             cursor.execute(query)
             active_pname = self.get_active_profile_name()
             for r in cursor.fetchall():
-                raw_key = r[1].lower()
+                raw_key = r[1]
                 combined_rules[raw_key] = self._row_to_rule_dict(r, self.active_profile_id, active_pname)
 
             results = list(combined_rules.values())
@@ -869,15 +944,20 @@ class LearningEngine:
                     (now, raw_text),
                 )
                 changed = cursor.rowcount > 0
-                if not changed and raw_text in BUILTIN_CURSIVE_FIXES:
-                    cursor.execute(
-                        """
-                        INSERT INTO replacements (raw_text, corrected_text, count, is_active, created_at, updated_at)
-                        VALUES (?, ?, 1, 0, ?, ?)
-                        """,
-                        (raw_text, BUILTIN_CURSIVE_FIXES[raw_text], now, now),
+                if not changed:
+                    fallback_target = (
+                        BUILTIN_CURSIVE_FIXES.get(raw_text)
+                        or _CONTEXTUAL_ACRONYM_TARGETS.get(raw_text)
                     )
-                    changed = True
+                    if fallback_target:
+                        cursor.execute(
+                            """
+                            INSERT INTO replacements (raw_text, corrected_text, count, is_active, created_at, updated_at)
+                            VALUES (?, ?, 1, 0, ?, ?)
+                            """,
+                            (raw_text, fallback_target, now, now),
+                        )
+                        changed = True
                 conn.commit()
             if changed:
                 self._bump_cache()
@@ -897,6 +977,24 @@ class LearningEngine:
         """
         return extract_corrections_with_context(raw_text, corrected_text)
 
+    @staticmethod
+    def _extract_char_substitutions(raw_sub: str, corr_sub: str) -> List[Tuple[str, str]]:
+        """Extracts single-Hebrew-character substitutions aligned between raw & corrected single words."""
+        if not raw_sub or not corr_sub or " " in raw_sub or " " in corr_sub:
+            return []
+        if not (_HEBREW_CHAR_ONLY_RE.search(raw_sub) and _HEBREW_CHAR_ONLY_RE.search(corr_sub)):
+            return []
+        if abs(len(raw_sub) - len(corr_sub)) > 1:
+            return []
+        subs: List[Tuple[str, str]] = []
+        sm = difflib.SequenceMatcher(None, raw_sub, corr_sub, autojunk=False)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "replace" and (i2 - i1) == 1 and (j2 - j1) == 1:
+                rc, cc = raw_sub[i1], corr_sub[j1]
+                if _HEBREW_CHAR_ONLY_RE.match(rc) and _HEBREW_CHAR_ONLY_RE.match(cc) and rc != cc:
+                    subs.append((rc, cc))
+        return subs
+
     def commit_corrections(
         self,
         pairs: List[Tuple[str, str]],
@@ -904,8 +1002,11 @@ class LearningEngine:
         raw_text: str = "",
         corrected_text: str = "",
     ) -> List[Tuple[str, str]]:
-        """Saves an approved list of (raw, corrected) pairs into the ACTIVE profile and logs undoable history."""
+        """Saves approved (raw, corrected) pairs into the ACTIVE profile, tracking exact undo snapshots & writer char confusions."""
         learned: List[Tuple[str, str]] = []
+        prev_rules: Dict[str, Any] = {}
+        char_deltas: List[Tuple[str, str]] = []
+        vocab_words: List[str] = []
         now = datetime.now().isoformat()
         with self._lock:
             with self._get_connection() as conn:
@@ -914,6 +1015,23 @@ class LearningEngine:
                     raw_sub = raw_sub.strip()
                     corr_sub = corr_sub.strip()
                     if raw_sub and corr_sub and raw_sub != corr_sub:
+                        if raw_sub not in prev_rules:
+                            cursor.execute(
+                                "SELECT corrected_text, count, is_active, created_at, updated_at FROM replacements WHERE raw_text = ?",
+                                (raw_sub,),
+                            )
+                            prev_row = cursor.fetchone()
+                            prev_rules[raw_sub] = (
+                                {
+                                    "corrected_text": prev_row[0],
+                                    "count": int(prev_row[1]),
+                                    "is_active": int(prev_row[2]),
+                                    "created_at": prev_row[3] or now,
+                                    "updated_at": prev_row[4] or now,
+                                }
+                                if prev_row is not None
+                                else None
+                            )
                         cursor.execute(
                             """
                             INSERT INTO replacements (raw_text, corrected_text, count, is_active, created_at, updated_at)
@@ -931,20 +1049,25 @@ class LearningEngine:
                             (raw_sub, corr_sub, now, now),
                         )
                         learned.append((raw_sub, corr_sub))
-
-                if page_name or learned:
-                    pairs_json = json.dumps(learned, ensure_ascii=False)
-                    cursor.execute(
-                        """
-                        INSERT INTO history (page_name, raw_line, corrected_line, timestamp, pairs_json)
-                        VALUES (?, ?, ?, ?, ?)
-                        """,
-                        (page_name, raw_text[:500], corrected_text[:500], now, pairs_json),
-                    )
+                        for rc, cc in self._extract_char_substitutions(raw_sub, corr_sub):
+                            char_deltas.append((rc, cc))
+                            cursor.execute(
+                                """
+                                INSERT INTO char_confusions (raw_ch, corr_ch, count)
+                                VALUES (?, ?, 1)
+                                ON CONFLICT(raw_ch, corr_ch) DO UPDATE SET count = char_confusions.count + 1
+                                """,
+                                (rc, cc),
+                            )
 
                 if corrected_text:
-                    words = re.findall(r'[\u0590-\u05FF]{2,}', corrected_text)
-                    for w in set(words):
+                    # Keep Hebrew geresh/gershayim attached (רש"י, בס"ד, תוס') cleanly for WordLM
+                    vocab_words = sorted({
+                        tok
+                        for tok in tokenize_for_diff(corrected_text)
+                        if _HEBREW_CHAR_ONLY_RE.search(tok) and len(tok) >= 2
+                    })
+                    for w in vocab_words:
                         cursor.execute(
                             """
                             INSERT INTO vocabulary (word, frequency, category)
@@ -953,6 +1076,24 @@ class LearningEngine:
                             """,
                             (w,),
                         )
+
+                if page_name or learned:
+                    pairs_json = json.dumps(learned, ensure_ascii=False)
+                    prev_state_json = json.dumps(
+                        {
+                            "prev_rules": prev_rules,
+                            "vocab_words": vocab_words,
+                            "char_deltas": char_deltas,
+                        },
+                        ensure_ascii=False,
+                    )
+                    cursor.execute(
+                        """
+                        INSERT INTO history (page_name, raw_line, corrected_line, timestamp, pairs_json, prev_state_json)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (page_name, raw_text[:500], corrected_text[:500], now, pairs_json, prev_state_json),
+                    )
 
                 conn.commit()
             self._bump_cache()
@@ -1026,7 +1167,7 @@ class LearningEngine:
                 cursor = conn.cursor()
                 cursor.execute(
                     """
-                    SELECT id, page_name, raw_line, corrected_line, pairs_json
+                    SELECT id, page_name, raw_line, corrected_line, pairs_json, prev_state_json
                     FROM history
                     ORDER BY id DESC
                     LIMIT 1
@@ -1036,7 +1177,7 @@ class LearningEngine:
                 if row is None:
                     return {"undone": 0, "page_name": "", "pairs": []}
 
-                hist_id, page_name, raw_line, corrected_line, pairs_json = row
+                hist_id, page_name, raw_line, corrected_line, pairs_json, prev_state_json = row
                 pairs: List[Tuple[str, str]] = []
                 if pairs_json:
                     try:
@@ -1052,26 +1193,94 @@ class LearningEngine:
                 elif raw_line and corrected_line:
                     pairs = extract_corrections(raw_line, corrected_line)
 
+                prev_state: Dict[str, Any] = {}
+                if prev_state_json:
+                    try:
+                        loaded_ps = json.loads(prev_state_json)
+                        if isinstance(loaded_ps, dict):
+                            prev_state = loaded_ps
+                    except Exception:
+                        prev_state = {}
+
                 undone = 0
-                for raw_sub, corr_sub in pairs:
-                    cursor.execute(
-                        "SELECT id, corrected_text, count FROM replacements WHERE raw_text = ?",
-                        (raw_sub,),
-                    )
-                    match = cursor.fetchone()
-                    if match is None:
-                        continue
-                    rep_id, cur_corr, cur_cnt = match
-                    if cur_corr != corr_sub:
-                        continue
-                    if int(cur_cnt) <= 1:
-                        cursor.execute("DELETE FROM replacements WHERE id = ?", (rep_id,))
-                    else:
+                prev_rules = prev_state.get("prev_rules")
+                if isinstance(prev_rules, dict) and prev_rules:
+                    for raw_sub, snap in prev_rules.items():
+                        if snap is None:
+                            cursor.execute("DELETE FROM replacements WHERE raw_text = ?", (raw_sub,))
+                            undone += cursor.rowcount
+                        elif isinstance(snap, dict):
+                            cursor.execute(
+                                """
+                                INSERT INTO replacements (raw_text, corrected_text, count, is_active, created_at, updated_at)
+                                VALUES (?, ?, ?, ?, ?, ?)
+                                ON CONFLICT(raw_text) DO UPDATE SET
+                                    corrected_text = excluded.corrected_text,
+                                    count = excluded.count,
+                                    is_active = excluded.is_active,
+                                    created_at = excluded.created_at,
+                                    updated_at = excluded.updated_at
+                                """,
+                                (
+                                    raw_sub,
+                                    snap.get("corrected_text", ""),
+                                    max(1, int(snap.get("count", 1))),
+                                    int(snap.get("is_active", 1)),
+                                    snap.get("created_at", now),
+                                    snap.get("updated_at", now),
+                                ),
+                            )
+                            undone += 1
+                    for w in prev_state.get("vocab_words") or ():
+                        cursor.execute("SELECT frequency FROM vocabulary WHERE word = ?", (w,))
+                        vrow = cursor.fetchone()
+                        if vrow is not None:
+                            if int(vrow[0]) <= 1:
+                                cursor.execute("DELETE FROM vocabulary WHERE word = ?", (w,))
+                            else:
+                                cursor.execute(
+                                    "UPDATE vocabulary SET frequency = frequency - 1 WHERE word = ?",
+                                    (w,),
+                                )
+                    for item in prev_state.get("char_deltas") or ():
+                        if isinstance(item, (list, tuple)) and len(item) >= 2:
+                            rc, cc = item[0], item[1]
+                            cursor.execute(
+                                "SELECT count FROM char_confusions WHERE raw_ch = ? AND corr_ch = ?",
+                                (rc, cc),
+                            )
+                            crow = cursor.fetchone()
+                            if crow is not None:
+                                if int(crow[0]) <= 1:
+                                    cursor.execute(
+                                        "DELETE FROM char_confusions WHERE raw_ch = ? AND corr_ch = ?",
+                                        (rc, cc),
+                                    )
+                                else:
+                                    cursor.execute(
+                                        "UPDATE char_confusions SET count = count - 1 WHERE raw_ch = ? AND corr_ch = ?",
+                                        (rc, cc),
+                                    )
+                else:
+                    for raw_sub, corr_sub in pairs:
                         cursor.execute(
-                            "UPDATE replacements SET count = count - 1, updated_at = ? WHERE id = ?",
-                            (now, rep_id),
+                            "SELECT id, corrected_text, count FROM replacements WHERE raw_text = ?",
+                            (raw_sub,),
                         )
-                    undone += 1
+                        match = cursor.fetchone()
+                        if match is None:
+                            continue
+                        rep_id, cur_corr, cur_cnt = match
+                        if cur_corr != corr_sub:
+                            continue
+                        if int(cur_cnt) <= 1:
+                            cursor.execute("DELETE FROM replacements WHERE id = ?", (rep_id,))
+                        else:
+                            cursor.execute(
+                                "UPDATE replacements SET count = count - 1, updated_at = ? WHERE id = ?",
+                                (now, rep_id),
+                            )
+                        undone += 1
 
                 cursor.execute("DELETE FROM history WHERE id = ?", (hist_id,))
                 conn.commit()
@@ -1087,13 +1296,21 @@ class LearningEngine:
         vocab: Dict[str, int] = {}
         min_f = max(1, int(min_freq))
         with self._lock:
-            # Active profile
+            # Active profile vocabulary + replacement target tokens
             try:
                 cur = self._get_connection().cursor()
                 cur.execute("SELECT word, frequency FROM vocabulary WHERE frequency >= ?", (min_f,))
                 for word, freq in cur.fetchall():
                     if word:
                         vocab[word] = vocab.get(word, 0) + max(1, int(freq))
+                cur.execute(
+                    "SELECT corrected_text, count FROM replacements WHERE is_active = 1 AND count >= ?",
+                    (min_f,),
+                )
+                for corr_text, freq in cur.fetchall():
+                    for tok in tokenize_for_diff(corr_text or ""):
+                        if _HEBREW_CHAR_ONLY_RE.search(tok) and len(tok) >= 2:
+                            vocab[tok] = max(vocab.get(tok, 0), max(1, int(freq)))
             except Exception:
                 pass
 
@@ -1115,13 +1332,45 @@ class LearningEngine:
                             for word, freq in cur.fetchall():
                                 if word:
                                     vocab[word] = vocab.get(word, 0) + max(1, int(freq))
+                            cur.execute(
+                                "SELECT corrected_text, count FROM replacements WHERE is_active = 1 AND count >= ?",
+                                (min_f,),
+                            )
+                            for corr_text, freq in cur.fetchall():
+                                for tok in tokenize_for_diff(corr_text or ""):
+                                    if _HEBREW_CHAR_ONLY_RE.search(tok) and len(tok) >= 2:
+                                        vocab[tok] = max(vocab.get(tok, 0), max(1, int(freq)))
                     except Exception:
                         pass
         return vocab
 
+    def get_learned_cursive_swaps(self, min_count: int = 2) -> Dict[str, Tuple[str, ...]]:
+        """Returns writer-specific single-character substitutions learned from the active profile's history."""
+        swaps: Dict[str, List[str]] = {}
+        try:
+            cur = self._get_connection().cursor()
+            cur.execute(
+                "SELECT raw_ch, corr_ch FROM char_confusions WHERE count >= ? ORDER BY count DESC",
+                (max(1, int(min_count)),),
+            )
+            for rc, cc in cur.fetchall():
+                if rc and cc and rc != cc:
+                    lst = swaps.setdefault(rc, [])
+                    if cc not in lst:
+                        lst.append(cc)
+        except Exception:
+            pass
+        return {k: tuple(v) for k, v in swaps.items()}
+
     def _resolve_cursive_swap(self, word: str, known_targets: set) -> Optional[str]:
         """Backward-compatible wrapper around core.rule_engine.resolve_cursive_swap."""
-        return resolve_cursive_swap(word, known_targets, is_common_hebrew_fn=self._is_common_hebrew)
+        return resolve_cursive_swap(
+            word,
+            known_targets,
+            is_common_hebrew_fn=self._is_common_hebrew,
+            lexicon_freq_fn=self._get_hebrew_word_freq,
+            extra_swaps=self.get_learned_cursive_swaps(min_count=2),
+        )
 
     def _get_compiled_applier(self) -> CompiledRuleApplier:
         """Builds and caches a CompiledRuleApplier keyed on `_cache_version`."""
@@ -1141,18 +1390,20 @@ class LearningEngine:
                 for (disabled_raw,) in cur.fetchall():
                     if disabled_raw:
                         disabled_raws.add(disabled_raw)
-                        if disabled_raw in rule_map:
-                            del rule_map[disabled_raw]
             except Exception:
                 pass
 
-            # Overlay active user/profile rules (active profile wins over secondary)
+            # Overlay active user/profile rules (active profile wins over secondary),
+            # then enforce active-profile disables even if a stacked secondary profile enables that rule!
             replacements = self.get_all_replacements(active_only=True, include_all_enabled=True)
             for rule in replacements:
                 raw = rule["raw_text"]
                 corr = rule["corrected_text"]
                 if raw and corr and raw != corr:
                     rule_map[raw] = corr
+
+            for d_raw in disabled_raws:
+                rule_map.pop(d_raw, None)
 
             # Known Hebrew targets for cursive-swap resolution
             known_targets = set(TORAH_CURSIVE_TARGETS)
@@ -1173,6 +1424,9 @@ class LearningEngine:
                 rule_map=rule_map,
                 known_targets=known_targets,
                 is_common_hebrew_fn=_is_protected,
+                enable_contextual_acronyms=not bool(disabled_raws & set(_CONTEXTUAL_ACRONYM_TARGETS.keys())),
+                lexicon_freq_fn=self._get_hebrew_word_freq,
+                extra_swaps=self.get_learned_cursive_swaps(min_count=2),
             )
             self._applier_cache = applier
             self._applier_cache_version = self._cache_version

@@ -263,6 +263,8 @@ def build(force_rebuild: bool = False):
             "--hidden-import", "docx",
             "--hidden-import", "core.resources",
             "--hidden-import", "core.rule_engine",
+            "--hidden-import", "core.english_vocab",
+            "--hidden-import", "core.local_vlm",
             "--hidden-import", "core.bilingual_ocr",
             "--hidden-import", "core.hebocr.recognize",
             "--hidden-import", "core.hebocr.wordlm",

@@ -200,6 +200,44 @@ def _map_box_to_original(
     return box
 
 
+def _strip_has_text_strokes(strip_gray: np.ndarray) -> bool:
+    """Return True if a candidate border strip looks like shadowed paper with crisp handwriting strokes."""
+    if strip_gray.size == 0 or min(strip_gray.shape[:2]) < 4:
+        return False
+    p2, p85 = np.percentile(strip_gray, [2, 85])
+    if float(p85) < 75.0 or float(p85 - p2) < 28.0:
+        return False
+    ink_mask = strip_gray < (float(p85) - 26.0)
+    ink_frac = float(np.mean(ink_mask))
+    if not (0.004 <= ink_frac <= 0.45):
+        return False
+    if int(np.count_nonzero(ink_mask)) < max(12, min(strip_gray.shape[:2]) * 2):
+        return False
+    # Check local stroke sharpness so smooth wood grain never counts as handwriting
+    gx = np.abs(np.diff(strip_gray.astype(np.int16), axis=1))
+    gy = np.abs(np.diff(strip_gray.astype(np.int16), axis=0))
+    sharp = 0.0
+    if gx.size > 0:
+        sharp = max(sharp, float(np.percentile(gx, 98)))
+    if gy.size > 0:
+        sharp = max(sharp, float(np.percentile(gy, 98)))
+    return sharp >= 24.0
+
+
+def _contours_share_page(a_box: Tuple[int, int, int, int], b_box: Tuple[int, int, int, int], sh: int, sw: int) -> bool:
+    """True if two bright contours are adjacent/overlapping parts of the same shadowed document."""
+    ax, ay, aw, ah = a_box
+    bx, by, bw, bh = b_box
+    h_ov = min(ax + aw, bx + bw) - max(ax, bx)
+    v_ov = min(ay + ah, by + bh) - max(ay, by)
+    gap_y = max(ay, by) - min(ay + ah, by + bh)
+    gap_x = max(ax, bx) - min(ax + aw, bx + bw)
+    return (
+        (h_ov > 0.35 * min(aw, bw) and gap_y <= sh * 0.14)
+        or (v_ov > 0.35 * min(ah, bh) and gap_x <= sw * 0.14)
+    )
+
+
 class OCREngine:
     HIGH_ACC_BEAM_WIDTH = 10
     HIGH_ACC_WORD_WEIGHT = 0.12
@@ -264,7 +302,12 @@ class OCREngine:
                 if os.path.isfile(path):
                     try:
                         from core.hebocr.wordlm import WordUnigramLM
-                        self._word_lm = WordUnigramLM.load(path)
+                        from core.rule_engine import get_domain_torah_vocab
+                        word_lm = WordUnigramLM.load(path)
+                        # Seed Aramaic/Yeshivish/rabbinic base priors permanently before profile overrides
+                        word_lm.boost_words(get_domain_torah_vocab(), boost_factor=200, replace=False)
+                        word_lm._applied_boosts.clear()
+                        self._word_lm = word_lm
                         break
                     except Exception:
                         pass
@@ -417,6 +460,9 @@ class OCREngine:
             left = small_gray[:, :border_thickness]
             right = small_gray[:, -border_thickness:]
             border_pixels = np.concatenate([top.ravel(), bottom.ravel(), left.ravel(), right.ravel()])
+            border_p50 = float(np.median(border_pixels))
+            border_p85 = float(np.percentile(border_pixels, 85))
+            border_std = float(np.std(border_pixels))
             border_mean = float(np.mean(border_pixels))
             center_mean = float(
                 np.mean(small_gray[int(sh * 0.25) : int(sh * 0.75), int(sw * 0.25) : int(sw * 0.75)])
@@ -424,7 +470,15 @@ class OCREngine:
 
             if center_mean - border_mean > 25.0:
                 blurred = cv2.GaussianBlur(small_gray, (5, 5), 0)
-                split_thresh = int(border_mean + (center_mean - border_mean) * 0.4)
+                # Anchor split threshold from the dark desk background so shadowed half-pages stay included
+                adaptive_split = border_mean + (center_mean - border_mean) * 0.25
+                desk_bound = max(border_p85 + 12.0, border_p50 + max(24.0, 2.2 * border_std))
+                split_thresh = int(
+                    min(
+                        max(border_p50 + 18.0, adaptive_split),
+                        max(border_p50 + 30.0, desk_bound),
+                    )
+                )
                 _, thresh = cv2.threshold(blurred, split_thresh, 255, cv2.THRESH_BINARY)
 
                 kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (7, 7))
@@ -433,10 +487,25 @@ class OCREngine:
                 contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                 if contours:
                     largest = max(contours, key=cv2.contourArea)
-                    c_area = cv2.contourArea(largest)
+                    l_box = cv2.boundingRect(largest)
+                    # Merge adjacent bright/shadowed page halves separated by a crease or shadow band
+                    merged_parts = [largest]
+                    for cnt in contours:
+                        if cnt is largest:
+                            continue
+                        if cv2.contourArea(cnt) > 0.06 * small_area and _contours_share_page(
+                            l_box, cv2.boundingRect(cnt), sh, sw
+                        ):
+                            merged_parts.append(cnt)
+                    doc_contour = (
+                        cv2.convexHull(np.vstack(merged_parts))
+                        if len(merged_parts) > 1
+                        else largest
+                    )
+                    c_area = cv2.contourArea(doc_contour)
                     if c_area > 0.22 * small_area:
-                        peri = cv2.arcLength(largest, True)
-                        approx = cv2.approxPolyDP(largest, 0.025 * peri, True)
+                        peri = cv2.arcLength(doc_contour, True)
+                        approx = cv2.approxPolyDP(doc_contour, 0.025 * peri, True)
                         if len(approx) == 4 and cv2.isContourConvex(approx):
                             pts_small = approx.reshape(4, 2).astype("float32")
                             rect_small = _order_quad_points(pts_small)
@@ -495,7 +564,7 @@ class OCREngine:
                                 return Image.fromarray(warped), coord_info
 
                         # Fallback: clean bounding-box crop with 1% inward trim against dark edges
-                        x, y, cw, ch = cv2.boundingRect(largest)
+                        x, y, cw, ch = cv2.boundingRect(doc_contour)
                         orig_x = max(0, int(x / scale))
                         orig_y = max(0, int(y / scale))
                         orig_w = min(w - orig_x, int(cw / scale))
@@ -569,6 +638,15 @@ class OCREngine:
                         trim_b += 1
                     if trim_b > 0:
                         trim_b = min(max_ty, trim_b + pad_y)
+
+                if trim_l > 0 and _strip_has_text_strokes(small_gray[:, :trim_l]):
+                    trim_l = 0
+                if trim_r > 0 and _strip_has_text_strokes(small_gray[:, sw - trim_r :]):
+                    trim_r = 0
+                if trim_t > 0 and _strip_has_text_strokes(small_gray[:trim_t, :]):
+                    trim_t = 0
+                if trim_b > 0 and _strip_has_text_strokes(small_gray[sh - trim_b :, :]):
+                    trim_b = 0
 
                 if trim_l > 0 or trim_r > 0 or trim_t > 0 or trim_b > 0:
                     cx1 = int(round(trim_l / scale))
@@ -912,10 +990,14 @@ class OCREngine:
             lab = cv2.cvtColor(cleaned, cv2.COLOR_RGB2LAB)
             l_ch, a_ch, b_ch = cv2.split(lab)
             dilated = cv2.dilate(l_ch, np.ones((7, 7), np.uint8))
-            bg_img = cv2.medianBlur(dilated, 21)
-            diff_img = 255 - cv2.absdiff(l_ch, bg_img)
-            norm_l = cv2.normalize(diff_img, None, alpha=0, beta=255, norm_type=cv2.NORM_MINMAX, dtype=cv2.CV_8UC1)
-            blended_l = cv2.addWeighted(norm_l, 0.65, l_ch, 0.35, 0)
+            sigma = max(12.0, min(h, w) / 28.0)
+            bg_img = cv2.GaussianBlur(dilated, (0, 0), sigma)
+            norm_l = np.clip(
+                (l_ch.astype(np.float32) / np.maximum(bg_img.astype(np.float32), 1.0)) * 228.0,
+                0,
+                255,
+            ).astype(np.uint8)
+            blended_l = cv2.addWeighted(norm_l, 0.60, l_ch, 0.40, 0)
             merged_lab = cv2.merge([blended_l, a_ch, b_ch])
             out_rgb = cv2.cvtColor(merged_lab, cv2.COLOR_LAB2RGB)
             return Image.fromarray(out_rgb)
@@ -969,6 +1051,9 @@ class OCREngine:
         try:
             w, h = img.size
             if w > h * 1.15:
+                # Never rotate landscape 2-page open spreads sideways if a central vertical spine gutter is present
+                if w > h * 1.22 and self.detect_and_split_two_page_spread(img, force=False) is not None:
+                    return img, False
                 small = img.convert("L").resize((400, 300))
                 arr_sm = np.array(small)
                 sob_y = cv2.Sobel(arr_sm, cv2.CV_64F, 0, 1, ksize=3)
@@ -1116,8 +1201,9 @@ class OCREngine:
         img = ImageOps.exif_transpose(img)
         orig_w, orig_h = img.size
 
+        was_auto_oriented_90 = False
         if auto_orient:
-            img, _ = self.auto_orient_if_sideways(img)
+            img, was_auto_oriented_90 = self.auto_orient_if_sideways(img)
             orig_w, orig_h = img.size
 
         coord_info = {"mode": "identity", "inset_x": 0, "inset_y": 0}
@@ -1153,6 +1239,7 @@ class OCREngine:
             "orig_size": (orig_w, orig_h),
             "proc_size": img.size,
             "red_margin_x": red_margin_x,
+            "was_auto_oriented_90": was_auto_oriented_90,
         }
         return img, meta
 
@@ -1216,6 +1303,7 @@ class OCREngine:
             clean_shadows_lines=clean_shadows_lines,
             high_accuracy=high_accuracy,
             cancel_event=cancel_event,
+            filter_margin_noise=False,
         )
         # Fallback for tight user-drawn single-word / margin-note crops that segment_page() skipped
         if not res.get("lines") and not res.get("cancelled"):
@@ -1308,6 +1396,7 @@ class OCREngine:
         clean_shadows_lines: Optional[bool] = None,
         high_accuracy: Optional[bool] = None,
         cancel_event: Optional[Any] = None,
+        filter_margin_noise: bool = True,
     ) -> Dict[str, Any]:
         """
         Runs full-page segmentation and OCR recognition on an image,
@@ -1483,8 +1572,8 @@ class OCREngine:
             if not raw_line_text or raw_line_text.startswith("{'text'") or raw_line_text.startswith("[{'text'"):
                 continue
 
-            # Filter out stray border/margin noise boxes
-            if isinstance(box, dict):
+            # Filter out stray border/margin noise boxes (bypassed in manual Region Selection for margin notes)
+            if filter_margin_noise and isinstance(box, dict):
                 bx = float(box.get("x", 0))
                 by = float(box.get("y", 0))
                 bw = float(box.get("w", 0))
@@ -1570,4 +1659,6 @@ class OCREngine:
             "corrections_applied": total_corrections,
             "image_size": (orig_w, orig_h),
             "language_mode": active_lang,
+            "was_auto_oriented_90": bool(meta.get("was_auto_oriented_90", False)),
+            "flipped_180": bool(flipped_180),
         }

@@ -38,7 +38,7 @@ from .normalize import normalize
 # only for backoff, never to segment: the vocabulary holds fused forms already.
 PREFIXES = "בהוכלמש"
 
-WORD = re.compile(r"[א-ת']+")
+WORD = re.compile(r"[א-ת'\"׳״]+")
 
 
 class WordUnigramLM:

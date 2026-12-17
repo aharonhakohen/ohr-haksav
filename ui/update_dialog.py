@@ -55,7 +55,8 @@ def is_strict_offline_mode() -> bool:
     if os.path.exists(SETTINGS_PATH):
         try:
             with open(SETTINGS_PATH, "r", encoding="utf-8") as f:
-                if json.load(f).get("offline_only", False):
+                cfg = json.load(f)
+                if bool(cfg.get("offline_only", False)) or bool(cfg.get("strict_offline_mode", False)):
                     return True
         except Exception:
             pass

@@ -27,6 +27,7 @@ import numpy as np
 import torch
 from PIL import Image
 
+from core.english_vocab import COMMON_ENGLISH_WORDS as _COMMON_ENGLISH_WORDS
 from core.resources import get_app_data_dir
 
 # Valid OCR language modes
@@ -99,176 +100,7 @@ _COMMON_ENGLISH_ABBREVS = frozenset({
     "a.m", "a.m.", "p.m", "p.m.", "u.s", "u.s.", "u.s.a", "u.s.a.",
 })
 
-# Compact high-frequency English & Torah-transliteration word set for fast offline lexicon scoring
-_COMMON_ENGLISH_WORDS = frozenset({
-    "a", "about", "above", "after", "again", "against", "all", "also", "am", "an", "and", "any",
-    "are", "as", "at", "be", "because", "been", "before", "being", "below", "between", "both",
-    "but", "by", "can", "could", "did", "do", "does", "doing", "down", "during", "each", "few",
-    "for", "from", "further", "had", "has", "have", "having", "he", "her", "here", "hers", "him",
-    "his", "how", "i", "if", "in", "into", "is", "it", "its", "just", "me", "more", "most", "my",
-    "no", "nor", "not", "now", "of", "off", "on", "once", "only", "or", "other", "our", "out",
-    "over", "own", "same", "she", "should", "so", "some", "such", "than", "that", "the", "their",
-    "them", "then", "there", "these", "they", "this", "those", "through", "to", "too", "under",
-    "until", "up", "very", "was", "we", "were", "what", "when", "where", "which", "while", "who",
-    "whom", "why", "will", "with", "would", "you", "your",
-    # Common verbs/nouns/study note terms
-    "see", "note", "notes", "page", "pages", "chapter", "section", "verse", "line", "part", "book",
-    "case", "cases", "law", "laws", "rule", "rules", "answer", "question", "proof", "reason",
-    "explain", "explains", "explanation", "means", "meaning", "says", "said", "asks", "asked",
-    "holds", "hold", "agrees", "argues", "writes", "wrote", "brings", "quotes", "cites", "comment",
-    "comments", "summary", "review", "test", "exam", "class", "lecture", "shiur", "date", "name",
-    "day", "week", "month", "year", "time", "first", "second", "third", "next", "last", "new",
-    "old", "good", "bad", "great", "small", "big", "long", "short", "high", "low", "right", "left",
-    "true", "false", "yes", "hello", "world", "english", "hebrew", "mixed", "text", "ocr", "one",
-    "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "make", "made", "take",
-    "give", "get", "got", "go", "goes", "went", "come", "came", "know", "think", "look", "want",
-    "use", "find", "tell", "ask", "work", "seem", "feel", "try", "leave", "call", "need", "become",
-    "must", "may", "might", "shall", "even", "still", "well", "back", "there", "however", "therefore",
-    "since", "although", "though", "without", "within", "according", "example", "different", "similar",
-    "point", "points", "person", "people", "man", "men", "woman", "child", "house", "home", "place",
-    "hand", "head", "word", "words", "number", "numbers", "fact", "way", "thing", "things", "life", "money",
-    # Everyday, creative writing, form, classroom & general English vocabulary (for beam LM rescoring)
-    "able", "accept", "account", "across", "act", "action", "add", "address", "age", "agree", "air",
-    "allow", "almost", "alone", "along", "already", "always", "among", "amount", "animal", "another",
-    "anyone", "anything", "appear", "apply", "area", "around", "art", "article", "author", "available",
-    "award", "away", "baby", "base", "basic", "beautiful", "begin", "beginning", "behind", "believe",
-    "belong", "best", "better", "black", "blank", "blue", "board", "body", "born", "bottom", "box",
-    "boy", "break", "bring", "brother", "build", "building", "business", "buy", "card", "care",
-    "carry", "catch", "cause", "center", "certain", "chance", "change", "character", "check", "choice",
-    "choose", "chosen", "circle", "city", "clear", "close", "color", "column", "common", "community",
-    "company", "compare", "complete", "consider", "contain", "contest", "continue", "control", "copy",
-    "correct", "cost", "country", "couple", "course", "cover", "create", "creative", "cut", "dark",
-    "data", "daughter", "dead", "deal", "dear", "decide", "decision", "deep", "describe", "design",
-    "detail", "develop", "die", "difference", "difficult", "direct", "direction", "discover", "discuss",
-    "doctor", "dog", "door", "double", "draw", "dream", "dress", "drink", "drive", "drop", "early",
-    "earth", "east", "easy", "eat", "edge", "edit", "education", "effect", "effort", "either", "else",
-    "email", "empty", "end", "energy", "enjoy", "enough", "enter", "entire", "entry", "equal", "error",
-    "especially", "essay", "event", "ever", "every", "everyone", "everything", "evidence", "exact",
-    "expect", "experience", "express", "extra", "eye", "face", "fail", "fair", "fall", "family", "far",
-    "fast", "father", "favorite", "fear", "feature", "feeling", "felt", "field", "fight", "figure",
-    "file", "fill", "final", "finally", "fine", "finger", "finish", "fire", "firm", "fish", "fit",
-    "floor", "fly", "focus", "follow", "following", "food", "foot", "force", "foreign", "forget",
-    "form", "former", "forward", "found", "free", "friend", "front", "full", "fun", "future", "game",
-    "garden", "general", "gift", "girl", "glass", "goal", "god", "gold", "gone", "government", "grade",
-    "green", "ground", "group", "grow", "guess", "guide", "hair", "half", "hall", "happen", "happy",
-    "hard", "hat", "hear", "heard", "heart", "heat", "heavy", "help", "herself", "hide", "himself",
-    "history", "hit", "hobby", "holiday", "honest", "hope", "horse", "hospital", "hot", "hour", "huge",
-    "human", "hundred", "husband", "idea", "identify", "image", "imagine", "important", "improve",
-    "include", "including", "increase", "indeed", "index", "individual", "industry", "information",
-    "inside", "instead", "interest", "interesting", "international", "interview", "introduce", "invite",
-    "involve", "island", "issue", "item", "job", "join", "journey", "joy", "judge", "jump", "keep",
-    "kept", "key", "kid", "kill", "kind", "king", "kitchen", "knew", "knowledge", "land", "language",
-    "large", "late", "later", "laugh", "lay", "lead", "leader", "learn", "least", "leg", "length",
-    "less", "lesson", "let", "letter", "level", "library", "lie", "light", "like", "likely", "limit",
-    "link", "list", "listen", "little", "live", "local", "lock", "lonely", "lose", "loss", "lost", "lot",
-    "loud", "love", "lovely", "luck", "lucky", "lunch", "machine", "magazine", "magic", "mail", "main",
-    "major", "manage", "manager", "many", "map", "march", "mark", "market", "marry", "master", "match",
-    "material", "math", "matter", "maybe", "meal", "mean", "measure", "media", "medical", "meet",
-    "meeting", "member", "memory", "mention", "message", "method", "middle", "mile", "milk", "million",
-    "mind", "mine", "minute", "mirror", "miss", "mistake", "mix", "model", "modern", "moment", "monday",
-    "morning", "mother", "mountain", "mouse", "mouth", "move", "movement", "movie", "much", "music",
-    "myself", "mystery", "narrow", "nation", "national", "natural", "nature", "near", "nearly",
-    "necessary", "neck", "negative", "neighbor", "neither", "network", "never", "news", "newspaper",
-    "nice", "night", "nobody", "noise", "none", "noon", "normal", "north", "nose", "nothing", "notice",
-    "novel", "object", "observe", "obtain", "obvious", "occasion", "occur", "ocean", "october", "offer",
-    "office", "officer", "official", "often", "oil", "okay", "open", "operate", "opinion", "opportunity",
-    "opposite", "option", "orange", "order", "ordinary", "organize", "origin", "original", "otherwise",
-    "ought", "ourselves", "outside", "overall", "owner", "pack", "package", "pain", "paint", "pair",
-    "palace", "paper", "paragraph", "parent", "park", "particular", "partner", "party", "pass",
-    "passage", "past", "path", "patient", "pattern", "pause", "pay", "peace", "pen", "pencil", "percent",
-    "perfect", "perform", "perhaps", "period", "permit", "personal", "phone", "photo", "phrase", "pick",
-    "picture", "piece", "pink", "plan", "plane", "planet", "plant", "plastic", "plate", "play", "player",
-    "pleasant", "please", "pleasure", "plenty", "plus", "pocket", "poem", "poet", "poetry", "police",
-    "policy", "polite", "pool", "poor", "popular", "position", "positive", "possible", "post", "pot",
-    "pound", "pour", "power", "powerful", "practice", "praise", "pray", "prayer", "prefer", "prepare",
-    "present", "president", "press", "pressure", "pretty", "prevent", "previous", "price", "pride",
-    "primary", "prince", "princess", "principal", "principle", "print", "private", "prize", "probably",
-    "problem", "process", "produce", "product", "professional", "professor", "program", "progress",
-    "project", "promise", "proper", "property", "protect", "proud", "prove", "provide", "public", "pull",
-    "pupil", "purple", "purpose", "push", "put", "quality", "quarter", "queen", "quick", "quickly",
-    "quiet", "quite", "quote", "race", "radio", "rain", "raise", "ran", "range", "rank", "rapid", "rare",
-    "rate", "rather", "reach", "react", "read", "reader", "reading", "ready", "real", "realize",
-    "really", "receive", "recent", "recently", "recognize", "recommend", "record", "red", "reduce",
-    "refer", "reference", "reflect", "refuse", "regard", "region", "register", "regular", "relate",
-    "relation", "relative", "relax", "release", "relief", "religion", "remain", "remark", "remember",
-    "remind", "remove", "rent", "repair", "repeat", "replace", "reply", "report", "represent", "request",
-    "require", "research", "reserve", "resident", "respect", "respond", "response", "rest", "restaurant",
-    "result", "return", "reveal", "reward", "rhythm", "rice", "rich", "rid", "ride", "ring", "rise",
-    "risk", "river", "road", "rock", "role", "roll", "roof", "room", "root", "rope", "rose", "rough",
-    "round", "route", "row", "royal", "rub", "ruin", "run", "running", "rush", "sad", "safe", "safety",
-    "sail", "sake", "salad", "salary", "sale", "salt", "sample", "sand", "sandwich", "sat", "satisfy",
-    "saturday", "save", "saw", "say", "scale", "scan", "scene", "schedule", "scheme", "scholar",
-    "school", "science", "scientific", "scientist", "score", "screen", "script", "sea", "search",
-    "season", "seat", "secret", "secretary", "secure", "seed", "seek", "seen", "select", "selection",
-    "self", "sell", "send", "senior", "sense", "sent", "sentence", "separate", "september", "series",
-    "serious", "servant", "serve", "service", "session", "set", "settle", "several", "severe", "shade",
-    "shadow", "shake", "shape", "share", "sharp", "sheet", "shelf", "shell", "shelter", "shift", "shine",
-    "ship", "shirt", "shock", "shoe", "shoot", "shop", "shore", "shot", "shoulder", "shout", "show",
-    "shower", "shut", "sick", "side", "sight", "sign", "signal", "signature", "silence", "silent",
-    "silk", "silly", "silver", "simple", "simply", "sing", "single", "sink", "sir", "sister", "sit",
-    "site", "situation", "size", "skill", "skin", "skirt", "sky", "sleep", "slice", "slide", "slight",
-    "slip", "slow", "slowly", "smart", "smell", "smile", "smoke", "smooth", "snake", "snow", "soap",
-    "social", "society", "sock", "soft", "soil", "soldier", "solid", "solution", "solve", "somebody",
-    "somehow", "someone", "something", "sometimes", "somewhat", "somewhere", "son", "song", "soon",
-    "sorry", "sort", "soul", "sound", "soup", "source", "south", "southern", "space", "spare", "speak",
-    "speaker", "special", "specific", "speech", "speed", "spell", "spend", "spent", "spin", "spirit",
-    "spite", "split", "spoke", "spoken", "spoon", "sport", "spot", "spread", "spring", "square", "staff",
-    "stage", "stair", "stamp", "stand", "standard", "star", "stare", "start", "state", "statement",
-    "station", "status", "stay", "steady", "steal", "steam", "steel", "steep", "step", "stick", "stiff",
-    "stock", "stomach", "stone", "stood", "stop", "store", "storm", "story", "stories", "stove",
-    "straight", "strange", "stranger", "strategy", "stream", "street", "strength", "stress", "stretch",
-    "strict", "strike", "string", "strip", "stroke", "strong", "structure", "struggle", "student",
-    "studio", "study", "stuff", "style", "subject", "submit", "substance", "succeed", "success",
-    "successful", "sudden", "suddenly", "suffer", "sugar", "suggest", "suggestion", "suit", "suitable",
-    "sum", "summer", "sun", "sunday", "sunny", "sunset", "super", "supper", "supply", "support",
-    "suppose", "sure", "surely", "surface", "surprise", "surround", "survey", "survive", "suspect",
-    "sweet", "swim", "swing", "switch", "symbol", "system", "table", "tail", "taken", "tale", "talent",
-    "talk", "tall", "tank", "tap", "tape", "target", "task", "taste", "tax", "tea", "teach", "teacher",
-    "team", "tear", "technical", "technique", "technology", "teen", "teeth", "telephone", "television",
-    "temperature", "temple", "temporary", "tend", "tennis", "tent", "term", "terrible", "territory",
-    "thank", "thanks", "theater", "theme", "themselves", "theory", "therefore", "thick", "thief", "thin",
-    "thinking", "thirsty", "thirteen", "thirty", "thousand", "thread", "threat", "throat", "throughout",
-    "throw", "thumb", "thursday", "thus", "ticket", "tide", "tidy", "tie", "tiger", "tight", "till",
-    "tin", "tiny", "tip", "tire", "tired", "title", "today", "toe", "together", "toilet", "told",
-    "tomato", "tomorrow", "ton", "tone", "tongue", "tonight", "too", "took", "tool", "tooth", "top",
-    "topic", "total", "totally", "touch", "tough", "tour", "tourist", "toward", "towards", "towel",
-    "tower", "town", "toy", "trace", "track", "trade", "tradition", "traditional", "traffic", "tragedy",
-    "trail", "train", "training", "transfer", "translate", "transport", "trap", "trash", "travel",
-    "tray", "treasure", "treat", "treatment", "tree", "tremendous", "trend", "trial", "triangle",
-    "tribe", "trick", "trip", "troop", "trouble", "truck", "truly", "trunk", "trust", "truth", "tube",
-    "tuesday", "tune", "tunnel", "turn", "twelve", "twenty", "twice", "twin", "twist", "type", "typical",
-    "ugly", "ultimate", "umbrella", "unable", "uncle", "understand", "understood", "unfortunately",
-    "uniform", "union", "unique", "unit", "unite", "united", "universe", "university", "unknown",
-    "unless", "unlike", "unlikely", "unusual", "update", "upon", "upper", "upset", "upstairs", "urban",
-    "urge", "urgent", "usage", "useful", "useless", "user", "usual", "usually", "vacation", "valley",
-    "valuable", "value", "van", "variety", "various", "vary", "vast", "vegetable", "vehicle", "version",
-    "versus", "vessel", "veteran", "via", "victim", "victory", "video", "view", "village", "violate",
-    "violence", "violent", "violin", "virtual", "virtue", "visible", "vision", "visit", "visitor",
-    "visual", "vital", "vivid", "vocabulary", "voice", "volume", "volunteer", "vote", "voter", "voting",
-    "voyage", "wage", "wagon", "waist", "wait", "waiter", "wake", "walk", "wall", "wallet", "wander",
-    "war", "warm", "warn", "warning", "wash", "waste", "watch", "water", "wave", "weak", "wealth",
-    "weapon", "wear", "weather", "web", "website", "wedding", "wednesday", "weekend", "weekly", "weigh",
-    "weight", "weird", "welcome", "welfare", "west", "western", "wet", "whale", "whatever", "wheat",
-    "wheel", "whenever", "whereas", "wherever", "whether", "whisper", "whistle", "white", "whoever",
-    "whole", "whose", "wide", "widely", "width", "wife", "wild", "wildlife", "willing", "win", "wind",
-    "window", "wine", "wing", "winner", "winter", "wipe", "wire", "wisdom", "wise", "wish", "witness",
-    "wolf", "women", "wonder", "wonderful", "wood", "wooden", "wool", "worker", "working", "workshop",
-    "worldwide", "worry", "worse", "worship", "worst", "worth", "worthy", "wound", "wrap", "wrist",
-    "write", "writer", "writing", "written", "wrong", "wrote", "yard", "yeah", "yearly", "yell",
-    "yellow", "yesterday", "yet", "yield", "young", "youth", "zero", "zone",
-    # Common Torah / Yeshiva English transliterations
-    "torah", "gemara", "mishna", "mishnah", "rashi", "tosfos", "tosafos", "rambam", "ramban",
-    "rashba", "ritva", "ran", "rosh", "rif", "tur", "shulchan", "aruch", "halacha", "halachah",
-    "mitzvah", "mitzvos", "shabbos", "shabbat", "pesach", "sukkos", "yom", "tov", "bava", "kama",
-    "metzia", "basra", "brachos", "berachos", "kesubos", "gittin", "kiddushin", "sanhedrin",
-    "makkos", "shevuos", "chullin", "yevamos", "nedarim", "nazir", "sotah", "megillah", "taanis",
-    "moed", "katan", "chagigah", "yoma", "rosh", "hashanah", "beitzah", "eruvin", "pesachim",
-    "rabbi", "rav", "rebbe", "abaye", "rava", "hillel", "shammai", "akiva", "meir", "yehuda",
-    "shimon", "elazar", "yochanan", "chazal", "pasuk", "parsha", "parshas", "bereishis", "shemos",
-    "vayikra", "bamidbar", "devarim", "daf", "amud", "perek", "siman", "seif", "sugya", "kasha",
-    "terutz", "machlokes", "shita", "sevara", "kal", "vachomer", "gezeira", "shava", "issur",
-    "heter", "mutar", "assur", "chayav", "patur", "kasher", "pasul", "tamei", "tahor",
-})
+# English & Torah-transliteration word set loaded from core.english_vocab as _COMMON_ENGLISH_WORDS
 
 _ENGLISH_VOWELS = frozenset("aeiouyAEIOUY")
 
@@ -296,7 +128,7 @@ def _is_strict_offline() -> bool:
         if os.path.isfile(cfg_path):
             with open(cfg_path, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
-            if bool(cfg.get("strict_offline_mode", False)):
+            if bool(cfg.get("strict_offline_mode", False)) or bool(cfg.get("offline_only", False)):
                 return True
     except Exception:
         pass
@@ -519,6 +351,16 @@ class HebrewLexicon:
             if norm_clean[2:] in _KNOWN_HEBREW_ABBREVIATIONS:
                 return True
         return False
+
+    def word_freq(self, word: str) -> int:
+        """Returns corpus count from hebrew_words.pkl (0 if unknown or illegal final-letter form)."""
+        self._ensure_loaded()
+        if not word or not self._counts:
+            return 0
+        letters_only = "".join(_HEBREW_CHAR_RE.findall(word))
+        if len(letters_only) < 2 or any(ch in _HEBREW_FINALS for ch in letters_only[:-1]):
+            return 0
+        return int(self._counts.get(letters_only, 0))
 
     def is_common_word(self, word: str, min_count: int = 20) -> bool:
         """Returns True if `word` is a genuinely common Hebrew word (used by cursive-swap safety guard)."""
@@ -805,7 +647,7 @@ class EnglishRecognizer:
         images: List[Image.Image],
         batch_size: int = 8,
         return_confidence: bool = False,
-        max_new_tokens: int = 64,
+        max_new_tokens: int = 192,
         no_repeat_ngram_size: int = 3,
         num_beams: int = 1,
         rescore_beams: bool = True,
@@ -965,10 +807,12 @@ def _clean_english_output(text: str, conf: float) -> Tuple[str, float]:
     # Reject bare repeated-zero hallucinations (e.g. '000' or '0 000') when confidence is not high
     if re.fullmatch(r"[0\s.,\-]+", stripped) and stripped.count("0") >= 2 and conf < 0.75:
         return "", 0.0
-    # Reject 1-2 character ultra-low-confidence specks/hallucinations (e.g. 'g.', 'or', 'mm' at 0.12-0.25)
+    # Reject 1-2 character ultra-low-confidence specks/hallucinations (e.g. 'g.', 'mm' at 0.12-0.25),
+    # while keeping genuine known 1-2 letter English words (e.g. 'in', 'to', 'of', 'on') down to 0.14.
     alnum_only = re.sub(r"[^A-Za-z0-9]", "", stripped)
     if len(alnum_only) <= 2 and conf < 0.28:
-        return "", 0.0
+        if not (conf >= 0.14 and alnum_only.lower() in _COMMON_ENGLISH_WORDS):
+            return "", 0.0
     return stripped, conf
 
 
@@ -1500,8 +1344,12 @@ def recognize_lines_bilingual(
                 return_confidence=True,
                 emitting_only=True,
             )
-            w_en_texts, w_en_confs = english_recognizer.read(
-                all_word_imgs, return_confidence=True, max_new_tokens=24
+            w_en_texts, w_en_confs = _call_english_read(
+                english_recognizer,
+                all_word_imgs,
+                english_read_kwargs=english_read_kwargs,
+                return_confidence=True,
+                max_new_tokens=32,
             )
 
             # Collect ALL merged spans across ALL mixed lines for a single batched re-read per engine
@@ -1583,7 +1431,7 @@ def recognize_lines_bilingual(
                     [job[2] for job in en_span_jobs],
                     english_read_kwargs=english_read_kwargs,
                     return_confidence=True,
-                    max_new_tokens=48,
+                    max_new_tokens=128,
                 )
                 for (line_idx, span_idx, _), stxt, sconf in zip(en_span_jobs, es_texts, es_confs):
                     ct, cc = _clean_english_output(stxt, sconf)

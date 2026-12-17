@@ -12,11 +12,11 @@ QGraphicsView supporting:
 from __future__ import annotations
 
 from PyQt6.QtWidgets import (
-    QGraphicsView, QGraphicsScene, QLabel, QVBoxLayout, QWidget
+    QGraphicsView, QGraphicsScene, QLabel, QMenu, QVBoxLayout, QWidget
 )
 from PyQt6.QtCore import Qt, QRectF, pyqtSignal
 from PyQt6.QtGui import (
-    QPixmap, QImage, QPainter, QColor, QPen, QBrush,
+    QAction, QPixmap, QImage, QPainter, QColor, QPen, QBrush,
     QWheelEvent, QMouseEvent, QKeyEvent
 )
 from PIL import Image, ImageEnhance, ImageOps
@@ -27,6 +27,7 @@ from ui.i18n import t
 class DocumentViewer(QGraphicsView):
     zoom_changed = pyqtSignal(float)
     line_clicked = pyqtSignal(int)
+    remove_line_requested = pyqtSignal(int)
     region_selected = pyqtSignal(tuple)       # (x, y, w, h) in displayed image pixels
     selection_mode_changed = pyqtSignal(bool) # notifies toolbar checkable button
 
@@ -51,11 +52,14 @@ class DocumentViewer(QGraphicsView):
 
         # State
         self.current_pil_img = None
+        self.preview_override_img = None
         self.pixmap_item = None
         self.rotation_angle = 0
         self.contrast_enhanced = False
         self.bounding_boxes = []
+        self.box_metadata = []
         self.rect_items = []
+        self._selected_line_idx = -1
         self._current_zoom = 1.0
 
         # ROI Lasso Selection State
@@ -108,11 +112,14 @@ class DocumentViewer(QGraphicsView):
         """Resets viewer to the inviting empty state."""
         self.set_selection_mode(False)
         self.current_pil_img = None
+        self.preview_override_img = None
         self.pixmap_item = None
         self.rotation_angle = 0
         self.contrast_enhanced = False
         self.bounding_boxes = []
+        self.box_metadata = []
         self.rect_items.clear()
+        self._selected_line_idx = -1
         self._sel_rect_item = None
         self.scene.clear()
         self.resetTransform()
@@ -152,11 +159,19 @@ class DocumentViewer(QGraphicsView):
         """Loads a PIL image into the graphics scene."""
         self.set_selection_mode(False)
         self.current_pil_img = ImageOps.exif_transpose(pil_image).copy()
+        self.preview_override_img = None
         self.rotation_angle = rotation
         self.contrast_enhanced = False
         self.bounding_boxes = []
+        self.box_metadata = []
+        self._selected_line_idx = -1
         self._update_display()
         self.fit_to_window()
+
+    def set_preview_override(self, pil_image):
+        """Displays an already-oriented temporary cleaned preview without losing raw image or boxes."""
+        self.preview_override_img = pil_image.copy() if pil_image is not None else None
+        self._update_display()
 
     def _update_display(self):
         """Applies rotation, contrast, and converts PIL to QPixmap."""
@@ -164,10 +179,12 @@ class DocumentViewer(QGraphicsView):
             self._update_empty_overlay()
             return
 
-        img = self.current_pil_img.copy()
-
-        if self.rotation_angle % 360 != 0:
-            img = img.rotate(-self.rotation_angle, expand=True)
+        if self.preview_override_img is not None:
+            img = self.preview_override_img.copy()
+        else:
+            img = self.current_pil_img.copy()
+            if self.rotation_angle % 360 != 0:
+                img = img.rotate(-self.rotation_angle, expand=True)
 
         if self.contrast_enhanced:
             enhancer = ImageEnhance.Contrast(img)
@@ -257,15 +274,40 @@ class DocumentViewer(QGraphicsView):
             return
         super().keyPressEvent(event)
 
+    @staticmethod
+    def _is_low_conf_meta(meta: dict) -> bool:
+        conf = float(meta.get("confidence", 1.0))
+        lang = str(meta.get("language", "he") or "he")
+        cutoff = 0.55 if lang == "en" else 0.75
+        return conf < cutoff
+
+    def _default_box_style(self, idx: int):
+        meta = self.box_metadata[idx] if 0 <= idx < len(self.box_metadata) else {}
+        if self._is_low_conf_meta(meta):
+            pen = QPen(QColor(217, 119, 6, 225), 2, Qt.PenStyle.DashLine)
+            brush = QBrush(QColor(245, 158, 11, 32))
+            return pen, brush
+        pen = QPen(QColor(59, 130, 246, 140), 1)
+        brush = QBrush(QColor(59, 130, 246, 20))
+        return pen, brush
+
     def set_bounding_boxes(self, boxes: list):
         clean_boxes = []
+        clean_meta = []
         for b in boxes:
             if isinstance(b, dict):
                 if "box" in b and isinstance(b["box"], dict):
                     clean_boxes.append(b["box"])
+                    clean_meta.append({
+                        "confidence": float(b.get("confidence", 1.0)),
+                        "language": b.get("language", "he"),
+                    })
                 elif "x" in b and "y" in b:
                     clean_boxes.append(b)
+                    clean_meta.append({"confidence": 1.0, "language": "he"})
         self.bounding_boxes = clean_boxes
+        self.box_metadata = clean_meta
+        self._selected_line_idx = -1
         self._render_bounding_boxes()
 
     def _render_bounding_boxes(self):
@@ -276,28 +318,33 @@ class DocumentViewer(QGraphicsView):
                 pass
         self.rect_items.clear()
 
-        pen = QPen(QColor(59, 130, 246, 140), 1)
-        brush = QBrush(QColor(59, 130, 246, 20))
-
         for idx, box in enumerate(self.bounding_boxes):
             if isinstance(box, dict):
                 x = box.get("x", 0)
                 y = box.get("y", 0)
                 w = box.get("w", 0)
                 h = box.get("h", 0)
+                pen, brush = self._default_box_style(idx)
                 rect_item = self.scene.addRect(QRectF(x, y, w, h), pen, brush)
-                rect_item.setToolTip(f"Line {idx + 1} (Click to jump in editor)")
+                meta = self.box_metadata[idx] if idx < len(self.box_metadata) else {}
+                conf_pct = int(round(float(meta.get("confidence", 1.0)) * 100))
+                uncertain_tag = " [Uncertain]" if self._is_low_conf_meta(meta) else ""
+                rect_item.setToolTip(
+                    f"Line {idx + 1} ({conf_pct}%){uncertain_tag} — Click to jump · Right-click to remove"
+                )
                 self.rect_items.append(rect_item)
 
     def highlight_line(self, line_index: int):
+        self._selected_line_idx = line_index if 0 <= line_index < len(self.rect_items) else -1
         for idx, item in enumerate(self.rect_items):
             if idx == line_index:
                 item.setPen(QPen(QColor(234, 179, 8, 255), 3))
                 item.setBrush(QBrush(QColor(234, 179, 8, 75)))
                 self.centerOn(item)
             else:
-                item.setPen(QPen(QColor(59, 130, 246, 140), 1))
-                item.setBrush(QBrush(QColor(59, 130, 246, 20)))
+                pen, brush = self._default_box_style(idx)
+                item.setPen(pen)
+                item.setBrush(brush)
 
     def mousePressEvent(self, event: QMouseEvent):
         if self._selection_mode and event.button() == Qt.MouseButton.LeftButton and self.pixmap_item is not None:
@@ -308,6 +355,20 @@ class DocumentViewer(QGraphicsView):
             self._sel_rect_item = self.scene.addRect(QRectF(self._sel_origin, self._sel_origin), pen, brush)
             event.accept()
             return
+
+        if event.button() == Qt.MouseButton.RightButton and self.rect_items and not self._selection_mode:
+            scene_pos = self.mapToScene(event.pos())
+            for idx, item in enumerate(self.rect_items):
+                if item.rect().contains(scene_pos):
+                    self.highlight_line(idx)
+                    self.line_clicked.emit(idx)
+                    menu = QMenu(self)
+                    act_del = QAction(t("btn_remove_line"), menu)
+                    act_del.triggered.connect(lambda checked=False, i=idx: self.remove_line_requested.emit(i))
+                    menu.addAction(act_del)
+                    menu.exec(event.globalPosition().toPoint())
+                    event.accept()
+                    return
 
         if event.button() == Qt.MouseButton.LeftButton and self.rect_items:
             scene_pos = self.mapToScene(event.pos())
