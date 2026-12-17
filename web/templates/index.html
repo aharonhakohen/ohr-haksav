@@ -7,7 +7,16 @@
   <script>
     (function () {
       try {
-        var t = localStorage.getItem("ohr_haksav_theme");
+        var sp = new URLSearchParams(window.location.search);
+        var qTheme = sp.get("theme");
+        if (qTheme === "dark" || qTheme === "light") {
+          localStorage.setItem("ohr_haksav_theme", qTheme);
+        }
+        var qLang = sp.get("lang");
+        if (qLang === "he" || qLang === "en") {
+          localStorage.setItem("ohr_haksav_ui_lang", qLang);
+        }
+        var t = qTheme || localStorage.getItem("ohr_haksav_theme");
         if (t === "dark" || (!t && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches)) {
           document.documentElement.dataset.theme = "dark";
         }
@@ -675,6 +684,7 @@
       gap: 16px;
       align-items: stretch;
     }
+    .image-viewport { direction: ltr; }
 
     .pane {
       border: 1px solid var(--border);
@@ -1360,7 +1370,7 @@
       <div class="topbar-actions">
         <button type="button" id="uiLangToggleBtn" class="btn btn-nav btn-sm" title="Switch interface language">עברית</button>
         <button type="button" id="themeToggleBtn" class="btn btn-nav btn-sm" title="Toggle Dark / Light Mode">🌙</button>
-        <a href="{{ hub_url }}" class="btn btn-nav btn-sm" data-i18n="all_tools">← All Tools</a>
+        <a id="backToHubLink" href="{{ hub_url }}" data-base-href="{{ hub_url }}" class="btn btn-nav btn-sm" data-i18n="all_tools">← All Tools</a>
         <a href="{{ windows_download_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-gold btn-sm">
           Download Windows App (Offline) ↗
         </a>
@@ -1855,7 +1865,7 @@
         },
         he: {
           brand_sub: "תמלול כתב יד עברי, הגהה וייצוא לוורד ישירות בדפדפן",
-          all_tools: "← כל הכלים",
+          all_tools: "כל הכלים ←",
           offline_prompt: "צריכים עבודה אופליין מלאה או סריקת 50+ עמודים?",
           offline_link: "הורדת תוכנת Windows",
           step1_title: "1. צירוף דפי מחברת",
@@ -1889,6 +1899,7 @@
       // DOM elements
       const themeToggleBtn = document.getElementById("themeToggleBtn");
       const uiLangToggleBtn = document.getElementById("uiLangToggleBtn");
+      const backToHubLink = document.getElementById("backToHubLink");
 
       const uploadPanel = document.getElementById("uploadPanel");
       const uploadSummaryBar = document.getElementById("uploadSummaryBar");
@@ -2055,6 +2066,18 @@
       } catch (_) {}
 
       // Theme management
+      function syncBackToHubLink() {
+        if (!backToHubLink) return;
+        const base = backToHubLink.getAttribute("data-base-href") || backToHubLink.href;
+        if (!base) return;
+        try {
+          const url = new URL(base, window.location.origin);
+          url.searchParams.set("lang", uiLang);
+          url.searchParams.set("theme", document.documentElement.dataset.theme === "dark" ? "dark" : "light");
+          backToHubLink.href = url.toString();
+        } catch (_) {}
+      }
+
       function syncThemeButton() {
         const isDark = document.documentElement.dataset.theme === "dark";
         themeToggleBtn.textContent = isDark ? "☀" : "🌙";
@@ -2070,6 +2093,7 @@
         }
         try { localStorage.setItem(THEME_STORAGE_KEY, nextDark ? "dark" : "light"); } catch (_) {}
         syncThemeButton();
+        syncBackToHubLink();
       });
       syncThemeButton();
 
@@ -2078,6 +2102,7 @@
         uiLang = lang === "he" ? "he" : "en";
         const dict = I18N[uiLang];
         document.documentElement.lang = uiLang;
+        document.documentElement.dir = uiLang === "he" ? "rtl" : "ltr";
         document.documentElement.dataset.uiLang = uiLang;
         uiLangToggleBtn.textContent = uiLang === "he" ? "EN" : "עברית";
         document.querySelectorAll("[data-i18n]").forEach(function (el) {
@@ -2087,6 +2112,7 @@
           }
         });
         try { localStorage.setItem(UI_LANG_STORAGE_KEY, uiLang); } catch (_) {}
+        syncBackToHubLink();
         updateUploadSummaryBar();
         updateRulesBadge();
         applyEditorDirection(scannedPages[activePageIdx] ? scannedPages[activePageIdx].language_mode : optLanguage.value);
@@ -2100,9 +2126,11 @@
         applyUiLang(uiLang === "en" ? "he" : "en");
       });
       try {
-        const savedUi = localStorage.getItem(UI_LANG_STORAGE_KEY);
+        const qLang = new URLSearchParams(window.location.search).get("lang");
+        const savedUi = qLang || localStorage.getItem(UI_LANG_STORAGE_KEY);
         if (savedUi === "he") applyUiLang("he");
       } catch (_) {}
+      syncBackToHubLink();
 
       // Helpers
       function showToast(msg) {
