@@ -1,5 +1,30 @@
 # Release Notes — Ohr HaKsav (אור הכתב)
 
+## [v1.6.4] — 2026-12-17
+
+### Explanatory Title:
+**Fix Partial-Document OCR Drops, Upgrade Torah/Bilingual AI & BiDi DOCX Export, Harden Learning DB Integrity & Add Desktop Visual QA Tools**
+
+### Summary in Plain English:
+Version `v1.6.4` eliminates every remaining cause of pages scanning only partway through, dramatically improves Torah/Aramaic and handwritten English recognition, fixes parentheses and English headers in exported Word (`.docx`) documents, protects your learned handwriting rules from accidental loss on Undo/profile stacking/upgrades, and brings the Web Studio's visual review tools directly into the offline Windows Desktop app.
+
+### What Changed & How to Use It:
+1. **Complete Page & Batch Reading — No More Dropped Sections (`core/hebocr/page/segment.py`, `core/ocr_engine.py`, `ui/main_window.py`)**:
+   - **Indented / Irregular Paragraphs Preserved**: Welded multi-line handwritten paragraphs with uneven line lengths are now verified by inner text strokes rather than whole-box fill ratio, preventing multi-line blocks from being mistaken for empty rectangles and dropped.
+   - **Half-Shadowed Desk Photos & Dark Margins Protected**: Desk cropping anchors from the dark table edge, merges bright and shadowed halves of the same page, and checks candidate trimmed strips for ink strokes so dark paper margins containing writing are never cut off.
+   - **Margin Notes (*Hagahos*) & Wide Lines Preserved**: Selecting a region with **`✂ Region`** next to a looseleaf margin line disables border-noise dropping, `auto_orient_if_sideways` avoids falsely turning open 2-page spreads sideways, and `MAX_WIDTH` expands to `3840px` so wide lines are not cramped.
+   - **Reliable Multi-Page Batch Scanning & Full English Lines**: Desktop batch scanning (`Scan All Pages`) chains directly to thread exit instead of racing a 150 ms timer, while TrOCR output limits increase (`192` full lines, `128` mixed spans) and short known English words (`in`, `to`, `of`, `on`) stay intact.
+2. **Upgraded Torah/Aramaic AI, Bilingual Vocabulary & Word Export (`core/hebocr/wordlm.py`, `core/rule_engine.py`, `core/english_vocab.py`, `core/docx_exporter.py`)**:
+   - Seeded core Talmudic, Aramaic & Yeshivish domain vocabulary (`אמאי`, `תיובתא`, `קשיא`, `רש"י`, `נפק"מ`, etc.) permanently into WordLM, kept Hebrew gershayim/geresh attached in beam search across Desktop and Web Studio, expanded symmetric cursive confusions with lexicon validation + per-profile `char_confusions` tracking, and expanded the offline English dictionary.
+   - Mixed-script Word exports now keep balanced parentheses inside English runs (`ראה Rashi (p. 24a) שם`), and pure-English exports automatically use Left-to-Right layout and English headings (`Page N`, `Notes by ...`).
+3. **Hardened Learning DB Integrity & Seamless Upgrade from `Ksav Kooker` (`core/learning_engine.py`, `core/resources.py`)**:
+   - Disabled rules in your active profile now override secondary stacked profiles; **Undo Last Learn** restores exact pre-edit rule snapshots instead of deleting overwritten rules and reverts vocabulary/confusion counters; English capitalization pairs (`"in"` vs `"In"`) coexist cleanly without colliding; `profiles_config.json` writes atomically; and existing `%APPDATA%\KsavKooker` profiles migrate automatically to `%APPDATA%\OhrHaKsav`.
+4. **Desktop Visual QA Parity (`ui/image_viewer.py`, `ui/main_window.py`, `ui/text_editor.py`)**:
+   - Uncertain OCR lines (`< 55%` English, `< 75%` Hebrew) now display as **dashed amber boxes** on the page image.
+   - Use **🗑 Remove Line** (or right-click any box) and **↩ Undo Remove** to drop false boxes while preserving `Ctrl+Z` editor history, toggle **🧼 Cleaned** to inspect the exact preprocessed image OCR reads, enjoy automatic RTL/LTR editor switching per scanned page, synced 90°/180° box rotations, Windows domain redirected `Documents` support, and capped `2400px` PDF imports.
+
+---
+
 ## [v1.6.3] — 2026-11-30
 
 ### Explanatory Title:
