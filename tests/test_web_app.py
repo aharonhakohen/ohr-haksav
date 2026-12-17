@@ -234,3 +234,17 @@ def test_web_scan_region_endpoint_and_ui_controls() -> None:
     assert len(payload["lines"]) >= 1
     nb = payload["lines"][0]["nbox"]
     assert nb is not None and 0.0 <= nb["x"] <= 1.0 and nb["w"] > 0
+
+
+def test_cross_app_hub_rtl_and_param_handoff() -> None:
+    """Hub back-link preserves lang/theme query params and Hebrew UI toggles <html dir='rtl'>."""
+    client = TestClient(app)
+    res_home = client.get("/")
+    assert res_home.status_code == 200
+    assert 'id="backToHubLink"' in res_home.text
+    assert 'data-base-href="' in res_home.text
+    assert 'document.documentElement.dir = uiLang === "he" ? "rtl" : "ltr";' in res_home.text
+    assert "syncBackToHubLink()" in res_home.text
+    assert 'sp.get("theme")' in res_home.text
+    assert 'sp.get("lang")' in res_home.text
+    assert "כל הכלים ←" in res_home.text
