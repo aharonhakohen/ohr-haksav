@@ -299,17 +299,17 @@ class OCREngine:
         return candidates[0]
 
     def _ensure_word_lm(self):
-        """Lazily loads WordUnigramLM from hebrew_words.pkl (with 1-char bonus disabled)."""
+        """Lazily loads WordUnigramLM from hebrew_words.json (with 1-char bonus disabled)."""
         if self._word_lm is not None or self._word_lm_loaded_attempted:
             return self._word_lm
         with self._word_lm_lock:
             if self._word_lm is not None or self._word_lm_loaded_attempted:
                 return self._word_lm
             self._word_lm_loaded_attempted = True
-            candidates = [os.path.join(self.model_dir, "hebrew_words.pkl")]
+            candidates = [os.path.join(self.model_dir, "hebrew_words.json")]
             try:
                 from core.resources import get_resource_path
-                candidates.append(get_resource_path(os.path.join("model_assets", "hebrew_words.pkl")))
+                candidates.append(get_resource_path(os.path.join("model_assets", "hebrew_words.json")))
             except Exception:
                 pass
             for path in candidates:

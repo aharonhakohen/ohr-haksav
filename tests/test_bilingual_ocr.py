@@ -390,9 +390,9 @@ def test_segment_page_filters_blank_fill_in_lines_and_hollow_checkboxes():
 
 def test_web_template_english_mode_hides_torah_chips_and_calibrates_cutoff():
     """Web Studio hides Hebrew Torah quick-insert chips in English-only mode and calibrates TrOCR cutoff."""
-    html = (ROOT_DIR / "web" / "templates" / "index.html").read_text(encoding="utf-8")
-    assert 'torahChipsBar.classList.toggle("hidden", mode === "en")' in html
-    assert "mostlyEnglish" in html
+    js = (ROOT_DIR / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    assert 'torahChipsBar.classList.toggle("hidden", mode === "en")' in js
+    assert "mostlyEnglish" in js
 
 
 @pytest.mark.skipif(

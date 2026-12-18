@@ -37,7 +37,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer
 from PyQt6.QtGui import (
-    QIcon, QPixmap, QAction, QActionGroup, QKeySequence,
+    QIcon, QImage, QPixmap, QAction, QActionGroup, QKeySequence,
     QShortcut, QFont, QGuiApplication, QCursor
 )
 
@@ -190,6 +190,144 @@ class OCRWorker(QThread):
                 self.cancelled.emit(self.page_idx)
             else:
                 self.error.emit(self.page_idx, str(e))
+
+
+def _build_thumbnail_qimage(path: str, max_side: int = 64) -> Optional[QImage]:
+    """Builds a thread-safe QImage thumbnail off the GUI thread (never constructs QPixmap)."""
+    try:
+        with Image.open(path) as im:
+            im_t = ImageOps.exif_transpose(im).convert("RGBA")
+            im_t.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+            w, h = im_t.size
+            if w <= 0 or h <= 0:
+                return None
+            raw = im_t.tobytes("raw", "RGBA")
+            return QImage(raw, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
+    except Exception:
+        return None
+
+
+class PageImportWorker(QThread):
+    """Renders PDF pages, runs spread/auto-orient checks, and creates thumbnails off the GUI thread."""
+
+    progress = pyqtSignal(int, int, str)
+    page_ready = pyqtSignal(dict)
+    warning = pyqtSignal(str, str)
+    import_completed = pyqtSignal(int, bool)
+
+    def __init__(self, ocr_engine: OCREngine, file_paths: List[str]):
+        super().__init__()
+        self.ocr_engine = ocr_engine
+        self.file_paths = list(file_paths)
+
+    def run(self):
+        expanded_paths: List[str] = []
+        total_inputs = max(1, len(self.file_paths))
+
+        for in_idx, path in enumerate(self.file_paths):
+            if self.isInterruptionRequested():
+                break
+            fname = os.path.basename(path)
+            if path.lower().endswith(".pdf"):
+                try:
+                    import fitz
+                    base_name = os.path.splitext(fname)[0]
+                    path_hash = _short_path_hash(path)
+                    cache_dir = os.path.join(get_app_data_dir(), "pdf_cache", f"{path_hash}_{base_name}")
+                    os.makedirs(cache_dir, exist_ok=True)
+                    with fitz.open(path) as doc:
+                        num_pages = len(doc)
+                        log.info(f"Extracting {num_pages} page(s) from PDF '{fname}'...")
+                        base_scale = 200.0 / 72.0
+                        for page_idx in range(num_pages):
+                            if self.isInterruptionRequested():
+                                break
+                            self.progress.emit(
+                                in_idx,
+                                total_inputs,
+                                f"Rendering PDF {fname} ({page_idx + 1}/{num_pages})...",
+                            )
+                            page = doc[page_idx]
+                            rect = page.rect
+                            max_pt = max(float(rect.width), float(rect.height), 1.0)
+                            render_scale = max(0.05, min(base_scale, _MAX_PDF_RENDER_SIDE / max_pt))
+                            pix = page.get_pixmap(matrix=fitz.Matrix(render_scale, render_scale), alpha=False)
+                            out_img = os.path.join(cache_dir, f"{base_name}_p{page_idx + 1:02d}.png")
+                            pix.save(out_img)
+                            expanded_paths.append(out_img)
+                except Exception as e:
+                    log.error(f"Error rendering PDF '{path}': {e}")
+                    self.warning.emit(
+                        "PDF Import Warning",
+                        f"Could not extract pages from {fname}:\n{e}",
+                    )
+            else:
+                expanded_paths.append(path)
+
+        added = 0
+        spread_detected = False
+        total_out = max(1, len(expanded_paths))
+        for idx, path in enumerate(expanded_paths):
+            if self.isInterruptionRequested():
+                break
+            fname = os.path.basename(path)
+            self.progress.emit(idx, total_out, f"Preparing {fname} ({idx + 1}/{len(expanded_paths)})...")
+            init_rot = 0
+            page_spread = False
+            try:
+                with Image.open(path) as im:
+                    im_trans = ImageOps.exif_transpose(im)
+                    if im_trans.width > im_trans.height * 1.25 and self.ocr_engine.detect_and_split_two_page_spread(im_trans, force=False) is not None:
+                        page_spread = True
+                        spread_detected = True
+                    else:
+                        _, rotated = self.ocr_engine.auto_orient_if_sideways(im_trans)
+                        if rotated:
+                            init_rot = 90
+                            log.info(f"Auto-orient on attach: {fname} is sideways ({im_trans.width}x{im_trans.height}). Default rotation set to 90° CW.")
+            except Exception:
+                pass
+
+            if self.isInterruptionRequested():
+                break
+            thumb_qimg = _build_thumbnail_qimage(path, max_side=64)
+            self.page_ready.emit({
+                "path": path,
+                "filename": fname,
+                "rotation": init_rot,
+                "spread_detected": page_spread,
+                "thumbnail": thumb_qimg,
+            })
+            added += 1
+
+        self.import_completed.emit(added, spread_detected)
+
+
+class PagePreviewWorker(QThread):
+    """Decodes full-resolution page image off the GUI thread when switching notebook pages."""
+
+    preview_loaded = pyqtSignal(int, int, object, int)  # (request_id, page_row, pil_img, rotation)
+    preview_error = pyqtSignal(int, str)
+
+    def __init__(self, request_id: int, page_row: int, image_path: str, rotation: int = 0):
+        super().__init__()
+        self.request_id = request_id
+        self.page_row = page_row
+        self.image_path = image_path
+        self.rotation = rotation
+
+    def run(self):
+        try:
+            if self.isInterruptionRequested():
+                return
+            with Image.open(self.image_path) as im:
+                pil_img = ImageOps.exif_transpose(im).copy()
+            if self.isInterruptionRequested():
+                return
+            self.preview_loaded.emit(self.request_id, self.page_row, pil_img, self.rotation)
+        except Exception as e:
+            if not self.isInterruptionRequested():
+                self.preview_error.emit(self.request_id, str(e))
 
 
 class ModelPreWarmWorker(QThread):
@@ -484,6 +622,10 @@ class MainWindow(QMainWindow):
 
         self.active_worker: Optional[OCRWorker] = None
         self._region_worker: Optional[RegionOCRWorker] = None
+        self._import_worker: Optional[PageImportWorker] = None
+        self._preview_worker: Optional[PagePreviewWorker] = None
+        self._preview_request_id = 0
+        self._retired_workers: List[QThread] = []
         self._ocr_cancel_event = threading.Event()
         self._batch_scanning = False
         self._remote_update_data = None
@@ -591,6 +733,8 @@ class MainWindow(QMainWindow):
 
         self.act_file_save_proj = QAction(t("menu_file_save_proj"), self)
         self.act_file_save_proj.setShortcut(QKeySequence("Ctrl+Alt+S"))
+        self.act_file_save_proj.setToolTip(t("menu_file_save_proj_tooltip"))
+        self.act_file_save_proj.setStatusTip(t("menu_file_save_proj_tooltip"))
         self.act_file_save_proj.triggered.connect(self.save_notebook_project)
         self.m_file.addAction(self.act_file_save_proj)
 
@@ -603,6 +747,8 @@ class MainWindow(QMainWindow):
 
         self.act_file_exp_txt = QAction(t("menu_file_export_txt"), self)
         self.act_file_exp_txt.setShortcut(QKeySequence("Ctrl+S"))
+        self.act_file_exp_txt.setToolTip(t("menu_file_export_txt_tooltip"))
+        self.act_file_exp_txt.setStatusTip(t("menu_file_export_txt_tooltip"))
         self.act_file_exp_txt.triggered.connect(self.export_to_txt_dialog)
         self.m_file.addAction(self.act_file_exp_txt)
 
@@ -1153,8 +1299,12 @@ class MainWindow(QMainWindow):
         self.act_file_clear.setText(t("menu_file_clear"))
         self.act_file_open_proj.setText(t("menu_file_open_proj"))
         self.act_file_save_proj.setText(t("menu_file_save_proj"))
+        self.act_file_save_proj.setToolTip(t("menu_file_save_proj_tooltip"))
+        self.act_file_save_proj.setStatusTip(t("menu_file_save_proj_tooltip"))
         self.act_file_exp_word.setText(t("menu_file_export_word"))
         self.act_file_exp_txt.setText(t("menu_file_export_txt"))
+        self.act_file_exp_txt.setToolTip(t("menu_file_export_txt_tooltip"))
+        self.act_file_exp_txt.setStatusTip(t("menu_file_export_txt_tooltip"))
         self.act_file_privacy.setText(t("menu_file_privacy"))
         self.act_file_exit.setText(t("menu_file_exit"))
 
@@ -1317,98 +1467,121 @@ class MainWindow(QMainWindow):
         if files:
             self.add_images(files)
 
-    def add_images(self, file_paths: List[str]):
-        initial_count = len(self.pages)
-        log.info(f"Adding {len(file_paths)} item(s) to notebook session...")
+    def _prune_retired_workers(self):
+        self._retired_workers = [w for w in self._retired_workers if w is not None and w.isRunning()]
 
-        expanded_paths = []
-        for path in file_paths:
-            if path.lower().endswith(".pdf"):
-                try:
-                    import fitz
-                    base_name = os.path.splitext(os.path.basename(path))[0]
-                    path_hash = _short_path_hash(path)
-                    cache_dir = os.path.join(get_app_data_dir(), "pdf_cache", f"{path_hash}_{base_name}")
-                    os.makedirs(cache_dir, exist_ok=True)
-                    with fitz.open(path) as doc:
-                        log.info(f"Extracting {len(doc)} page(s) from PDF '{os.path.basename(path)}'...")
-                        base_scale = 200.0 / 72.0
-                        for page_idx in range(len(doc)):
-                            page = doc[page_idx]
-                            rect = page.rect
-                            max_pt = max(float(rect.width), float(rect.height), 1.0)
-                            render_scale = max(0.05, min(base_scale, _MAX_PDF_RENDER_SIDE / max_pt))
-                            pix = page.get_pixmap(matrix=fitz.Matrix(render_scale, render_scale), alpha=False)
-                            out_img = os.path.join(cache_dir, f"{base_name}_p{page_idx + 1:02d}.png")
-                            pix.save(out_img)
-                            expanded_paths.append(out_img)
-                except Exception as e:
-                    log.error(f"Error rendering PDF '{path}': {e}")
-                    QMessageBox.warning(
-                        self,
-                        "PDF Import Warning",
-                        f"Could not extract pages from {os.path.basename(path)}:\n{e}",
-                    )
+    def _is_importing_pages(self) -> bool:
+        return self._import_worker is not None and self._import_worker.isRunning()
+
+    def _set_import_ui_busy(self, busy: bool):
+        for attr in ("btn_attach", "btn_add_page"):
+            btn = getattr(self, attr, None)
+            if btn is not None:
+                btn.setEnabled(not busy)
+        if not self._is_any_scan_running():
+            self.progress_bar.setVisible(busy)
+            if busy:
+                self.progress_bar.setRange(0, 0)
             else:
-                expanded_paths.append(path)
+                self.progress_bar.setRange(0, 100)
+                self.progress_bar.setValue(0)
 
-        spread_detected = False
-        for path in expanded_paths:
-            fname = os.path.basename(path)
-            init_rot = 0
-            try:
-                with Image.open(path) as im:
-                    im_trans = ImageOps.exif_transpose(im)
-                    if im_trans.width > im_trans.height * 1.25 and self.ocr_engine.detect_and_split_two_page_spread(im_trans, force=False) is not None:
-                        spread_detected = True
-                    else:
-                        _, rotated = self.ocr_engine.auto_orient_if_sideways(im_trans)
-                        if rotated:
-                            init_rot = 90
-                            log.info(f"Auto-orient on attach: {fname} is sideways ({im_trans.width}x{im_trans.height}). Default rotation set to 90° CW.")
-            except Exception:
-                pass
+    def _append_imported_page(self, payload: dict):
+        path = payload["path"]
+        fname = payload["filename"]
+        init_rot = int(payload.get("rotation", 0))
+        thumb_qimg = payload.get("thumbnail")
+        was_empty = len(self.pages) == 0
 
-            self.pages.append({
-                "path": path,
-                "filename": fname,
-                "rotation": init_rot,
-                "raw_text": "",
-                "post_ocr_text": "",
-                "edited_text": "",
-                "last_learned_text": "",
-                "applied_rules": [],
-                "status": t("page_status_ready"),
-                "lines_boxes": [],
-            })
+        self.pages.append({
+            "path": path,
+            "filename": fname,
+            "rotation": init_rot,
+            "raw_text": "",
+            "post_ocr_text": "",
+            "edited_text": "",
+            "last_learned_text": "",
+            "applied_rules": [],
+            "status": t("page_status_ready"),
+            "lines_boxes": [],
+        })
 
-            item = QListWidgetItem()
-            item.setText(f"{fname}\n⚪ {t('page_status_ready')}")
-            try:
-                pix = QPixmap(path)
-                if not pix.isNull():
-                    thumb = pix.scaled(
-                        64, 64,
-                        Qt.AspectRatioMode.KeepAspectRatio,
-                        Qt.TransformationMode.SmoothTransformation,
-                    )
-                    item.setIcon(QIcon(thumb))
-            except Exception:
-                pass
-            self.list_pages.addItem(item)
+        item = QListWidgetItem()
+        item.setText(f"{fname}\n⚪ {t('page_status_ready')}")
+        try:
+            if isinstance(thumb_qimg, QImage) and not thumb_qimg.isNull():
+                item.setIcon(QIcon(QPixmap.fromImage(thumb_qimg)))
+        except Exception:
+            pass
+        self.list_pages.addItem(item)
 
-        if initial_count == 0 and len(self.pages) > 0:
+        if was_empty and len(self.pages) > 0:
             self.list_pages.setCurrentRow(0)
 
-        self.lbl_status.setText(f"{len(self.pages)} pages attached. Ready to scan.")
+    def _on_import_progress(self, cur: int, tot: int, msg: str):
+        if not self._is_any_scan_running():
+            self.progress_bar.setVisible(True)
+            self.progress_bar.setRange(0, max(1, tot))
+            self.progress_bar.setValue(max(0, min(cur, tot)))
+        self.lbl_status.setText(msg)
+
+    def _on_import_warning(self, title: str, msg: str):
+        QMessageBox.warning(self, title, msg)
+
+    def _on_import_completed(self, added: int, spread_detected: bool):
+        worker = self._import_worker
+        self._import_worker = None
+        if worker is not None and worker.isRunning():
+            self._retired_workers.append(worker)
+        self._prune_retired_workers()
+        self._set_import_ui_busy(False)
         self._update_page_list_items()
-        self.save_session_state(immediate=True)
+        if added > 0:
+            self.save_session_state(immediate=True)
         if spread_detected:
             self.lbl_status.setText(t("spread_detected_hint"))
+        elif self.pages:
+            self.lbl_status.setText(f"{len(self.pages)} pages attached. Ready to scan.")
+        else:
+            self.lbl_status.setText(t("status_ready"))
+
+    def add_images(self, file_paths: List[str]):
+        if not file_paths:
+            return
+        if self._is_importing_pages():
+            self.lbl_status.setText("Still importing pages — please wait a moment before adding more.")
+            return
+
+        # Deduplicate identical paths within the incoming batch
+        seen: set[str] = set()
+        unique_paths: List[str] = []
+        for p in file_paths:
+            if not p:
+                continue
+            key = os.path.normcase(os.path.abspath(p))
+            if key in seen:
+                continue
+            seen.add(key)
+            unique_paths.append(p)
+        if not unique_paths:
+            return
+
+        log.info(f"Adding {len(unique_paths)} item(s) to notebook session...")
+        self._prune_retired_workers()
+        self._set_import_ui_busy(True)
+        self.lbl_status.setText(f"Importing {len(unique_paths)} item(s)...")
+
+        worker = PageImportWorker(self.ocr_engine, unique_paths)
+        worker.progress.connect(self._on_import_progress)
+        worker.page_ready.connect(self._append_imported_page)
+        worker.warning.connect(self._on_import_warning)
+        worker.import_completed.connect(self._on_import_completed)
+        self._import_worker = worker
+        worker.start()
 
     def remove_selected_page(self):
-        if self._is_any_scan_running():
-            self.lbl_status.setText("Cannot remove pages while a scan is running — please wait or cancel it first.")
+        if self._is_any_scan_running() or self._is_importing_pages():
+            self.lbl_status.setText("Cannot remove pages while a scan or import is running — please wait or cancel it first.")
             return
         row = self.list_pages.currentRow()
         if row < 0 or row >= len(self.pages):
@@ -1460,8 +1633,8 @@ class MainWindow(QMainWindow):
         self.save_session_state(immediate=True)
 
     def clear_all_pages(self):
-        if self._is_any_scan_running():
-            self.lbl_status.setText("Cannot clear pages while a scan is running — please wait or cancel it first.")
+        if self._is_any_scan_running() or self._is_importing_pages():
+            self.lbl_status.setText("Cannot clear pages while a scan or import is running — please wait or cancel it first.")
             return
         if not self.pages:
             return
@@ -1561,6 +1734,29 @@ class MainWindow(QMainWindow):
             w, h = im_t.size
         return (h, w) if (pdata.get("rotation", 0) % 180 != 0) else (w, h)
 
+    def _on_preview_loaded(self, req_id: int, page_row: int, pil_img: object, rotation: int):
+        if req_id != self._preview_request_id or page_row != self.current_page_idx:
+            return
+        self._prune_retired_workers()
+        if pil_img is None:
+            return
+        self.viewer.load_image(pil_img, rotation=rotation)
+        self.btn_contrast.setChecked(False)
+        self.btn_view_cleaned.setChecked(False)
+        if hasattr(self, "btn_scan_region"):
+            self.btn_scan_region.setEnabled(True)
+        if 0 <= page_row < len(self.pages):
+            self.viewer.set_bounding_boxes(self.pages[page_row].get("lines_boxes", []))
+
+    def _on_preview_error(self, req_id: int, err_msg: str):
+        if req_id != self._preview_request_id:
+            return
+        self._prune_retired_workers()
+        self.btn_view_cleaned.setChecked(False)
+        if hasattr(self, "btn_scan_region"):
+            self.btn_scan_region.setEnabled(True)
+        self.lbl_status.setText(f"Error loading image: {err_msg}")
+
     def on_page_selected(self, row: int):
         if row < 0 or row >= len(self.pages):
             self._update_applied_rules_badge()
@@ -1573,28 +1769,12 @@ class MainWindow(QMainWindow):
         self.current_page_idx = row
         pdata = self.pages[row]
 
-        # Load image into viewer with proper handle closure
-        try:
-            with Image.open(pdata["path"]) as im:
-                pil_img = ImageOps.exif_transpose(im).copy()
-            self.viewer.load_image(pil_img, rotation=pdata.get("rotation", 0))
-            self.btn_contrast.setChecked(False)
-            self.btn_view_cleaned.setChecked(False)
-            if hasattr(self, "btn_scan_region"):
-                self.btn_scan_region.setEnabled(True)
-        except Exception as e:
-            self.btn_view_cleaned.setChecked(False)
-            if hasattr(self, "btn_scan_region"):
-                self.btn_scan_region.setEnabled(True)
-            self.lbl_status.setText(f"Error loading image: {e}")
-
-        # Load bounding boxes & calibrated per-line confidences + auto-sync RTL/LTR editor direction
+        # Update editor, direction, boxes, and badges immediately while image decodes off-thread
         boxes = pdata.get("lines_boxes", [])
         self._sync_editor_direction_for_page(pdata)
         self.viewer.set_bounding_boxes(boxes)
         confs, langs = self._line_confs_and_langs(boxes)
 
-        # Load text into editor using post-OCR / last-learned baseline for accurate unlearned diff count!
         baseline = self._page_baseline_text(pdata)
         self.editor.set_text(pdata.get("edited_text", ""), baseline, confidences=confs, langs=langs)
 
@@ -1602,6 +1782,25 @@ class MainWindow(QMainWindow):
         self._update_applied_rules_badge()
         self._update_learn_button_status(immediate=True)
         self.save_session_state()
+
+        # Cancel/supersede any previous in-flight preview decode
+        self._preview_request_id += 1
+        req_id = self._preview_request_id
+        prev_worker = self._preview_worker
+        if prev_worker is not None:
+            try:
+                prev_worker.requestInterruption()
+            except Exception:
+                pass
+            if prev_worker.isRunning():
+                self._retired_workers.append(prev_worker)
+        self._prune_retired_workers()
+
+        worker = PagePreviewWorker(req_id, row, pdata["path"], pdata.get("rotation", 0))
+        worker.preview_loaded.connect(self._on_preview_loaded)
+        worker.preview_error.connect(self._on_preview_error)
+        self._preview_worker = worker
+        worker.start()
 
     def on_text_edited(self):
         if 0 <= self.current_page_idx < len(self.pages):
@@ -3442,8 +3641,11 @@ class MainWindow(QMainWindow):
         for worker in (
             self.active_worker,
             self._region_worker,
+            self._import_worker,
+            self._preview_worker,
             self._startup_update_worker,
             self._prewarm_worker,
+            *self._retired_workers,
         ):
             if worker is not None and worker.isRunning():
                 try:
@@ -3451,6 +3653,7 @@ class MainWindow(QMainWindow):
                     worker.wait(1500)
                 except Exception:
                     pass
+        self._retired_workers.clear()
 
         try:
             if hasattr(self, "learning_engine") and self.learning_engine is not None:
