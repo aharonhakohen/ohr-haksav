@@ -1679,57 +1679,57 @@
 
   <!-- Learn Mistakes Confirmation Modal -->
   <div id="learnModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="learnModalTitle">
-    <div class="modal" dir="ltr">
+    <div class="modal">
       <div class="modal-head">
-        <h3 id="learnModalTitle" class="modal-title">🎓 Save &amp; Learn Mistakes</h3>
-        <button type="button" id="closeLearnModal" class="btn btn-ghost btn-sm" aria-label="Close">✕</button>
+        <h3 id="learnModalTitle" class="modal-title" data-i18n="learn_modal_title">🎓 Save &amp; Learn Mistakes</h3>
+        <button type="button" id="closeLearnModal" class="btn btn-ghost btn-sm" aria-label="Close" data-i18n-aria-label="close_label">✕</button>
       </div>
       <div class="modal-body">
         <p id="learnModalDesc" style="margin-top:0; font-size:0.89rem; color:var(--text-muted);"></p>
         <div id="learnControlsBar" class="learn-toolbar hidden">
           <div class="toolbar-group">
-            <button type="button" id="learnSelectAllBtn" class="btn btn-ghost btn-xs">Select All</button>
-            <button type="button" id="learnDeselectAllBtn" class="btn btn-ghost btn-xs">Deselect All</button>
+            <button type="button" id="learnSelectAllBtn" class="btn btn-ghost btn-xs" data-i18n="select_all_btn">Select All</button>
+            <button type="button" id="learnDeselectAllBtn" class="btn btn-ghost btn-xs" data-i18n="deselect_all_btn">Deselect All</button>
           </div>
           <span id="learnSelectedSummary" style="font-size:0.8rem; color:var(--text-muted); font-weight:600;"></span>
         </div>
         <div id="learnColHeaders" class="learn-col-headers hidden">
           <span></span>
-          <span>OCR Read</span>
+          <span data-i18n-html="col_ocr_read_html"><bdi dir="ltr">OCR</bdi> Read</span>
           <span></span>
-          <span>Your Fix</span>
+          <span data-i18n="col_your_fix">Your Fix</span>
         </div>
         <div id="learnPairsList"></div>
         <div id="reapplyOtherWrap" class="reapply-box hidden">
           <label class="opt-check" style="color:inherit; font-weight:600;">
             <input type="checkbox" id="reapplyOtherPagesCb" checked>
-            <span>⚡ Also apply new rules to my other scanned pages</span>
+            <span data-i18n="reapply_other_pages">⚡ Also apply new rules to my other scanned pages</span>
           </label>
         </div>
       </div>
       <div class="modal-foot">
-        <button type="button" id="learnManageBtn" class="btn btn-ghost" style="margin-right:auto;">Manage Rules</button>
-        <button type="button" id="cancelLearnBtn" class="btn btn-ghost">Cancel</button>
-        <button type="button" id="confirmLearnBtn" class="btn btn-gold">Save Selected Rules</button>
+        <button type="button" id="learnManageBtn" class="btn btn-ghost" style="margin-inline-end:auto;" data-i18n="manage_rules_btn">Manage Rules</button>
+        <button type="button" id="cancelLearnBtn" class="btn btn-ghost" data-i18n="cancel_btn">Cancel</button>
+        <button type="button" id="confirmLearnBtn" class="btn btn-gold" data-i18n="save_selected_rules_btn">Save Selected Rules</button>
       </div>
     </div>
   </div>
 
   <!-- Applied Auto-Fixes Inspector Modal -->
   <div id="appliedFixesModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="appliedFixesModalTitle">
-    <div class="modal" dir="ltr" style="max-width:600px;">
+    <div class="modal" style="max-width:600px;">
       <div class="modal-head">
-        <h3 id="appliedFixesModalTitle" class="modal-title">✨ Applied Auto-Fixes on This Page</h3>
-        <button type="button" id="closeAppliedFixesModal" class="btn btn-ghost btn-sm" aria-label="Close">✕</button>
+        <h3 id="appliedFixesModalTitle" class="modal-title" data-i18n="applied_fixes_title">✨ Applied Auto-Fixes on This Page</h3>
+        <button type="button" id="closeAppliedFixesModal" class="btn btn-ghost btn-sm" aria-label="Close" data-i18n-aria-label="close_label">✕</button>
       </div>
       <div class="modal-body">
-        <p style="margin-top:0; font-size:0.86rem; color:var(--text-muted);">
+        <p style="margin-top:0; font-size:0.86rem; color:var(--text-muted);" data-i18n-html="applied_fixes_desc">
           Review exact replacements automatically applied to this page. Click <strong>Disable &amp; Undo</strong> on any unwanted fix to revert it immediately and disable that rule (including built-in defaults) for your active profile.
         </p>
         <div id="appliedFixesList"></div>
       </div>
       <div class="modal-foot">
-        <button type="button" id="doneAppliedFixesBtn" class="btn btn-primary">Done</button>
+        <button type="button" id="doneAppliedFixesBtn" class="btn btn-primary" data-i18n="done_btn">Done</button>
       </div>
     </div>
   </div>
@@ -1772,7 +1772,7 @@
           <table class="rules-table">
             <thead>
               <tr>
-                <th data-i18n="col_ocr_read">OCR Read</th>
+                <th data-i18n-html="col_ocr_read_html"><bdi dir="ltr">OCR</bdi> Read</th>
                 <th data-i18n="col_correction">Correction</th>
                 <th style="width:80px;" data-i18n="col_active">Active</th>
                 <th style="width:74px;" data-i18n="col_action">Action</th>
@@ -1790,27 +1790,27 @@
 
   <!-- Export to Word Modal -->
   <div id="exportModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle">
-    <div class="modal" dir="ltr" style="max-width:520px;">
+    <div class="modal" style="max-width:520px;">
       <div class="modal-head">
-        <h3 id="exportModalTitle" class="modal-title">📝 Export to Microsoft Word (<bdi dir="ltr">.docx</bdi>)</h3>
+        <h3 id="exportModalTitle" class="modal-title" data-i18n-html="export_modal_title">📝 Export to Microsoft Word (<bdi dir="ltr">.docx</bdi>)</h3>
         <button type="button" id="closeExportModal" class="btn btn-ghost btn-sm" aria-label="Close" data-i18n-aria-label="close_label">✕</button>
       </div>
       <div class="modal-body">
         <div class="field">
-          <label for="expDocTitle">Document Title</label>
+          <label for="expDocTitle" data-i18n="exp_doc_title_lbl">Document Title</label>
           <input type="text" id="expDocTitle" dir="auto" value="שיעורי תורה וחידושים">
         </div>
         <div class="field">
-          <label for="expDocSubtitle">Subtitle (optional)</label>
-          <input type="text" id="expDocSubtitle" dir="auto" placeholder="לדוגמה: מסכת בבא קמא">
+          <label for="expDocSubtitle" data-i18n="exp_doc_subtitle_lbl">Subtitle (optional)</label>
+          <input type="text" id="expDocSubtitle" dir="auto" placeholder="לדוגמה: מסכת בבא קמא" data-i18n-placeholder="exp_doc_subtitle_ph">
         </div>
         <div class="field">
-          <label for="expAuthor">Author / Maggid Shiur (optional)</label>
-          <input type="text" id="expAuthor" dir="auto" placeholder="שם המחבר">
+          <label for="expAuthor" data-i18n="exp_author_lbl">Author / Maggid Shiur (optional)</label>
+          <input type="text" id="expAuthor" dir="auto" placeholder="שם המחבר" data-i18n-placeholder="exp_author_ph">
         </div>
         <div class="export-two-col">
           <div class="field">
-            <label for="expFont">Hebrew Font</label>
+            <label for="expFont" data-i18n="exp_font_lbl">Hebrew Font</label>
             <select id="expFont">
               <option value="David" selected>David</option>
               <option value="FrankRuehl">FrankRuehl</option>
@@ -1821,22 +1821,22 @@
             </select>
           </div>
           <div class="field">
-            <label for="expLayout">Page Layout</label>
+            <label for="expLayout" data-i18n="exp_layout_lbl">Page Layout</label>
             <select id="expLayout">
-              <option value="standard" selected>Standard (Page Break per Page)</option>
-              <option value="continuous">Continuous Flow</option>
-              <option value="two_column">Two-Column Sefer / Kuntres</option>
+              <option value="standard" selected data-i18n="exp_layout_standard">Standard (Page Break per Page)</option>
+              <option value="continuous" data-i18n="exp_layout_continuous">Continuous Flow</option>
+              <option value="two_column" data-i18n="exp_layout_two_col">Two-Column Sefer / Kuntres</option>
             </select>
           </div>
         </div>
         <label class="opt-check">
           <input type="checkbox" id="expIncludeHeaders" checked>
-          <span>Include per-page headers and page numbers</span>
+          <span data-i18n="exp_include_headers">Include per-page headers and page numbers</span>
         </label>
       </div>
       <div class="modal-foot">
-        <button type="button" id="cancelExportBtn" class="btn btn-ghost">Cancel</button>
-        <button type="button" id="confirmExportBtn" class="btn btn-success">Download .docx</button>
+        <button type="button" id="cancelExportBtn" class="btn btn-ghost" data-i18n="cancel_btn">Cancel</button>
+        <button type="button" id="confirmExportBtn" class="btn btn-success" data-i18n-html="download_docx_btn">Download <bdi dir="ltr">.docx</bdi></button>
       </div>
     </div>
   </div>
@@ -1940,6 +1940,29 @@
           terms_btn: "📜 Terms & Privacy",
           close_label: "Close",
           done_btn: "Done",
+          cancel_btn: "Cancel",
+          learn_modal_title: "🎓 Save & Learn Mistakes",
+          select_all_btn: "Select All",
+          deselect_all_btn: "Deselect All",
+          col_your_fix: "Your Fix",
+          reapply_other_pages: "⚡ Also apply new rules to my other scanned pages",
+          manage_rules_btn: "Manage Rules",
+          save_selected_rules_btn: "Save Selected Rules",
+          applied_fixes_title: "✨ Applied Auto-Fixes on This Page",
+          applied_fixes_desc: "Review exact replacements automatically applied to this page. Click <strong>Disable &amp; Undo</strong> on any unwanted fix to revert it immediately and disable that rule (including built-in defaults) for your active profile.",
+          export_modal_title: "📝 Export to Microsoft Word (<bdi dir=\"ltr\">.docx</bdi>)",
+          exp_doc_title_lbl: "Document Title",
+          exp_doc_subtitle_lbl: "Subtitle (optional)",
+          exp_doc_subtitle_ph: "e.g. Tractate Bava Kamma",
+          exp_author_lbl: "Author / Maggid Shiur (optional)",
+          exp_author_ph: "Author name",
+          exp_font_lbl: "Hebrew Font",
+          exp_layout_lbl: "Page Layout",
+          exp_layout_standard: "Standard (Page Break per Page)",
+          exp_layout_continuous: "Continuous Flow",
+          exp_layout_two_col: "Two-Column Sefer / Kuntres",
+          exp_include_headers: "Include per-page headers and page numbers",
+          download_docx_btn: "Download <bdi dir=\"ltr\">.docx</bdi>",
           rules_modal_title: "📚 My Learned Rules & Scribe Profiles",
           profile_select_lbl: "✍ Scribe Profile:",
           new_profile_btn: "+ New Profile",
@@ -1953,6 +1976,7 @@
           import_rules_btn: "Import <bdi dir=\"ltr\">.json</bdi>",
           clear_rules_btn: "Clear All",
           col_ocr_read: "OCR Read",
+          col_ocr_read_html: "<bdi dir=\"ltr\">OCR</bdi> Read",
           col_correction: "Correction",
           col_active: "Active",
           col_action: "Action",
@@ -2006,6 +2030,29 @@
           terms_btn: "📜 תנאי שימוש ופרטיות",
           close_label: "סגור",
           done_btn: "סיום",
+          cancel_btn: "ביטול",
+          learn_modal_title: "🎓 שמירה ולמידת טעויות",
+          select_all_btn: "בחר הכל",
+          deselect_all_btn: "נקה בחירה",
+          col_your_fix: "התיקון שלך",
+          reapply_other_pages: "⚡ החל את הכללים החדשים גם על שאר העמודים שנסרקו",
+          manage_rules_btn: "ניהול כללים",
+          save_selected_rules_btn: "שמור כללים שנבחרו",
+          applied_fixes_title: "✨ תיקונים אוטומטיים שהוחלו בעמוד זה",
+          applied_fixes_desc: "עברו על ההחלפות שהופעלו אוטומטית בעמוד זה. לחצו על <strong>השבת ובטל</strong> בכל תיקון לא רצוי כדי להחזיר את הטקסט מיד ולהשבית את הכלל (כולל ברירות מחדל מובנות) בפרופיל הפעיל.",
+          export_modal_title: "📝 ייצוא ל-Microsoft Word (<bdi dir=\"ltr\">.docx</bdi>)",
+          exp_doc_title_lbl: "כותרת המסמך",
+          exp_doc_subtitle_lbl: "כותרת משנה (לא חובה)",
+          exp_doc_subtitle_ph: "לדוגמה: מסכת בבא קמא",
+          exp_author_lbl: "מחבר / מגיד שיעור (לא חובה)",
+          exp_author_ph: "שם המחבר",
+          exp_font_lbl: "גופן עברי",
+          exp_layout_lbl: "פריסת עמוד",
+          exp_layout_standard: "רגילה (מעבר עמוד בין דפים)",
+          exp_layout_continuous: "רצף אחד",
+          exp_layout_two_col: "ספר / קונטרס בשתי עמודות",
+          exp_include_headers: "כלול כותרות ומספרי עמודים לכל דף",
+          download_docx_btn: "הורד <bdi dir=\"ltr\">.docx</bdi>",
           rules_modal_title: "📚 הכללים שלמדתי ופרופילי כתב יד",
           profile_select_lbl: "✍ פרופיל כותב:",
           new_profile_btn: "+ פרופיל חדש",
@@ -2019,6 +2066,7 @@
           import_rules_btn: "ייבוא <bdi dir=\"ltr\">.json</bdi>",
           clear_rules_btn: "נקה הכל",
           col_ocr_read: "זיהוי OCR",
+          col_ocr_read_html: "זיהוי <bdi dir=\"ltr\">OCR</bdi>",
           col_correction: "תיקון",
           col_active: "פעיל",
           col_action: "פעולה",
@@ -2308,6 +2356,14 @@
         if (scannedPages.length) {
           renderPageTabs();
           updatePendingLearnUI();
+        }
+        if (appliedFixesModalBackdrop && !appliedFixesModalBackdrop.classList.contains("hidden")) {
+          renderAppliedFixesList();
+        }
+        if (learnModalBackdrop && !learnModalBackdrop.classList.contains("hidden")) {
+          if (learnPairsList.querySelector("input[type='checkbox']")) {
+            updateLearnSelectedSummary();
+          }
         }
       }
 
@@ -3982,7 +4038,9 @@
           const empty = document.createElement("p");
           empty.style.color = "var(--text-muted)";
           empty.style.textAlign = "center";
-          empty.textContent = "No active auto-fixes on this page.";
+          empty.textContent = uiLang === "he"
+            ? "אין תיקונים אוטומטיים פעילים בעמוד זה."
+            : "No active auto-fixes on this page.";
           appliedFixesList.appendChild(empty);
           return;
         }
@@ -4012,7 +4070,7 @@
 
           const arrow = document.createElement("span");
           arrow.className = "rule-arrow";
-          arrow.textContent = "→";
+          arrow.textContent = uiLang === "he" ? "←" : "→";
 
           const corrBox = document.createElement("div");
           corrBox.className = "autofix-token";
@@ -4022,7 +4080,7 @@
           const undoBtn = document.createElement("button");
           undoBtn.type = "button";
           undoBtn.className = "btn btn-danger-soft btn-xs";
-          undoBtn.textContent = "Disable & Undo";
+          undoBtn.textContent = uiLang === "he" ? "השבת ובטל" : "Disable & Undo";
           undoBtn.addEventListener("click", async function () {
             undoBtn.disabled = true;
             try {
@@ -4059,9 +4117,13 @@
               renderPageTabs();
               updatePendingLearnUI();
               renderAppliedFixesList();
-              showToast("Disabled rule & undid '" + item.raw + " → " + item.corr + "'.");
+              showToast(
+                uiLang === "he"
+                  ? ("הכלל הושבת ובוטל: '" + item.raw + " ← " + item.corr + "'.")
+                  : ("Disabled rule & undid '" + item.raw + " → " + item.corr + "'.")
+              );
             } catch (_) {
-              showToast("Could not undo auto-fix.");
+              showToast(uiLang === "he" ? "לא ניתן לבטל את התיקון האוטומטי." : "Could not undo auto-fix.");
               undoBtn.disabled = false;
             }
           });
@@ -4081,7 +4143,9 @@
       function updateLearnSelectedSummary() {
         const cbs = Array.from(learnPairsList.querySelectorAll("input[type='checkbox']"));
         const checked = cbs.filter(function (c) { return c.checked; }).length;
-        learnSelectedSummary.textContent = checked + " of " + cbs.length + " selected";
+        learnSelectedSummary.textContent = uiLang === "he"
+          ? ("נבחרו " + checked + " מתוך " + cbs.length)
+          : (checked + " of " + cbs.length + " selected");
         confirmLearnBtn.disabled = checked === 0;
       }
 
@@ -4132,7 +4196,7 @@
           responses.forEach(function (resp) {
             resp.pairs.forEach(function (pair) {
               const key = pair.raw_text + "\u0000" + pair.corrected_text;
-              const pageLabel = "Page " + resp.pageNum + (resp.pageTitle ? (" · " + resp.pageTitle) : "");
+              const pageLabel = (uiLang === "he" ? "עמוד " : "Page ") + resp.pageNum + (resp.pageTitle ? (" · " + resp.pageTitle) : "");
               if (dedup.has(key)) {
                 const existing = dedup.get(key);
                 if (existing.pages.indexOf(pageLabel) === -1) existing.pages.push(pageLabel);
@@ -4151,13 +4215,17 @@
 
           learnPairsList.innerHTML = "";
           if (pendingLearnPairs.length === 0) {
-            learnModalDesc.textContent = "No word replacements detected yet across your edited pages. Edit any misread word in the editor first, or click 'Manage Rules' to add a rule manually.";
+            learnModalDesc.textContent = uiLang === "he"
+              ? "לא זוהו עדיין החלפות מילים בעמודים שערכתם. תקנו מילה שגויה בעורך תחילה, או לחצו על 'ניהול כללים' להוספת כלל ידנית."
+              : "No word replacements detected yet across your edited pages. Edit any misread word in the editor first, or click 'Manage Rules' to add a rule manually.";
             learnControlsBar.classList.add("hidden");
             learnColHeaders.classList.add("hidden");
             reapplyOtherWrap.classList.add("hidden");
             confirmLearnBtn.disabled = true;
           } else {
-            learnModalDesc.textContent = "Found " + pendingLearnPairs.length + " correction(s) across " + targetPages.length + " edited page(s). You can fine-tune any word before saving to profile '" + getActiveProfileName() + "':";
+            learnModalDesc.textContent = uiLang === "he"
+              ? ("נמצאו " + pendingLearnPairs.length + " תיקונים ב-" + targetPages.length + " עמודים שנערכו. ניתן לדייק כל מילה לפני השמירה לפרופיל '" + getActiveProfileName() + "':")
+              : ("Found " + pendingLearnPairs.length + " correction(s) across " + targetPages.length + " edited page(s). You can fine-tune any word before saving to profile '" + getActiveProfileName() + "':");
             learnControlsBar.classList.remove("hidden");
             learnColHeaders.classList.remove("hidden");
             reapplyOtherWrap.classList.toggle("hidden", scannedPages.length <= 1);
@@ -4183,18 +4251,18 @@
               rawInput.className = "learn-raw-input";
               rawInput.dir = "auto";
               rawInput.value = pair.raw_text;
-              rawInput.setAttribute("aria-label", "OCR Read");
+              rawInput.setAttribute("aria-label", uiLang === "he" ? "זיהוי OCR" : "OCR Read");
 
               const arrow = document.createElement("span");
               arrow.className = "rule-arrow";
-              arrow.textContent = "→";
+              arrow.textContent = uiLang === "he" ? "←" : "→";
 
               const corrInput = document.createElement("input");
               corrInput.type = "text";
               corrInput.className = "learn-corr-input";
               corrInput.dir = "auto";
               corrInput.value = pair.corrected_text;
-              corrInput.setAttribute("aria-label", "Your Fix");
+              corrInput.setAttribute("aria-label", uiLang === "he" ? "התיקון שלך" : "Your Fix");
 
               inputsRow.appendChild(cb);
               inputsRow.appendChild(rawInput);
@@ -4225,7 +4293,7 @@
           }
           openModalWithFocus(learnModalBackdrop);
         } catch (_) {
-          showToast("Failed to extract rules from edits.");
+          showToast(uiLang === "he" ? "חילוץ הכללים מהעריכות נכשל." : "Failed to extract rules from edits.");
         } finally {
           learnBtn.disabled = false;
         }
@@ -4315,9 +4383,17 @@
           updatePendingLearnUI();
           closeLearn();
           showToast(
-            updatedOtherCount > 0
-              ? ("Learned " + count + " rule(s) & updated " + updatedOtherCount + " other page(s)!")
-              : ("Learned " + count + " rule(s) in profile '" + getActiveProfileName() + "'!")
+            uiLang === "he"
+              ? (
+                  updatedOtherCount > 0
+                    ? ("נלמדו " + count + " כללים ועודכנו " + updatedOtherCount + " עמודים נוספים!")
+                    : ("נלמדו " + count + " כללים בפרופיל '" + getActiveProfileName() + "'!")
+                )
+              : (
+                  updatedOtherCount > 0
+                    ? ("Learned " + count + " rule(s) & updated " + updatedOtherCount + " other page(s)!")
+                    : ("Learned " + count + " rule(s) in profile '" + getActiveProfileName() + "'!")
+                )
           );
         } catch (_) {
           showToast("Saved rules, but could not re-apply to other pages.");
@@ -4546,7 +4622,9 @@
       confirmExportBtn.addEventListener("click", async function () {
         if (!scannedPages.length) return;
         confirmExportBtn.disabled = true;
-        confirmExportBtn.textContent = "Generating .docx...";
+        confirmExportBtn.innerHTML = uiLang === "he"
+          ? 'מייצר <bdi dir="ltr">.docx</bdi>...'
+          : 'Generating <bdi dir="ltr">.docx</bdi>...';
         try {
           const payload = {
             pages: scannedPages.map(function (pg, idx) {
@@ -4589,12 +4667,12 @@
           a.remove();
           URL.revokeObjectURL(url);
           closeExport();
-          showToast("Downloaded " + filename);
+          showToast((uiLang === "he" ? "הקובץ הורד: " : "Downloaded ") + filename);
         } catch (e) {
-          showToast(e && e.message ? e.message : "Failed to export Word document.");
+          showToast(e && e.message ? e.message : (uiLang === "he" ? "ייצוא מסמך Word נכשל." : "Failed to export Word document."));
         } finally {
           confirmExportBtn.disabled = false;
-          confirmExportBtn.textContent = "Download .docx";
+          confirmExportBtn.innerHTML = I18N[uiLang].download_docx_btn;
         }
       });
 
