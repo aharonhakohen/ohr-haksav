@@ -24,6 +24,14 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tupl
 _HEBREW_RE = re.compile(r"[\u0590-\u05FF]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
 _ALNUM_OR_HEB_RE = re.compile(r"[\u0590-\u05FFA-Za-z0-9]")
+WORD_BOUNDARY_CHARS = r"\u0590-\u05FFA-Za-z0-9'\"׳״"
+
+
+def build_word_boundary_pattern(term: str) -> re.Pattern:
+    """Compile a Unicode Hebrew/English/geresh/gershayim word-boundary regex for `term`."""
+    return re.compile(
+        rf"(?<![{WORD_BOUNDARY_CHARS}])" + re.escape(term) + rf"(?![{WORD_BOUNDARY_CHARS}])"
+    )
 
 # Atomic token matcher:
 # - Hebrew words with internal/trailing geresh (', ׳) or gershayim (", ״) stay ONE token (רש"י, תוס', בס"ד)
@@ -47,16 +55,12 @@ DEFAULT_CORRECTIONS: List[Tuple[str, str]] = [
     ("בסדן", 'בס"ד'),
     ("בסיירן", 'בס"ד'),
     ("ובסיידן", 'בס"ד'),
-    ("כן בסיבן", 'בס"ד'),
     ("בסדו", 'בס"ד'),
     ("בסיד", 'בס"ד'),
     ("בסד", 'בס"ד'),
-    ("שיעורא", "שיעור א'"),
     ("שיעורב", "שיעור ב'"),
     ("שיעורג", "שיעור ג'"),
     ("שיעורד", "שיעור ד'"),
-    ("שיעורה", "שיעור ה'"),
-    ("שיעורו", "שיעור ו'"),
     ("שיעורז", "שיעור ז'"),
     ("שיעורח", "שיעור ח'"),
     ("שיעורט", "שיעור ט'"),
@@ -112,13 +116,13 @@ DEFAULT_CORRECTIONS: List[Tuple[str, str]] = [
 # preceded by unambiguous rabbinic commentary markers — never touches ראש השנה / פני האדם!)
 CONTEXTUAL_TORAH_PATTERNS: List[Tuple[re.Pattern, str, str, str]] = [
     (
-        re.compile(r'(?<![\u0590-\u05FF])(דברי|שיטת|בשיטת|לשיטת|לדעת|בדעת|פסקי|בפסקי|פסק|דעת|כתב|וכתב)\s+ראש(?![\u0590-\u05FF"\'])'),
+        re.compile(r'(?<![\u0590-\u05FF])(דברי|שיטת|בשיטת|לשיטת|לדעת|בדעת|פסקי|בפסקי|פסק|דעת|כתב|וכתב)\s+ראש(?![\u0590-\u05FF"\'׳״])'),
         r'\1 רא"ש',
         "ראש",
         'רא"ש',
     ),
     (
-        re.compile(r'(?<![\u0590-\u05FF])(כתב|וכתב|בשיטת|לשיטת|עיין|ועיין)\s+הנציב(?![\u0590-\u05FF"\'])'),
+        re.compile(r'(?<![\u0590-\u05FF])(כתב|וכתב|בשיטת|לשיטת|עיין|ועיין)\s+הנציב(?![\u0590-\u05FF"\'׳״])'),
         r'\1 הנצי"ב',
         "הנציב",
         'הנצי"ב',
@@ -502,6 +506,7 @@ class CompiledRuleApplier:
         known_targets: Set[str],
         is_common_hebrew_fn: Optional[Callable[[str], bool]] = None,
         enable_contextual_acronyms: bool = True,
+        disabled_contextual_acronyms: Optional[Iterable[str]] = None,
         lexicon_freq_fn: Optional[Callable[[str], int]] = None,
         extra_swaps: Optional[Dict[str, Tuple[str, ...]]] = None,
     ):
@@ -509,6 +514,7 @@ class CompiledRuleApplier:
         self.known_targets = set(known_targets)
         self.is_common_hebrew_fn = is_common_hebrew_fn
         self.enable_contextual_acronyms = enable_contextual_acronyms
+        self.disabled_contextual_acronyms: Set[str] = set(disabled_contextual_acronyms or ())
         self.lexicon_freq_fn = lexicon_freq_fn
         self.extra_swaps = extra_swaps
 
@@ -527,7 +533,7 @@ class CompiledRuleApplier:
         sorted_keys = sorted(keys, key=len, reverse=True)
         alt = "|".join(re.escape(k) for k in sorted_keys)
         return re.compile(
-            r'(?<![\u0590-\u05FFA-Za-z0-9\'"])(?:' + alt + r')(?![\u0590-\u05FFA-Za-z0-9\'"])'
+            rf"(?<![{WORD_BOUNDARY_CHARS}])(?:" + alt + rf")(?![{WORD_BOUNDARY_CHARS}])"
         )
 
     def apply(self, text: str, line_lang: str = "he") -> Tuple[str, List[Tuple[str, str]]]:
@@ -558,9 +564,11 @@ class CompiledRuleApplier:
 
             result = self._he_pattern.sub(_repl_cb, result)
 
-        # Step 2: Context-gated Torah acronym expansion (never corrupts ראש השנה / פני האדם)
+        # Step 2: Context-gated Torah acronym expansion (per-acronym disable aware; never corrupts ראש השנה / פני האדם)
         if self.enable_contextual_acronyms and _HEBREW_RE.search(result):
             for pat, repl, raw_tok, corr_tok in CONTEXTUAL_TORAH_PATTERNS:
+                if raw_tok in self.disabled_contextual_acronyms:
+                    continue
                 new_res, count = pat.subn(repl, result)
                 if count > 0:
                     result = new_res
@@ -584,7 +592,7 @@ class CompiledRuleApplier:
                 return tok
 
             result = re.sub(
-                r'(?<![\u0590-\u05FF\'"])[\u0590-\u05FF]{4,}(?![\u0590-\u05FF\'"])',
+                r'(?<![\u0590-\u05FF\'"׳״])[\u0590-\u05FF]{4,}(?![\u0590-\u05FF\'"׳״])',
                 _cursive_cb,
                 result,
             )

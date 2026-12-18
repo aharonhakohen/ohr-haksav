@@ -42,7 +42,10 @@ from PyQt6.QtGui import (
 )
 
 from core.resources import get_resource_path, get_app_version
-from core.rule_engine import extract_corrections_with_context as _re_extract_with_context
+from core.rule_engine import (
+    build_word_boundary_pattern as _build_wb_pattern,
+    extract_corrections_with_context as _re_extract_with_context,
+)
 from core.ocr_engine import OCREngine
 from core.learning_engine import LearningEngine
 from core.logger import log
@@ -50,7 +53,9 @@ from ui.image_viewer import DocumentViewer
 from ui.text_editor import HebrewTextEditor
 from ui.update_banner import UpdateBanner
 from ui.theme import DARK_THEME, LIGHT_THEME
-from ui.i18n import t, I18nManager, SETTINGS_PATH, get_current_language, get_app_data_dir
+from ui.i18n import (
+    t, I18nManager, SETTINGS_PATH, get_current_language, get_app_data_dir, get_support_error_hint,
+)
 
 SESSION_PATH = os.path.join(get_app_data_dir(), "active_session.json")
 
@@ -722,7 +727,7 @@ class MainWindow(QMainWindow):
         self.m_view.addSeparator()
 
         self.act_view_zi = QAction(t("menu_view_zoom_in"), self)
-        self.act_view_zi.setShortcut(QKeySequence("Ctrl++"))
+        self.act_view_zi.setShortcut(QKeySequence(QKeySequence.StandardKey.ZoomIn))
         self.act_view_zi.triggered.connect(lambda: self.viewer.zoom_in())
         self.m_view.addAction(self.act_view_zi)
 
@@ -1402,6 +1407,9 @@ class MainWindow(QMainWindow):
             self.lbl_status.setText(t("spread_detected_hint"))
 
     def remove_selected_page(self):
+        if self._is_any_scan_running():
+            self.lbl_status.setText("Cannot remove pages while a scan is running — please wait or cancel it first.")
+            return
         row = self.list_pages.currentRow()
         if row < 0 or row >= len(self.pages):
             return
@@ -1437,6 +1445,8 @@ class MainWindow(QMainWindow):
             self.viewer.clear_image()
             self.btn_contrast.setChecked(False)
             self.btn_view_cleaned.setChecked(False)
+            if hasattr(self, "btn_scan_region"):
+                self.btn_scan_region.setEnabled(True)
             self.btn_undo_remove_line.setEnabled(False)
             self._update_applied_rules_badge()
             self.lbl_status.setText(t("status_ready"))
@@ -1450,6 +1460,9 @@ class MainWindow(QMainWindow):
         self.save_session_state(immediate=True)
 
     def clear_all_pages(self):
+        if self._is_any_scan_running():
+            self.lbl_status.setText("Cannot clear pages while a scan is running — please wait or cancel it first.")
+            return
         if not self.pages:
             return
         res = QMessageBox.question(
@@ -1467,6 +1480,8 @@ class MainWindow(QMainWindow):
             self.viewer.clear_image()
             self.btn_contrast.setChecked(False)
             self.btn_view_cleaned.setChecked(False)
+            if hasattr(self, "btn_scan_region"):
+                self.btn_scan_region.setEnabled(True)
             self.btn_undo_remove_line.setEnabled(False)
             self.editor.set_text("", "")
             self._update_applied_rules_badge()
@@ -1565,7 +1580,12 @@ class MainWindow(QMainWindow):
             self.viewer.load_image(pil_img, rotation=pdata.get("rotation", 0))
             self.btn_contrast.setChecked(False)
             self.btn_view_cleaned.setChecked(False)
+            if hasattr(self, "btn_scan_region"):
+                self.btn_scan_region.setEnabled(True)
         except Exception as e:
+            self.btn_view_cleaned.setChecked(False)
+            if hasattr(self, "btn_scan_region"):
+                self.btn_scan_region.setEnabled(True)
             self.lbl_status.setText(f"Error loading image: {e}")
 
         # Load bounding boxes & calibrated per-line confidences + auto-sync RTL/LTR editor direction
@@ -1625,6 +1645,8 @@ class MainWindow(QMainWindow):
         if not checked or self.viewer.current_pil_img is None or self.current_page_idx < 0:
             self.viewer.set_preview_override(None)
             self.btn_view_cleaned.setChecked(False)
+            if hasattr(self, "btn_scan_region"):
+                self.btn_scan_region.setEnabled(True)
             return
         try:
             pdata = self.pages[self.current_page_idx]
@@ -1637,10 +1659,19 @@ class MainWindow(QMainWindow):
                 auto_crop_desk=True,
                 auto_orient=False,
             )
+            self.viewer.set_selection_mode(False)
+            if hasattr(self, "btn_scan_region"):
+                self.btn_scan_region.setChecked(False)
+                self.btn_scan_region.setEnabled(False)
             self.viewer.set_preview_override(cleaned)
+            self.lbl_status.setText(
+                "Cleaned preview active — Region Scan is disabled while viewing the warped preview (turn off Cleaned to draw a region)."
+            )
         except Exception as e:
             self.viewer.set_preview_override(None)
             self.btn_view_cleaned.setChecked(False)
+            if hasattr(self, "btn_scan_region"):
+                self.btn_scan_region.setEnabled(True)
             self.lbl_status.setText(f"Cleaned preview unavailable: {e}")
 
     def _remove_selected_line(self):
@@ -1765,6 +1796,19 @@ class MainWindow(QMainWindow):
         if self.current_page_idx < 0 or self.current_page_idx >= len(self.pages):
             QMessageBox.information(self, t("notice_title"), "Please attach and select an image to scan first.")
             return
+        pdata = self.pages[self.current_page_idx]
+        cur_txt = self.editor.get_text()
+        baseline = self._page_baseline_text(pdata)
+        if cur_txt.strip() and baseline.strip() and cur_txt.strip() != baseline.strip():
+            ans = QMessageBox.question(
+                self,
+                "Overwrite Manual Edits?",
+                "This page has manual proofreading edits. Re-scanning will replace them.\n\nContinue?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
         self.scan_page(self.current_page_idx)
 
     def scan_page(self, target_idx: int):
@@ -1867,6 +1911,8 @@ class MainWindow(QMainWindow):
                     except Exception:
                         pass
                 self.btn_view_cleaned.setChecked(False)
+                if hasattr(self, "btn_scan_region"):
+                    self.btn_scan_region.setEnabled(True)
                 self.btn_undo_remove_line.setEnabled(False)
                 self._sync_editor_direction_for_page(p)
                 confs, langs = self._line_confs_and_langs(res.get("lines", []))
@@ -1895,7 +1941,7 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(
             self,
             "OCR Error",
-            f"An error occurred during OCR recognition on Page {page_idx + 1}:\n{err_msg}",
+            f"An error occurred during OCR recognition on Page {page_idx + 1}:\n{err_msg}\n\n{get_support_error_hint()}",
         )
         self.lbl_status.setText("Scan failed.")
 
@@ -2050,9 +2096,7 @@ class MainWindow(QMainWindow):
         if 0 <= self.current_page_idx < len(self.pages):
             pdata = self.pages[self.current_page_idx]
             cur_text = self.editor.get_text()
-            pattern = re.compile(
-                r'(?<![\u0590-\u05FFA-Za-z0-9\'"])' + re.escape(corr) + r'(?![\u0590-\u05FFA-Za-z0-9\'"])'
-            )
+            pattern = _build_wb_pattern(corr)
             reverted_text = pattern.sub(raw, cur_text)
             if reverted_text == cur_text and corr in cur_text:
                 reverted_text = cur_text.replace(corr, raw)
@@ -2220,9 +2264,7 @@ class MainWindow(QMainWindow):
                 new_txt = cur_txt
                 applied = []
                 for r_sub, c_sub in specific_pairs:
-                    pat = re.compile(
-                        r'(?<![\u0590-\u05FFA-Za-z0-9\'"])' + re.escape(r_sub) + r'(?![\u0590-\u05FFA-Za-z0-9\'"])'
-                    )
+                    pat = _build_wb_pattern(r_sub)
                     new_txt, cnt = pat.subn(c_sub, new_txt)
                     for _ in range(cnt):
                         applied.append((r_sub, c_sub))
@@ -2421,9 +2463,7 @@ class MainWindow(QMainWindow):
             # Also handle current page even if it hadn't been scanned yet (manual notes)
             if pages_updated == 0 and 0 <= self.current_page_idx < len(self.pages):
                 cur_txt = self.editor.get_text()
-                pat = re.compile(
-                    r'(?<![\u0590-\u05FFA-Za-z0-9\'"])' + re.escape(raw) + r'(?![\u0590-\u05FFA-Za-z0-9\'"])'
-                )
+                pat = _build_wb_pattern(raw)
                 new_txt, cnt = pat.subn(corr, cur_txt)
                 if cnt > 0:
                     p = self.pages[self.current_page_idx]
@@ -2632,7 +2672,7 @@ class MainWindow(QMainWindow):
             if resp == QMessageBox.StandardButton.Yes:
                 os.startfile(out_path)
         except Exception as e:
-            QMessageBox.critical(self, "Export Error", f"Error saving document:\n{e}")
+            QMessageBox.critical(self, "Export Error", f"Error saving document:\n{e}\n\n{get_support_error_hint()}")
 
     def export_to_txt_dialog(self):
         if not self.pages:
@@ -2668,7 +2708,7 @@ class MainWindow(QMainWindow):
                 f.write("\n".join(pages_to_export))
             QMessageBox.information(self, t("export_success_title"), f"Document saved successfully to:\n{out_path}")
         except Exception as e:
-            QMessageBox.critical(self, "Export Error", f"Error saving text document:\n{e}")
+            QMessageBox.critical(self, "Export Error", f"Error saving text document:\n{e}\n\n{get_support_error_hint()}")
 
     # =========================================================================
     # Dialogs & Background Update Checks
@@ -3052,7 +3092,8 @@ class MainWindow(QMainWindow):
         insert_idx = dest_row if dest_row <= start else dest_row - 1
         insert_idx = max(0, min(insert_idx, len(self.pages)))
         self.pages.insert(insert_idx, moved_item)
-        self.current_page_idx = insert_idx
+        cur_row = self.list_pages.currentRow()
+        self.current_page_idx = cur_row if 0 <= cur_row < len(self.pages) else insert_idx
         self._update_page_list_items()
         self.save_session_state(immediate=True)
 
@@ -3085,7 +3126,7 @@ class MainWindow(QMainWindow):
             self.lbl_status.setText(f"Saved notebook project ({len(self.pages)} pages) to {os.path.basename(out_path)} ✓")
             log.info(f"Saved .ksav project to {out_path} ({len(self.pages)} pages).")
         except Exception as e:
-            QMessageBox.critical(self, "Save Project Error", f"Failed to save project:\n{e}")
+            QMessageBox.critical(self, "Save Project Error", f"Failed to save project:\n{e}\n\n{get_support_error_hint()}")
 
     def open_notebook_project(self):
         docs_dir = _get_windows_documents_dir()
@@ -3139,7 +3180,7 @@ class MainWindow(QMainWindow):
             self.lbl_status.setText(msg)
             log.info(msg)
         except Exception as e:
-            QMessageBox.critical(self, "Open Project Error", f"Failed to open notebook project:\n{e}")
+            QMessageBox.critical(self, "Open Project Error", f"Failed to open notebook project:\n{e}\n\n{get_support_error_hint()}")
 
     # =========================================================================
     # ROI Lasso Region Scan & Two-Page Spread Split
@@ -3155,6 +3196,10 @@ class MainWindow(QMainWindow):
         if self.current_page_idx < 0 or self.current_page_idx >= len(self.pages):
             self.btn_scan_region.setChecked(False)
             QMessageBox.information(self, t("notice_title"), "Please select a notebook page first.")
+            return
+        if hasattr(self, "btn_view_cleaned") and self.btn_view_cleaned.isChecked():
+            self.btn_scan_region.setChecked(False)
+            self.lbl_status.setText("Turn off Cleaned preview before selecting a region to scan.")
             return
         if self._is_any_scan_running():
             self.btn_scan_region.setChecked(False)
@@ -3212,9 +3257,16 @@ class MainWindow(QMainWindow):
     def _on_region_ocr_error(self, err_msg: str):
         self._set_scanning_ui(False)
         self.btn_cancel_scan.setEnabled(True)
-        QMessageBox.warning(self, "Region Scan Error", f"Could not scan selected region:\n{err_msg}")
+        QMessageBox.warning(
+            self,
+            "Region Scan Error",
+            f"Could not scan selected region:\n{err_msg}\n\n{get_support_error_hint()}",
+        )
 
     def split_current_two_page_spread(self):
+        if self._is_any_scan_running():
+            self.lbl_status.setText("Cannot split pages while a scan is running — please wait or cancel it first.")
+            return
         if self.current_page_idx < 0 or self.current_page_idx >= len(self.pages):
             QMessageBox.information(self, t("notice_title"), "Please select an open two-page notebook photo first.")
             return
@@ -3281,7 +3333,7 @@ class MainWindow(QMainWindow):
             self.lbl_status.setText("📖 Split spread into Right Page → Left Page (Hebrew order) ✓")
             log.info(f"Split two-page spread '{pdata['filename']}' into Right and Left pages.")
         except Exception as e:
-            QMessageBox.critical(self, "Split Spread Error", f"Failed to split two-page spread:\n{e}")
+            QMessageBox.critical(self, "Split Spread Error", f"Failed to split two-page spread:\n{e}\n\n{get_support_error_hint()}")
 
     # =========================================================================
     # OCR Toggles, Language Switching & Whole-Notebook Replace
@@ -3400,6 +3452,12 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
 
+        try:
+            if hasattr(self, "learning_engine") and self.learning_engine is not None:
+                self.learning_engine.close()
+        except Exception:
+            pass
+
         log.info("Ohr HaKsav shutdown complete. Exiting.")
         event.accept()
 
@@ -3430,16 +3488,6 @@ class MainWindow(QMainWindow):
         )
         lnk_path = os.path.join(common_sm, "Ohr HaKsav.lnk")
 
-        try:
-            import winreg
-            with winreg.CreateKey(
-                winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\App Paths\OhrHaKsav.exe"
-            ) as key:
-                winreg.SetValueEx(key, "", 0, winreg.REG_SZ, exe_path)
-                winreg.SetValueEx(key, "Path", 0, winreg.REG_SZ, os.path.dirname(exe_path))
-        except Exception:
-            pass
-
         reply = QMessageBox.question(
             self,
             t("menu_help_repair_start_menu"),
@@ -3452,6 +3500,16 @@ class MainWindow(QMainWindow):
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
+
+        try:
+            import winreg
+            with winreg.CreateKey(
+                winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\App Paths\OhrHaKsav.exe"
+            ) as key:
+                winreg.SetValueEx(key, "", 0, winreg.REG_SZ, exe_path)
+                winreg.SetValueEx(key, "Path", 0, winreg.REG_SZ, os.path.dirname(exe_path))
+        except Exception:
+            pass
 
         import ctypes
         fd, ps_script = tempfile.mkstemp(suffix=".ps1", prefix="ohr_haksav_sm_")

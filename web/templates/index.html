@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Ohr HaKsav Online — Free browser-based Hebrew and English handwriting OCR, Torah proofreading studio, and BiDi Microsoft Word (.docx) exporter with in-memory privacy.">
+  <link rel="icon" href="/favicon.ico" type="image/x-icon">
   <title>Ohr HaKsav Online — אור הכתב · סטודיו אונליין</title>
   <script>
     (function () {
@@ -25,11 +27,14 @@
   </script>
   <style>
     :root {
+      color-scheme: light;
       --navy: #0f2942;
       --navy-deep: #091b2d;
       --navy-soft: #1a3d5c;
-      --gold: #b88628;
-      --gold-hover: #9e711f;
+      --accent: #0f2942;
+      --gold: #c9972e;
+      --gold-hover: #b58420;
+      --gold-text: #7c560d;
       --gold-light: #f9f2e3;
       --gold-border: #e7d19f;
       --slate-bg: #f4f6fa;
@@ -65,13 +70,16 @@
     }
 
     html[data-theme="dark"] {
+      color-scheme: dark;
       --navy: #1d4e78;
       --navy-deep: #081320;
       --navy-soft: #276294;
-      --gold: #d49e35;
-      --gold-hover: #bd8a28;
+      --accent: #93c5fd;
+      --gold: #d4a23a;
+      --gold-hover: #e0b24d;
+      --gold-text: #f3cf7a;
       --gold-light: #262013;
-      --gold-border: #5b451c;
+      --gold-border: #6d5321;
       --slate-bg: #0c1420;
       --card-bg: #131f2f;
       --surface-soft: #172538;
@@ -224,10 +232,10 @@
     .btn-primary { background: var(--navy); color: #ffffff; }
     .btn-primary:hover:not(:disabled) { background: var(--navy-soft); }
 
-    .btn-gold { background: var(--gold); color: #ffffff; }
-    .btn-gold:hover:not(:disabled) { background: var(--gold-hover); }
+    .btn-gold { background: var(--gold); color: #091b2d; }
+    .btn-gold:hover:not(:disabled) { background: var(--gold-hover); color: #091b2d; }
     .btn-gold.has-pending {
-      box-shadow: 0 0 0 3px rgba(184, 134, 40, 0.28);
+      box-shadow: 0 0 0 3px rgba(201, 151, 46, 0.34);
     }
 
     .btn-success { background: var(--success); color: #ffffff; }
@@ -302,7 +310,37 @@
       font-size: 0.86rem;
       color: var(--notice-text);
     }
-    .notice-bar a { color: var(--text-heading); font-weight: 700; text-decoration: underline; }
+    .notice-bar a { color: var(--gold-text); font-weight: 700; text-decoration: underline; }
+    .notice-toggle-btn {
+      display: none;
+      background: none;
+      border: 1px solid var(--gold-border);
+      color: var(--notice-text);
+      border-radius: 7px;
+      padding: 4px 10px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .terms-dedication-box {
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--gold-border);
+      background: var(--gold-light);
+      color: var(--text-main);
+      margin-bottom: 14px;
+    }
+    .terms-section-heading {
+      font-weight: 700;
+      color: var(--text-heading);
+      margin-bottom: 6px;
+    }
+    .topbar-win-cta { /* Shown on desktop; hidden on narrow mobile where duplicate link sits cleanly below */ }
+    .icon-svg { width: 16px; height: 16px; display: block; flex-shrink: 0; }
+    button:focus-visible, a:focus-visible, [role="button"]:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
 
     /* Panel */
     .panel {
@@ -1198,7 +1236,7 @@
     .rule-arrow {
       text-align: center;
       font-weight: 700;
-      color: var(--gold);
+      color: var(--gold-text);
       user-select: none;
     }
 
@@ -1338,6 +1376,21 @@
     }
 
     @media (max-width: 600px) {
+      .topbar { padding: 10px 12px 12px; }
+      .brand { gap: 10px; }
+      .brand-mark { width: 36px; height: 36px; }
+      .brand-title { font-size: 1.06rem; gap: 6px; }
+      .brand-sub { font-size: 0.78rem; }
+      .topbar-actions { width: 100%; justify-content: flex-start; gap: 6px; }
+      .topbar-actions .btn { min-height: 40px; padding: 6px 10px; }
+      .topbar-win-cta { display: none; }
+      .notice-bar { padding: 8px 11px; font-size: 0.8rem; gap: 6px; }
+      .notice-toggle-btn { display: inline-flex; align-items: center; }
+      .notice-bar.mobile-collapsed .notice-details { display: none; }
+      .camera-card { order: -1; min-width: 0; flex-direction: row; justify-content: space-between; padding: 12px 14px; }
+      .camera-card .btn { min-height: 44px; flex-shrink: 0; }
+      .scan-actions #scanBtn { width: 100%; min-height: 44px; font-size: 0.96rem; }
+      .btn-sm, .btn-xs { min-height: 40px; }
       .learn-col-headers { display: none; }
       .rule-pair-inputs { grid-template-columns: 24px 1fr; }
       .rule-arrow { display: none; }
@@ -1368,10 +1421,10 @@
       </div>
 
       <div class="topbar-actions">
-        <button type="button" id="uiLangToggleBtn" class="btn btn-nav btn-sm" title="Switch interface language">עברית</button>
-        <button type="button" id="themeToggleBtn" class="btn btn-nav btn-sm" title="Toggle Dark / Light Mode">🌙</button>
+        <button type="button" id="uiLangToggleBtn" class="btn btn-nav btn-sm" title="Switch interface language" aria-label="Switch interface language to Hebrew">עברית</button>
+        <button type="button" id="themeToggleBtn" class="btn btn-nav btn-sm" title="Toggle Dark / Light Mode" aria-label="Toggle Dark Mode" aria-pressed="false"></button>
         <a id="backToHubLink" href="{{ hub_url }}" data-base-href="{{ hub_url }}" class="btn btn-nav btn-sm" data-i18n="all_tools">← All Tools</a>
-        <a href="{{ windows_download_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-gold btn-sm">
+        <a href="{{ windows_download_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-gold btn-sm topbar-win-cta" data-i18n="download_windows_btn">
           Download Windows App (Offline) ↗
         </a>
       </div>
@@ -1379,14 +1432,20 @@
   </header>
 
   <main class="wrap">
-    <div class="notice-bar">
-      <span data-i18n-html="privacy_notice">
-        <strong>Privacy &amp; Speed:</strong> Notebook photos are processed in server RAM and discarded immediately after scanning — never saved on disk. Learned corrections are stored privately in your browser.
-      </span>
-      <span>
-        <span data-i18n="offline_prompt">Need 100% offline use or 50+ page batches?</span>
-        <a href="{{ windows_download_url }}" target="_blank" rel="noopener noreferrer" data-i18n="offline_link">Get the Windows Desktop App</a>
-      </span>
+    <div id="noticeBar" class="notice-bar mobile-collapsed">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%;">
+        <span data-i18n-html="privacy_notice_short"><strong>Privacy &amp; Speed:</strong> Processed in RAM, discarded right after scanning.</span>
+        <button type="button" id="noticeToggleBtn" class="notice-toggle-btn" aria-expanded="false" aria-controls="noticeDetails" data-i18n="details_btn">Details</button>
+      </div>
+      <div id="noticeDetails" class="notice-details" style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; width:100%;">
+        <span data-i18n-html="privacy_notice">
+          <strong>Privacy &amp; Speed:</strong> Notebook photos are processed in server RAM and discarded immediately after scanning — never saved on disk. Learned corrections are stored privately in your browser.
+        </span>
+        <span>
+          <span data-i18n="offline_prompt">Need 100% offline use or 50+ page batches?</span>
+          <a href="{{ windows_download_url }}" target="_blank" rel="noopener noreferrer" data-i18n="offline_link">Get the Windows Desktop App</a>
+        </span>
+      </div>
     </div>
 
     {% if not model_available %}
@@ -1421,21 +1480,22 @@
             <p class="panel-sub" data-i18n="step1_sub">Upload photos or PDFs (up to 20 pages per scan), rotate if sideways, and choose cleaning options.</p>
           </div>
           <button type="button" id="openRulesBtn" class="btn btn-ghost">
-            📚 <span id="rulesBtnLabel">My Learned Rules</span> (<span id="rulesCountBadge">0</span>)
+            <span aria-hidden="true">📚</span>
+            <span id="rulesBtnLabel">My Learned Rules</span><span>(<span id="rulesCountBadge">0</span>)</span>
           </button>
         </div>
 
         <div class="upload-row">
-          <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose notebook images or PDF files">
-            <div style="color:var(--text-heading);">
+          <div id="dropzone" class="dropzone" tabindex="0" role="button">
+            <div style="color:var(--text-heading);" aria-hidden="true">
               <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
                 <polyline points="17 8 12 3 7 8"></polyline>
                 <line x1="12" y1="3" x2="12" y2="15"></line>
               </svg>
             </div>
-            <p class="dropzone-main" data-i18n="drop_main"><strong>Drop notebook photos or PDFs here</strong> or click to browse</p>
-            <p class="dropzone-hint" data-i18n="drop_hint">Supports JPG, PNG, WebP, BMP, TIFF, and PDF (max 25 MB per file, 80 MB total)</p>
+            <p class="dropzone-main" data-i18n-html="drop_main"><strong>Drop notebook photos or PDFs here</strong> or click to browse</p>
+            <p class="dropzone-hint" data-i18n-html="drop_hint">Supports JPG, PNG, WebP, BMP, TIFF, and PDF (max 25 MB per file, 80 MB total)</p>
             <input id="fileInput" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.pdf" hidden>
           </div>
 
@@ -1451,10 +1511,10 @@
         <div class="options-grid">
           <label class="opt-check" style="gap:8px;" title="Auto-detects Hebrew & English together (skips English engine on pure-Hebrew pages for full speed); or force a single language">
             <span data-i18n="opt_lang">🌐 Language:</span>
-            <select id="optLanguage" class="styled-select">
-              <option value="he+en" selected>✨ Auto (Hebrew &amp; English)</option>
-              <option value="he">Force Hebrew Only</option>
-              <option value="en">Force English Only</option>
+            <select id="optLanguage" class="styled-select" aria-label="OCR Language">
+              <option value="he+en" selected data-i18n="opt_lang_auto">✨ Auto (Hebrew &amp; English)</option>
+              <option value="he" data-i18n="opt_lang_he">Force Hebrew Only</option>
+              <option value="en" data-i18n="opt_lang_en">Force English Only</option>
             </select>
           </label>
           <label class="opt-check" title="Removes binder holes, red margin line, and pale blue ruled lines">
@@ -1469,7 +1529,7 @@
             <input type="checkbox" id="optSpread">
             <span data-i18n="opt_spread">Split Two-Page Spread</span>
           </label>
-          <label class="opt-check" title="Uses beam search (beam=5) for higher accuracy; takes longer per page">
+          <label class="opt-check" title="Uses beam search (beam=10) for higher accuracy; takes longer per page">
             <input type="checkbox" id="optBeam">
             <span><span data-i18n="opt_beam">High-Accuracy Mode</span> <span class="opt-hint" data-i18n="opt_slower">(slower)</span></span>
           </label>
@@ -1609,20 +1669,20 @@
     </section>
 
     <div class="footer-note">
-      <div>Ohr HaKsav (אור הכתב) · Free for all Torah learners on condition of a small <em>chelek</em> in Torah gained through its use ·
-        <button type="button" id="openTermsBtn" style="background:none;border:none;color:var(--accent);font-weight:700;cursor:pointer;text-decoration:underline;padding:0;font-size:inherit;">📜 Terms &amp; Privacy</button> ·
+      <div dir="ltr">Ohr HaKsav (אור הכתב) · Free for all Torah learners on condition of a small <em>chelek</em> in Torah gained through its use ·
+        <button type="button" id="openTermsBtn" style="background:none;border:none;color:var(--accent);font-weight:700;cursor:pointer;text-decoration:underline;padding:0;font-size:inherit;" data-i18n="terms_btn">📜 Terms &amp; Privacy</button> ·
         Feedback &amp; bug reports: <a href="mailto:support@torahdesk.org?subject=Ohr%20HaKsav%20Online%20Support" style="color:var(--accent);font-weight:700;">support@torahdesk.org</a> (attaching a screenshot of any error is always helpful)
       </div>
-      <div dir="rtl" style="margin-top:4px;font-size:0.8rem;opacity:0.9;">ניתנת בחינם ללומדי תורה על מנת שלמפתח התוכנה יהיה חלק קטן בלימוד התורה הנעשה באמצעותה · למשוב ודיווח על תקלות: <a href="mailto:support@torahdesk.org?subject=Ohr%20HaKsav%20Online%20Support" style="color:var(--accent);font-weight:700;">support@torahdesk.org</a> (צירוף צילום מסך של השגיאה תמיד עוזר מאוד)</div>
+      <div dir="rtl" style="margin-top:4px;font-size:0.8rem;opacity:0.9;">ניתנת בחינם ללומדי תורה על מנת שלמפתח התוכנה יהיה חלק קטן בלימוד התורה הנעשה באמצעותה · למשוב ודיווח על תקלות: <a href="mailto:support@torahdesk.org?subject=%D7%AA%D7%95%D7%9B%D7%A0%D7%AA%20%D7%90%D7%95%D7%A8%20%D7%94%D7%9B%D7%AA%D7%91" style="color:var(--accent);font-weight:700;">support@torahdesk.org</a> (צירוף צילום מסך של השגיאה תמיד עוזר מאוד)</div>
     </div>
   </main>
 
   <!-- Learn Mistakes Confirmation Modal -->
   <div id="learnModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="learnModalTitle">
-    <div class="modal">
+    <div class="modal" dir="ltr">
       <div class="modal-head">
         <h3 id="learnModalTitle" class="modal-title">🎓 Save &amp; Learn Mistakes</h3>
-        <button type="button" id="closeLearnModal" class="btn btn-ghost btn-sm">✕</button>
+        <button type="button" id="closeLearnModal" class="btn btn-ghost btn-sm" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
         <p id="learnModalDesc" style="margin-top:0; font-size:0.89rem; color:var(--text-muted);"></p>
@@ -1657,10 +1717,10 @@
 
   <!-- Applied Auto-Fixes Inspector Modal -->
   <div id="appliedFixesModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="appliedFixesModalTitle">
-    <div class="modal" style="max-width:600px;">
+    <div class="modal" dir="ltr" style="max-width:600px;">
       <div class="modal-head">
         <h3 id="appliedFixesModalTitle" class="modal-title">✨ Applied Auto-Fixes on This Page</h3>
-        <button type="button" id="closeAppliedFixesModal" class="btn btn-ghost btn-sm">✕</button>
+        <button type="button" id="closeAppliedFixesModal" class="btn btn-ghost btn-sm" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
         <p style="margin-top:0; font-size:0.86rem; color:var(--text-muted);">
@@ -1678,44 +1738,44 @@
   <div id="rulesModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rulesModalTitle">
     <div class="modal" style="max-width:740px;">
       <div class="modal-head">
-        <h3 id="rulesModalTitle" class="modal-title">📚 My Learned Rules &amp; Scribe Profiles</h3>
-        <button type="button" id="closeRulesModal" class="btn btn-ghost btn-sm">✕</button>
+        <h3 id="rulesModalTitle" class="modal-title" data-i18n="rules_modal_title">📚 My Learned Rules &amp; Scribe Profiles</h3>
+        <button type="button" id="closeRulesModal" class="btn btn-ghost btn-sm" aria-label="Close" data-i18n-aria-label="close_label">✕</button>
       </div>
       <div class="modal-body">
         <div class="profile-bar">
-          <label for="profileSelect">✍ Scribe Profile:</label>
+          <label for="profileSelect" data-i18n="profile_select_lbl">✍ Scribe Profile:</label>
           <select id="profileSelect" class="styled-select" style="flex:1; min-width:150px;"></select>
-          <button type="button" id="newProfileBtn" class="btn btn-ghost btn-xs">+ New Profile</button>
-          <button type="button" id="deleteProfileBtn" class="btn btn-danger-soft btn-xs">Delete Profile</button>
+          <button type="button" id="newProfileBtn" class="btn btn-ghost btn-xs" data-i18n="new_profile_btn">+ New Profile</button>
+          <button type="button" id="deleteProfileBtn" class="btn btn-danger-soft btn-xs" data-i18n="delete_profile_btn">Delete Profile</button>
         </div>
 
-        <p style="margin-top:0; font-size:0.84rem; color:var(--text-muted);">
+        <p style="margin-top:0; font-size:0.84rem; color:var(--text-muted);" data-i18n-html="rules_modal_desc">
           Rules are saved locally per writer profile in your browser and sent alongside built-in Yeshiva abbreviations.
-          Export or import <code>.json</code> to share rules seamlessly with the Windows desktop app.
+          Export or import <code><bdi dir="ltr">.json</bdi></code> to share rules seamlessly with the Windows desktop app.
         </p>
 
         <div style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
-          <input type="text" id="newRuleRaw" dir="auto" placeholder="OCR misread (לדוגמה: קוס)" style="flex:1; min-width:140px; padding:7px 10px; border:1px solid var(--border-strong); border-radius:8px; background:var(--input-bg); color:var(--text-main);">
-          <input type="text" id="newRuleCorr" dir="auto" placeholder="Correct word (לדוגמה: תוס')" style="flex:1; min-width:140px; padding:7px 10px; border:1px solid var(--border-strong); border-radius:8px; background:var(--input-bg); color:var(--text-main);">
-          <button type="button" id="addManualRuleBtn" class="btn btn-primary btn-sm">+ Add Rule</button>
+          <input type="text" id="newRuleRaw" dir="auto" placeholder="OCR misread (לדוגמה: קוס)" data-i18n-placeholder="rule_raw_ph" style="flex:1; min-width:140px; padding:7px 10px; border:1px solid var(--border-strong); border-radius:8px; background:var(--input-bg); color:var(--text-main);">
+          <input type="text" id="newRuleCorr" dir="auto" placeholder="Correct word (לדוגמה: תוס')" data-i18n-placeholder="rule_corr_ph" style="flex:1; min-width:140px; padding:7px 10px; border:1px solid var(--border-strong); border-radius:8px; background:var(--input-bg); color:var(--text-main);">
+          <button type="button" id="addManualRuleBtn" class="btn btn-primary btn-sm" data-i18n="add_rule_btn">+ Add Rule</button>
         </div>
 
         <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px;">
-          <input type="text" id="rulesSearchInput" placeholder="Search rules..." style="flex:1; min-width:160px; padding:6px 10px; border:1px solid var(--border-strong); border-radius:8px; background:var(--input-bg); color:var(--text-main);">
-          <button type="button" id="exportRulesBtn" class="btn btn-ghost btn-sm">Export .json</button>
-          <button type="button" id="importRulesBtn" class="btn btn-ghost btn-sm">Import .json</button>
+          <input type="text" id="rulesSearchInput" placeholder="Search rules..." data-i18n-placeholder="rules_search_ph" style="flex:1; min-width:160px; padding:6px 10px; border:1px solid var(--border-strong); border-radius:8px; background:var(--input-bg); color:var(--text-main);">
+          <button type="button" id="exportRulesBtn" class="btn btn-ghost btn-sm" data-i18n-html="export_rules_btn">Export <bdi dir="ltr">.json</bdi></button>
+          <button type="button" id="importRulesBtn" class="btn btn-ghost btn-sm" data-i18n-html="import_rules_btn">Import <bdi dir="ltr">.json</bdi></button>
           <input type="file" id="importRulesInput" accept=".json" hidden>
-          <button type="button" id="clearAllRulesBtn" class="btn btn-danger-soft btn-sm">Clear All</button>
+          <button type="button" id="clearAllRulesBtn" class="btn btn-danger-soft btn-sm" data-i18n="clear_rules_btn">Clear All</button>
         </div>
 
         <div style="max-height:300px; overflow-y:auto; border:1px solid var(--border); border-radius:9px;">
           <table class="rules-table">
             <thead>
               <tr>
-                <th>OCR Read</th>
-                <th>Correction</th>
-                <th style="width:80px;">Active</th>
-                <th style="width:74px;">Action</th>
+                <th data-i18n="col_ocr_read">OCR Read</th>
+                <th data-i18n="col_correction">Correction</th>
+                <th style="width:80px;" data-i18n="col_active">Active</th>
+                <th style="width:74px;" data-i18n="col_action">Action</th>
               </tr>
             </thead>
             <tbody id="rulesTableBody"></tbody>
@@ -1723,17 +1783,17 @@
         </div>
       </div>
       <div class="modal-foot">
-        <button type="button" id="doneRulesBtn" class="btn btn-primary">Done</button>
+        <button type="button" id="doneRulesBtn" class="btn btn-primary" data-i18n="done_btn">Done</button>
       </div>
     </div>
   </div>
 
   <!-- Export to Word Modal -->
   <div id="exportModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="exportModalTitle">
-    <div class="modal" style="max-width:520px;">
+    <div class="modal" dir="ltr" style="max-width:520px;">
       <div class="modal-head">
-        <h3 id="exportModalTitle" class="modal-title">📝 Export to Microsoft Word (.docx)</h3>
-        <button type="button" id="closeExportModal" class="btn btn-ghost btn-sm">✕</button>
+        <h3 id="exportModalTitle" class="modal-title">📝 Export to Microsoft Word (<bdi dir="ltr">.docx</bdi>)</h3>
+        <button type="button" id="closeExportModal" class="btn btn-ghost btn-sm" aria-label="Close" data-i18n-aria-label="close_label">✕</button>
       </div>
       <div class="modal-body">
         <div class="field">
@@ -1785,37 +1845,37 @@
   <div id="termsModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="termsModalTitle">
     <div class="modal" style="max-width:600px;">
       <div class="modal-head">
-        <h3 id="termsModalTitle" class="modal-title">📜 Terms of Use, Privacy &amp; Chelek b'Torah</h3>
-        <button type="button" id="closeTermsModal" class="btn btn-ghost btn-sm">✕</button>
+        <h3 id="termsModalTitle" class="modal-title" data-i18n="terms_modal_title">📜 Terms of Use, Privacy &amp; Chelek b'Torah</h3>
+        <button type="button" id="closeTermsModal" class="btn btn-ghost btn-sm" aria-label="Close" data-i18n-aria-label="close_label">✕</button>
       </div>
-      <div class="modal-body" style="line-height:1.6; font-size:0.92rem;">
-        <div style="padding:12px 14px; border-radius:10px; border:1px solid var(--border); background:var(--surface-toolbar); margin-bottom:14px;">
-          <div style="font-weight:700; color:var(--navy); margin-bottom:6px;">Free Use &amp; Spiritual Dedication (Chelek b'Torah)</div>
-          <p style="margin:0 0 10px 0;">
+      <div class="modal-body" style="line-height:1.6; font-size:0.92rem; color:var(--text-main);">
+        <div class="terms-dedication-box">
+          <div class="terms-section-heading" data-i18n="terms_ded_title">Free Use &amp; Spiritual Dedication (Chelek b'Torah)</div>
+          <p style="margin:0 0 10px 0;" dir="ltr">
             <strong>Ohr HaKsav</strong> is provided <strong>100% free of charge</strong> for personal, educational, and communal use and redistribution, on the condition and heartfelt request of the developer that he merit a small share (<em>chelek</em>) in the Torah learning, <em>chiddushim</em>, and <em>mitzvos</em> enhanced through the use of this software.
           </p>
-          <p dir="rtl" style="margin:0; font-size:0.95rem; color:var(--navy);">
+          <p dir="rtl" style="margin:0; font-size:0.95rem; color:var(--text-heading);">
             <strong>תנאי שימוש וזכות בתורה:</strong> תוכנת <strong>אור הכתב</strong> ניתנת לשימוש והפצה בחינם לכל לומדי התורה, על מנת ולתנאי שלמפתח התוכנה יהיה חלק קטן וזכות בכל לימוד התורה, החידושים והשיעורים הנכתבים והנערכים באמצעותה.
           </p>
         </div>
 
-        <div style="font-weight:700; color:var(--navy); margin-bottom:4px;">Privacy Notice</div>
-        <p style="margin:0 0 12px 0;">
+        <div class="terms-section-heading" data-i18n="terms_privacy_title">Privacy Notice</div>
+        <p style="margin:0 0 12px 0;" data-i18n="terms_privacy_body">
           Uploaded notebook photos and PDFs are processed strictly in memory for OCR transcription and immediately discarded when your scan finishes. Notes are never stored, sold, or used to train external AI models. Learned correction rules and scribe profiles stay locally inside your own browser. For 100% offline use with zero network transfer, use the Windows Desktop App.
         </p>
 
-        <div style="font-weight:700; color:var(--navy); margin-bottom:4px;">Proofreading Disclaimer ("As-Is") &amp; License</div>
-        <p style="margin:0 0 12px 0;">
+        <div class="terms-section-heading" data-i18n="terms_disclaimer_title">Proofreading Disclaimer ("As-Is") &amp; License</div>
+        <p style="margin:0 0 12px 0;" data-i18n-html="terms_disclaimer_body">
           Ohr HaKsav is provided <strong>"AS IS"</strong> under the MIT License as a handwriting transcription and proofreading aid. Please review all transcribed <em>Divrei Torah</em> and citations before publishing or relying on them.
         </p>
 
-        <div style="font-weight:700; color:var(--navy); margin-bottom:4px;">Feedback &amp; Bug Reports</div>
-        <p style="margin:0;">
+        <div class="terms-section-heading" data-i18n="terms_support_title">Feedback &amp; Bug Reports</div>
+        <p style="margin:0;" data-i18n-html="terms_support_body">
           Questions, suggestions, or bug reports: email <a href="mailto:support@torahdesk.org?subject=Ohr%20HaKsav%20Support" style="color:var(--accent);font-weight:700;">support@torahdesk.org</a>. Attaching a screenshot of any error is always helpful!
         </p>
       </div>
       <div class="modal-foot">
-        <button type="button" id="okTermsBtn" class="btn btn-primary">Close</button>
+        <button type="button" id="okTermsBtn" class="btn btn-primary" data-i18n="close_label">Close</button>
       </div>
     </div>
   </div>
@@ -1842,15 +1902,22 @@
         en: {
           brand_sub: "Hebrew handwriting transcription, proofreading & Word export in your browser",
           all_tools: "← All Tools",
+          download_windows_btn: "Download Windows App (Offline) ↗",
+          privacy_notice_short: "<strong>Privacy &amp; Speed:</strong> Processed in RAM, discarded right after scanning.",
+          details_btn: "Details",
           privacy_notice: "<strong>Privacy &amp; Speed:</strong> Notebook photos are processed in server RAM and discarded immediately after scanning — never saved on disk. Learned corrections are stored privately in your browser.",
           offline_prompt: "Need 100% offline use or 50+ page batches?",
           offline_link: "Get the Windows Desktop App",
           step1_title: "1. Attach Notebook Pages",
           step1_sub: "Upload photos or PDFs (up to 20 pages per scan), rotate if sideways, and choose cleaning options.",
-          drop_hint: "Supports JPG, PNG, WebP, BMP, TIFF, and PDF (max 25 MB per file, 80 MB total)",
+          drop_main: "<strong>Drop notebook photos or PDFs here</strong> or click to browse",
+          drop_hint: "Supports <bdi dir=\"ltr\">.jpg</bdi>, <bdi dir=\"ltr\">.png</bdi>, <bdi dir=\"ltr\">.webp</bdi>, <bdi dir=\"ltr\">.bmp</bdi>, <bdi dir=\"ltr\">.tif</bdi>, <bdi dir=\"ltr\">.tiff</bdi>, and <bdi dir=\"ltr\">.pdf</bdi> (max 25 MB per file, 80 MB total)",
           camera_hint: "On a phone or tablet?",
           take_photo: "📷 Take Photo",
           opt_lang: "🌐 OCR Language:",
+          opt_lang_auto: "✨ Auto (Hebrew & English)",
+          opt_lang_he: "Force Hebrew Only",
+          opt_lang_en: "Force English Only",
           opt_looseleaf: "Looseleaf Paper Cleaner",
           opt_shadows: "Shadow & Lighting Cleaner",
           opt_spread: "Split Two-Page Spread",
@@ -1869,20 +1936,54 @@
           copy_page: "📋 Copy",
           copy_all: "📋 Copy All",
           learn_as_rule: "Learn as rule",
-          editor_tip: "Dashed amber boxes mark uncertain lines · Press F8 to cycle · Ctrl+F to Find & Replace."
+          editor_tip: "Dashed amber boxes mark uncertain lines · Press F8 to cycle · Ctrl+F to Find & Replace.",
+          terms_btn: "📜 Terms & Privacy",
+          close_label: "Close",
+          done_btn: "Done",
+          rules_modal_title: "📚 My Learned Rules & Scribe Profiles",
+          profile_select_lbl: "✍ Scribe Profile:",
+          new_profile_btn: "+ New Profile",
+          delete_profile_btn: "Delete Profile",
+          rules_modal_desc: "Rules are saved locally per writer profile in your browser and sent alongside built-in Yeshiva abbreviations. Export or import <code><bdi dir=\"ltr\">.json</bdi></code> to share rules seamlessly with the Windows desktop app.",
+          rule_raw_ph: "OCR misread (e.g. קוס)",
+          rule_corr_ph: "Correct word (e.g. תוס')",
+          add_rule_btn: "+ Add Rule",
+          rules_search_ph: "Search rules...",
+          export_rules_btn: "Export <bdi dir=\"ltr\">.json</bdi>",
+          import_rules_btn: "Import <bdi dir=\"ltr\">.json</bdi>",
+          clear_rules_btn: "Clear All",
+          col_ocr_read: "OCR Read",
+          col_correction: "Correction",
+          col_active: "Active",
+          col_action: "Action",
+          terms_modal_title: "📜 Terms of Use, Privacy & Chelek b'Torah",
+          terms_ded_title: "Free Use & Spiritual Dedication (Chelek b'Torah)",
+          terms_privacy_title: "Privacy Notice",
+          terms_privacy_body: "Uploaded notebook photos and PDFs are processed strictly in memory for OCR transcription and immediately discarded when your scan finishes. Notes are never stored, sold, or used to train external AI models. Learned correction rules and scribe profiles stay locally inside your own browser. For 100% offline use with zero network transfer, use the Windows Desktop App.",
+          terms_disclaimer_title: "Proofreading Disclaimer (\"As-Is\") & License",
+          terms_disclaimer_body: "Ohr HaKsav is provided <strong>\"AS IS\"</strong> under the MIT License as a handwriting transcription and proofreading aid. Please review all transcribed <em>Divrei Torah</em> and citations before publishing or relying on them.",
+          terms_support_title: "Feedback & Bug Reports",
+          terms_support_body: "Questions, suggestions, or bug reports: email <a href=\"mailto:support@torahdesk.org?subject=Ohr%20HaKsav%20Support\" style=\"color:var(--accent);font-weight:700;\">support@torahdesk.org</a>. Attaching a screenshot of any error is always helpful!"
         },
         he: {
           brand_sub: "תמלול כתב יד עברי, הגהה וייצוא לוורד ישירות בדפדפן",
-          all_tools: "כל הכלים ←",
+          all_tools: "→ כל הכלים",
+          download_windows_btn: "הורדת תוכנת Windows (אופליין) ↗",
+          privacy_notice_short: "<strong>פרטיות ומהירות:</strong> מעובד בזיכרון השרת ונמחק מיד לאחר הסריקה.",
+          details_btn: "פרטים",
           privacy_notice: "<strong>פרטיות ומהירות:</strong> תמונות המחברת מעובדות בזיכרון השרת ונמחקות מיד לאחר הסריקה — לעולם אינן נשמרות בדיסק. כללי התיקון שנלמדו נשמרים באופן פרטי בדפדפן שלכם.",
           offline_prompt: "צריכים עבודה אופליין מלאה או סריקת 50+ עמודים?",
           offline_link: "הורדת תוכנת Windows",
           step1_title: "1. צירוף דפי מחברת",
           step1_sub: "העלו תמונות או קבצי PDF (עד 20 עמודים לסריקה), סובבו בעת הצורך ובחרו אפשרויות ניקוי.",
-          drop_hint: "תומך ב-JPG, PNG, WebP, BMP, TIFF ו-PDF (עד 25MB לקובץ, 80MB סה\"כ)",
+          drop_main: "<strong>גררו לכאן תמונות מחברת או קבצי <bdi dir=\"ltr\">.pdf</bdi></strong> או לחצו לבחירה",
+          drop_hint: "תומך ב-<bdi dir=\"ltr\">.jpg</bdi>, <bdi dir=\"ltr\">.png</bdi>, <bdi dir=\"ltr\">.webp</bdi>, <bdi dir=\"ltr\">.bmp</bdi>, <bdi dir=\"ltr\">.tif</bdi>, <bdi dir=\"ltr\">.tiff</bdi> ו-<bdi dir=\"ltr\">.pdf</bdi> (עד 25MB לקובץ, 80MB סה\"כ)",
           camera_hint: "בטלפון או בטאבלט?",
           take_photo: "📷 צלם דף",
           opt_lang: "🌐 שפת סריקה:",
+          opt_lang_auto: "✨ אוטומטי (עברית ואנגלית)",
+          opt_lang_he: "עברית בלבד",
+          opt_lang_en: "אנגלית בלבד",
           opt_looseleaf: "ניקוי דף שורות וחורי קלסר",
           opt_shadows: "ניקוי צללים ותאורה",
           opt_spread: "פיצול כפולת עמודים (ימין-שמאל)",
@@ -1895,13 +1996,40 @@
           rules_short: "כללים",
           step2_title: "2. הגהה, לימוד כתב יד וייצוא",
           step2_sub: "לחצו על שורה בתמונה (או F8 לשורות לא ודאיות) כדי לקפוץ ישירות לשורה בעורך.",
-          export_docx: "📝 ייצוא ל-Word (.docx)",
+          export_docx: "📝 ייצוא ל-Word (<bdi dir=\"ltr\">.docx</bdi>)",
           orig_page: "דף מקורי",
           show_boxes: "מסגרות",
           copy_page: "📋 העתק עמוד",
           copy_all: "📋 העתק הכל",
           learn_as_rule: "למד ככלל קבוע",
-          editor_tip: "מסגרות כתומות מקווקוות מסמנות שורות לבדיקה · F8 לדילוג · Ctrl+F לחיפוש והחלפה."
+          editor_tip: "מסגרות כתומות מקווקוות מסמנות שורות לבדיקה · F8 לדילוג · Ctrl+F לחיפוש והחלפה.",
+          terms_btn: "📜 תנאי שימוש ופרטיות",
+          close_label: "סגור",
+          done_btn: "סיום",
+          rules_modal_title: "📚 הכללים שלמדתי ופרופילי כתב יד",
+          profile_select_lbl: "✍ פרופיל כותב:",
+          new_profile_btn: "+ פרופיל חדש",
+          delete_profile_btn: "מחק פרופיל",
+          rules_modal_desc: "הכללים נשמרים באופן מקומי בדפדפן עבור כל פרופיל ונשלחים יחד עם ראשי התיבות המובנים. ניתן לייצא או לייבא קובץ <code><bdi dir=\"ltr\">.json</bdi></code> לשיתוף מול תוכנת Windows.",
+          rule_raw_ph: "טעות זיהוי (לדוגמה: קוס)",
+          rule_corr_ph: "תיקון נכון (לדוגמה: תוס')",
+          add_rule_btn: "+ הוסף כלל",
+          rules_search_ph: "חיפוש בכללים...",
+          export_rules_btn: "ייצוא <bdi dir=\"ltr\">.json</bdi>",
+          import_rules_btn: "ייבוא <bdi dir=\"ltr\">.json</bdi>",
+          clear_rules_btn: "נקה הכל",
+          col_ocr_read: "זיהוי OCR",
+          col_correction: "תיקון",
+          col_active: "פעיל",
+          col_action: "פעולה",
+          terms_modal_title: "📜 תנאי שימוש, פרטיות וזכות בתורה",
+          terms_ded_title: "שימוש חופשי וזכות בתורה (חלק בתורה)",
+          terms_privacy_title: "הודעת פרטיות",
+          terms_privacy_body: "תמונות המחברת וקבצי PDF מעובדים בזיכרון השרת בלבד לצורך פענוח ונמחקים מיד עם סיום הסריקה. הדפים אינם נשמרים, אינם נמכרים ואינם משמשים לאימון מודלים חיצוניים. כללי התיקון ופרופילי הכתב נשמרים מקומית בדפדפן שלכם. לעבודה אופליין מלאה ללא שום תעבורת רשת השתמשו בתוכנת Windows.",
+          terms_disclaimer_title: "הבהרת הגהה ורישיון",
+          terms_disclaimer_body: "תוכנת אור הכתב מסופקת <strong>כמות שהיא (AS IS)</strong> תחת רישיון MIT ככלי עזר לתמלול והגהה. אנא עברו על כל דברי התורה וההפניות לפני פרסום או הסתמכות.",
+          terms_support_title: "משוב ודיווח על תקלות",
+          terms_support_body: "לשאלות, הצעות או דיווח על שגיאות: שלחו מייל אל <a href=\"mailto:support@torahdesk.org?subject=%D7%AA%D7%95%D7%9B%D7%A0%D7%AA%20%D7%90%D7%95%D7%A8%20%D7%94%D7%9B%D7%AA%D7%91\" style=\"color:var(--accent);font-weight:700;\">support@torahdesk.org</a>. צירוף צילום מסך של השגיאה תמיד עוזר מאוד!"
         }
       };
 
@@ -2088,10 +2216,36 @@
         } catch (_) {}
       }
 
+      const SUN_ICON_SVG = '<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path></svg>';
+      const MOON_ICON_SVG = '<svg class="icon-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path></svg>';
+
+      const noticeBar = document.getElementById("noticeBar");
+      const noticeToggleBtn = document.getElementById("noticeToggleBtn");
+      if (noticeBar && noticeToggleBtn) {
+        noticeToggleBtn.addEventListener("click", function () {
+          const collapsed = noticeBar.classList.toggle("mobile-collapsed");
+          noticeToggleBtn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+        });
+      }
+
+      function syncUrlQueryParams() {
+        try {
+          const url = new URL(window.location.href);
+          url.searchParams.set("lang", uiLang);
+          url.searchParams.set("theme", document.documentElement.dataset.theme === "dark" ? "dark" : "light");
+          window.history.replaceState(null, "", url.toString());
+        } catch (_) {}
+      }
+
       function syncThemeButton() {
         const isDark = document.documentElement.dataset.theme === "dark";
-        themeToggleBtn.textContent = isDark ? "☀" : "🌙";
-        themeToggleBtn.title = isDark ? "Switch to Light Mode" : "Switch to Dark Mode";
+        themeToggleBtn.innerHTML = isDark ? SUN_ICON_SVG : MOON_ICON_SVG;
+        const label = isDark
+          ? (uiLang === "he" ? "מעבר למצב בהיר" : "Switch to Light Mode")
+          : (uiLang === "he" ? "מעבר למצב כהה" : "Switch to Dark Mode");
+        themeToggleBtn.title = label;
+        themeToggleBtn.setAttribute("aria-label", label);
+        themeToggleBtn.setAttribute("aria-pressed", isDark ? "true" : "false");
       }
 
       themeToggleBtn.addEventListener("click", function () {
@@ -2104,6 +2258,7 @@
         try { localStorage.setItem(THEME_STORAGE_KEY, nextDark ? "dark" : "light"); } catch (_) {}
         syncThemeButton();
         syncBackToHubLink();
+        syncUrlQueryParams();
       });
       syncThemeButton();
 
@@ -2115,6 +2270,10 @@
         document.documentElement.dir = uiLang === "he" ? "rtl" : "ltr";
         document.documentElement.dataset.uiLang = uiLang;
         uiLangToggleBtn.textContent = uiLang === "he" ? "EN" : "עברית";
+        uiLangToggleBtn.setAttribute(
+          "aria-label",
+          uiLang === "he" ? "Switch interface language to English" : "החלף שפת ממשק לעברית"
+        );
         document.querySelectorAll("[data-i18n]").forEach(function (el) {
           const key = el.getAttribute("data-i18n");
           if (dict[key]) {
@@ -2127,8 +2286,22 @@
             el.innerHTML = dict[key];
           }
         });
+        document.querySelectorAll("[data-i18n-placeholder]").forEach(function (el) {
+          const key = el.getAttribute("data-i18n-placeholder");
+          if (dict[key]) {
+            el.setAttribute("placeholder", dict[key]);
+          }
+        });
+        document.querySelectorAll("[data-i18n-aria-label]").forEach(function (el) {
+          const key = el.getAttribute("data-i18n-aria-label");
+          if (dict[key]) {
+            el.setAttribute("aria-label", dict[key]);
+          }
+        });
         try { localStorage.setItem(UI_LANG_STORAGE_KEY, uiLang); } catch (_) {}
+        syncThemeButton();
         syncBackToHubLink();
+        syncUrlQueryParams();
         updateUploadSummaryBar();
         updateRulesBadge();
         applyEditorDirection(scannedPages[activePageIdx] ? scannedPages[activePageIdx].language_mode : optLanguage.value);
@@ -2215,7 +2388,12 @@
         return fallback;
       }
 
-      // Named Scribe Profiles in localStorage (with seamless migration from v1)
+      // Named Scribe Profiles in localStorage (prototype-pollution hardened, seamless v1 migration)
+      const FORBIDDEN_PROFILE_KEYS = new Set(["__proto__", "constructor", "prototype", "toString", "valueOf"]);
+      function isSafeProfileName(name) {
+        return typeof name === "string" && name.length > 0 && !FORBIDDEN_PROFILE_KEYS.has(name);
+      }
+
       function loadProfilesStore() {
         let store = null;
         try {
@@ -2223,7 +2401,12 @@
           if (raw) {
             const parsed = JSON.parse(raw);
             if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-              store = parsed;
+              store = Object.create(null);
+              Object.keys(parsed).forEach(function (k) {
+                if (isSafeProfileName(k) && Array.isArray(parsed[k])) {
+                  store[k] = parsed[k];
+                }
+              });
             }
           }
         } catch (_) {}
@@ -2237,11 +2420,11 @@
               if (Array.isArray(p)) legacy = p;
             }
           } catch (_) {}
-          store = {};
+          store = Object.create(null);
           store[DEFAULT_PROFILE] = legacy;
           saveProfilesStore(store);
         }
-        if (!Array.isArray(store[DEFAULT_PROFILE])) {
+        if (!Object.prototype.hasOwnProperty.call(store, DEFAULT_PROFILE) || !Array.isArray(store[DEFAULT_PROFILE])) {
           store[DEFAULT_PROFILE] = [];
         }
         return store;
@@ -2250,7 +2433,7 @@
       function saveProfilesStore(store) {
         try {
           localStorage.setItem(PROFILES_STORAGE_KEY, JSON.stringify(store));
-          if (Array.isArray(store[DEFAULT_PROFILE])) {
+          if (Object.prototype.hasOwnProperty.call(store, DEFAULT_PROFILE) && Array.isArray(store[DEFAULT_PROFILE])) {
             localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(store[DEFAULT_PROFILE]));
           }
         } catch (_) {
@@ -2262,14 +2445,17 @@
         const store = loadProfilesStore();
         try {
           const saved = localStorage.getItem(ACTIVE_PROFILE_KEY);
-          if (saved && Array.isArray(store[saved])) return saved;
+          if (isSafeProfileName(saved) && Object.prototype.hasOwnProperty.call(store, saved) && Array.isArray(store[saved])) {
+            return saved;
+          }
         } catch (_) {}
         return DEFAULT_PROFILE;
       }
 
       function setActiveProfileName(name) {
+        if (!isSafeProfileName(name)) return;
         const store = loadProfilesStore();
-        if (!Array.isArray(store[name])) return;
+        if (!Object.prototype.hasOwnProperty.call(store, name) || !Array.isArray(store[name])) return;
         try { localStorage.setItem(ACTIVE_PROFILE_KEY, name); } catch (_) {}
         updateRulesBadge();
       }
@@ -2277,7 +2463,7 @@
       function loadUserRules() {
         const store = loadProfilesStore();
         const active = getActiveProfileName();
-        return Array.isArray(store[active]) ? store[active] : [];
+        return Object.prototype.hasOwnProperty.call(store, active) && Array.isArray(store[active]) ? store[active] : [];
       }
 
       function saveUserRules(rules) {
@@ -3059,8 +3245,10 @@
           editorTextarea.value = editorTextarea.value ? (editorTextarea.value + "\n" + txt) : txt;
           page.text = editorTextarea.value;
           if (lastRegionResult && Array.isArray(lastRegionResult.lines) && lastRegionResult.lines.length) {
-            lastRegionResult.lines.forEach(function (ln) {
-              page.lines.push(Object.assign({}, ln, { index: page.lines.length, text: txt }));
+            const splitLines = txt.split("\n");
+            lastRegionResult.lines.forEach(function (ln, idx) {
+              const lineTxt = splitLines.length === lastRegionResult.lines.length ? splitLines[idx] : (ln.text || txt);
+              page.lines.push(Object.assign({}, ln, { index: page.lines.length, text: lineTxt }));
             });
           }
           renderOverlayBoxes();
@@ -3487,7 +3675,27 @@
         );
       });
 
-      // Global Keyboard Shortcuts (F8, Ctrl+F, Ctrl+H, Escape)
+      // Global Keyboard Shortcuts (F8, Ctrl+F, Ctrl+H, Escape) & Modal Focus Management
+      let lastFocusedBeforeModal = null;
+      function openModalWithFocus(backdrop) {
+        if (!backdrop) return;
+        lastFocusedBeforeModal = document.activeElement;
+        backdrop.classList.remove("hidden");
+        const focusable = backdrop.querySelector("button, [href], input:not([type='hidden']), select, textarea, [tabindex]:not([tabindex='-1'])");
+        if (focusable && typeof focusable.focus === "function") {
+          setTimeout(function () { focusable.focus(); }, 0);
+        }
+      }
+      function hideModalAndRestoreFocus(backdrop) {
+        if (!backdrop) return;
+        backdrop.classList.add("hidden");
+        if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === "function") {
+          const prev = lastFocusedBeforeModal;
+          lastFocusedBeforeModal = null;
+          setTimeout(function () { prev.focus(); }, 0);
+        }
+      }
+
       function isAnyModalOpen() {
         return !learnModalBackdrop.classList.contains("hidden") ||
           !rulesModalBackdrop.classList.contains("hidden") ||
@@ -3502,6 +3710,11 @@
         exportModalBackdrop.classList.add("hidden");
         appliedFixesModalBackdrop.classList.add("hidden");
         if (termsModalBackdrop) termsModalBackdrop.classList.add("hidden");
+        if (lastFocusedBeforeModal && typeof lastFocusedBeforeModal.focus === "function") {
+          const prev = lastFocusedBeforeModal;
+          lastFocusedBeforeModal = null;
+          setTimeout(function () { prev.focus(); }, 0);
+        }
       }
 
       document.addEventListener("keydown", function (e) {
@@ -3552,17 +3765,17 @@
 
       if (openTermsBtn && termsModalBackdrop) {
         openTermsBtn.addEventListener("click", function () {
-          termsModalBackdrop.classList.remove("hidden");
+          openModalWithFocus(termsModalBackdrop);
         });
       }
       if (closeTermsModal && termsModalBackdrop) {
         closeTermsModal.addEventListener("click", function () {
-          termsModalBackdrop.classList.add("hidden");
+          hideModalAndRestoreFocus(termsModalBackdrop);
         });
       }
       if (okTermsBtn && termsModalBackdrop) {
         okTermsBtn.addEventListener("click", function () {
-          termsModalBackdrop.classList.add("hidden");
+          hideModalAndRestoreFocus(termsModalBackdrop);
         });
       }
 
@@ -3578,6 +3791,13 @@
       // Scan via NDJSON streaming
       scanBtn.addEventListener("click", async function () {
         if (isScanning || queue.length === 0) return;
+
+        if (getEditedPages().length > 0) {
+          const confirmMsg = uiLang === "he"
+            ? "יש לכם עריכות שלא נשמרו בעמודים שנסרקו. סריקה מחדש תמחק אותן. להמשיך?"
+            : "You have unsaved edits on your scanned pages. Re-scanning will replace them. Continue?";
+          if (!window.confirm(confirmMsg)) return;
+        }
 
         isScanning = true;
         scanAbortController = new AbortController();
@@ -3688,10 +3908,21 @@
             buffer = lines.pop() || "";
             for (const line of lines) {
               const trimmed = line.trim();
-              if (trimmed) handleEvent(JSON.parse(trimmed));
+              if (!trimmed) continue;
+              let ev = null;
+              try {
+                ev = JSON.parse(trimmed);
+              } catch (_) {
+                continue;
+              }
+              handleEvent(ev);
             }
           }
-          if (buffer.trim()) handleEvent(JSON.parse(buffer.trim()));
+          if (buffer.trim()) {
+            try {
+              handleEvent(JSON.parse(buffer.trim()));
+            } catch (_) {}
+          }
           if (!gotDone && scannedPages.length === 0) {
             throw new Error("Connection closed before scan completed.");
           }
@@ -3740,7 +3971,7 @@
         const pg = scannedPages[activePageIdx];
         if (!pg) return;
         renderAppliedFixesList();
-        appliedFixesModalBackdrop.classList.remove("hidden");
+        openModalWithFocus(appliedFixesModalBackdrop);
       }
 
       function renderAppliedFixesList() {
@@ -3814,7 +4045,7 @@
               } else {
                 // Preserve user's manual edits while cleanly reverting this specific token
                 const tokRe = new RegExp(
-                  "(?<![\\u0590-\\u05FFA-Za-z0-9'\"])" + escapeRegExp(item.corr) + "(?![\\u0590-\\u05FFA-Za-z0-9'\"])",
+                  "(?<![\\u0590-\\u05FFA-Za-z0-9'\"\\u05F3\\u05F4])" + escapeRegExp(item.corr) + "(?![\\u0590-\\u05FFA-Za-z0-9'\"\\u05F3\\u05F4])",
                   "g"
                 );
                 pg.text = (pg.text || "").replace(tokRe, item.raw);
@@ -3843,8 +4074,8 @@
         });
       }
 
-      closeAppliedFixesModal.addEventListener("click", function () { appliedFixesModalBackdrop.classList.add("hidden"); });
-      doneAppliedFixesBtn.addEventListener("click", function () { appliedFixesModalBackdrop.classList.add("hidden"); });
+      closeAppliedFixesModal.addEventListener("click", function () { hideModalAndRestoreFocus(appliedFixesModalBackdrop); });
+      doneAppliedFixesBtn.addEventListener("click", function () { hideModalAndRestoreFocus(appliedFixesModalBackdrop); });
 
       // Save & Learn Mistakes Modal (Multi-page extraction + inline editing + Re-apply)
       function updateLearnSelectedSummary() {
@@ -3883,6 +4114,7 @@
                   corrected_text: entry.pg.text || ""
                 })
               });
+              if (!res.ok) throw new Error("Failed to extract rules (" + res.status + ")");
               const data = await res.json();
               return {
                 pageIdx: entry.idx,
@@ -3991,7 +4223,7 @@
             });
             updateLearnSelectedSummary();
           }
-          learnModalBackdrop.classList.remove("hidden");
+          openModalWithFocus(learnModalBackdrop);
         } catch (_) {
           showToast("Failed to extract rules from edits.");
         } finally {
@@ -3999,7 +4231,7 @@
         }
       });
 
-      function closeLearn() { learnModalBackdrop.classList.add("hidden"); }
+      function closeLearn() { hideModalAndRestoreFocus(learnModalBackdrop); }
       closeLearnModal.addEventListener("click", closeLearn);
       cancelLearnBtn.addEventListener("click", closeLearn);
       learnManageBtn.addEventListener("click", function () {
@@ -4049,21 +4281,30 @@
             });
 
             if (otherPagesPayload.length > 0) {
-              const data = await reapplyRulesToPages(otherPagesPayload, optLanguage.value);
-              (data.pages || []).forEach(function (resPg) {
-                const pg = scannedPages[resPg.page_index];
-                if (!pg) return;
-                const wasEdited = isPageEdited(pg);
-                if (resPg.changed) {
-                  pg.text = resPg.text;
-                  if (!wasEdited) pg.initialText = resPg.text;
-                  updatedOtherCount++;
-                }
-                if (Array.isArray(resPg.applied)) {
-                  pg.appliedFixes = resPg.applied;
-                  pg.corrections_applied = resPg.corrections_applied || resPg.applied.length;
-                }
+              const byLang = new Map();
+              otherPagesPayload.forEach(function (item) {
+                const pg = scannedPages[item.page_index];
+                const lg = (pg && pg.language_mode) || (optLanguage ? optLanguage.value : "he");
+                if (!byLang.has(lg)) byLang.set(lg, []);
+                byLang.get(lg).push(item);
               });
+              for (const [lg, batch] of byLang.entries()) {
+                const data = await reapplyRulesToPages(batch, lg);
+                (data.pages || []).forEach(function (resPg) {
+                  const pg = scannedPages[resPg.page_index];
+                  if (!pg) return;
+                  const wasEdited = isPageEdited(pg);
+                  if (resPg.changed) {
+                    pg.text = resPg.text;
+                    if (!wasEdited) pg.initialText = resPg.text;
+                    updatedOtherCount++;
+                  }
+                  if (Array.isArray(resPg.applied)) {
+                    pg.appliedFixes = resPg.applied;
+                    pg.corrections_applied = resPg.corrections_applied || resPg.applied.length;
+                  }
+                });
+              }
               if (scannedPages[activePageIdx]) {
                 editorTextarea.value = scannedPages[activePageIdx].text || "";
               }
@@ -4113,8 +4354,12 @@
         const rawName = window.prompt("Enter a name for the new scribe/writer profile (e.g. 'Rabbi Cohen', 'Bava Kama'):");
         const name = (rawName || "").trim().slice(0, 48);
         if (!name) return;
+        if (!isSafeProfileName(name)) {
+          showToast("Please choose a different profile name.");
+          return;
+        }
         const store = loadProfilesStore();
-        if (store[name]) {
+        if (Object.prototype.hasOwnProperty.call(store, name)) {
           setActiveProfileName(name);
           renderProfileSelector();
           renderRulesTable();
@@ -4225,9 +4470,9 @@
       function openRulesModal() {
         renderProfileSelector();
         renderRulesTable();
-        rulesModalBackdrop.classList.remove("hidden");
+        openModalWithFocus(rulesModalBackdrop);
       }
-      function closeRules() { rulesModalBackdrop.classList.add("hidden"); }
+      function closeRules() { hideModalAndRestoreFocus(rulesModalBackdrop); }
 
       openRulesBtn.addEventListener("click", openRulesModal);
       closeRulesModal.addEventListener("click", closeRules);
@@ -4292,9 +4537,9 @@
       // Export to Word Modal
       openExportBtn.addEventListener("click", function () {
         if (!scannedPages.length) return;
-        exportModalBackdrop.classList.remove("hidden");
+        openModalWithFocus(exportModalBackdrop);
       });
-      function closeExport() { exportModalBackdrop.classList.add("hidden"); }
+      function closeExport() { hideModalAndRestoreFocus(exportModalBackdrop); }
       closeExportModal.addEventListener("click", closeExport);
       cancelExportBtn.addEventListener("click", closeExport);
 

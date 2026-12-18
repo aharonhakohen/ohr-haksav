@@ -57,6 +57,47 @@ _DEFAULT_PAIR_SET = frozenset(DEFAULT_CORRECTIONS)
 _CONTEXTUAL_ACRONYM_TARGETS: Dict[str, str] = {"ראש": 'רא"ש', "הנציב": 'הנצי"ב'}
 _LEGACY_HARMFUL_RAWS = ("ראש", "פני", "הנציב", "תר", "יל", "צל", "מהו", "אונו")
 _HEBREW_CHAR_ONLY_RE = re.compile(r"[\u0590-\u05FF]")
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def _sanitize_profile_slug(raw: str, fallback: str = "profile") -> str:
+    """Produces a filesystem-safe slug avoiding Windows reserved device names."""
+    clean = re.sub(r"[^a-zA-Z0-9_\u0590-\u05FF]", "_", raw or "").strip("_")
+    slug = clean.lower() if clean else fallback
+    if slug.split(".")[0].upper() in _WINDOWS_RESERVED_NAMES:
+        slug = f"{slug}_prof"
+    return slug
+
+
+def _parse_json_active_flag(val: Any) -> int:
+    if isinstance(val, str):
+        return 0 if val.strip().lower() in ("false", "0", "no", "") else 1
+    return 1 if bool(val) else 0
+
+
+def _validate_json_rules(rules: Any) -> List[Tuple[str, str, int, int]]:
+    """Validates a JSON rule list into (raw_text, corrected_text, count, is_active_int) tuples."""
+    if not isinstance(rules, list):
+        raise ValueError("קובץ ה-JSON אינו בפורמט רשימת תיקונים תקין")
+    valid: List[Tuple[str, str, int, int]] = []
+    for item in rules:
+        if not isinstance(item, dict):
+            continue
+        raw = str(item.get("raw_text", "") or "").strip()
+        corr = str(item.get("corrected_text", "") or "").strip()
+        if not raw or not corr or raw == corr:
+            continue
+        try:
+            count = max(1, int(item.get("count", 1)))
+        except (TypeError, ValueError):
+            count = 1
+        is_active = _parse_json_active_flag(item.get("is_active", True))
+        valid.append((raw, corr, count, is_active))
+    return valid
 
 
 class LearningEngine:
@@ -121,8 +162,8 @@ class LearningEngine:
                 from core.bilingual_ocr import HebrewLexicon
                 self._hebrew_lexicon = HebrewLexicon()
             except Exception:
-                self._hebrew_lexicon = False
-        return self._hebrew_lexicon if self._hebrew_lexicon else None
+                return None
+        return self._hebrew_lexicon
 
     def _is_common_hebrew(self, word: str) -> bool:
         """Lazy HebrewLexicon check (count >= 20) protecting real Hebrew words from cursive-swap."""
@@ -143,10 +184,15 @@ class LearningEngine:
             legacy_db = os.path.join(self.app_dir, "learned_corrections.db")
             default_db = os.path.join(self.profiles_dir, "default.db")
 
-            # Migrate legacy DB if default doesn't exist
+            # Migrate legacy DB (including SQLite WAL/SHM sidecars) if default doesn't exist
             if not os.path.exists(default_db) and os.path.exists(legacy_db):
                 try:
                     shutil.copy2(legacy_db, default_db)
+                    for ext in ("-wal", "-shm"):
+                        src_side = legacy_db + ext
+                        dst_side = default_db + ext
+                        if os.path.isfile(src_side) and not os.path.exists(dst_side):
+                            shutil.copy2(src_side, dst_side)
                 except Exception:
                     pass
 
@@ -210,9 +256,15 @@ class LearningEngine:
 
     def _get_profile_path(self, profile_id: str) -> str:
         meta = self.profiles_metadata.get(profile_id)
-        if meta and "filename" in meta:
-            return os.path.join(self.profiles_dir, meta["filename"])
-        return os.path.join(self.profiles_dir, f"{profile_id}.db")
+        raw_name = meta.get("filename") if (meta and meta.get("filename")) else f"{profile_id}.db"
+        base_name = os.path.basename(str(raw_name).replace("\\", "/"))
+        if not base_name or base_name in (".", ".."):
+            base_name = f"{_sanitize_profile_slug(profile_id)}.db"
+        real_dir = os.path.realpath(self.profiles_dir)
+        candidate = os.path.realpath(os.path.join(real_dir, base_name))
+        if os.path.commonpath([real_dir, candidate]) != real_dir:
+            raise ValueError(f"Unsafe profile database filename rejected: {raw_name}")
+        return candidate
 
     def _switch_connection_to_profile(self, profile_id: str):
         with self._lock:
@@ -483,8 +535,7 @@ class LearningEngine:
             if not name:
                 raise ValueError("שם הפרופיל אינו יכול להיות ריק")
 
-            clean_slug = re.sub(r'[^a-zA-Z0-9_\u0590-\u05FF]', '_', name).strip('_')
-            base_id = clean_slug.lower() if clean_slug else "profile"
+            base_id = _sanitize_profile_slug(name, fallback="profile")
             pid = base_id
             idx = 1
             while pid in self.profiles_metadata:
@@ -580,10 +631,16 @@ class LearningEngine:
 
             meta = self.profiles_metadata.get(profile_id, {})
             pname = meta.get("name", profile_id)
-            safe_pname = re.sub(r'[^a-zA-Z0-9_\u0590-\u05FF]', '_', pname)
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            safe_pname = _sanitize_profile_slug(pname, fallback="profile")
+            now = datetime.now()
+            timestamp = now.strftime("%Y%m%d_%H%M%S") + f"_{now.microsecond // 1000:03d}"
             backup_filename = f"OhrHaKsav_Backup_{safe_pname}_{timestamp}.ohrhaksav"
             target_path = os.path.join(self.backups_dir, backup_filename)
+            counter = 1
+            while os.path.exists(target_path):
+                backup_filename = f"OhrHaKsav_Backup_{safe_pname}_{timestamp}_{counter}.ohrhaksav"
+                target_path = os.path.join(self.backups_dir, backup_filename)
+                counter += 1
 
             self.backup_profile(profile_id, target_path)
             return target_path
@@ -620,9 +677,8 @@ class LearningEngine:
             # JSON file restore/import
             if source_file_path.lower().endswith(".json"):
                 with open(source_file_path, "r", encoding="utf-8") as f:
-                    rules = json.load(f)
-                if not isinstance(rules, list):
-                    raise ValueError("קובץ ה-JSON אינו בפורמט רשימת תיקונים תקין")
+                    raw_rules = json.load(f)
+                valid_rules = _validate_json_rules(raw_rules)
 
                 self.quick_backup(self.active_profile_id)
 
@@ -630,27 +686,47 @@ class LearningEngine:
                     name = profile_name or f"שוחזר מ-{os.path.basename(source_file_path)}"
                     target_pid = self.create_profile(name, seed_defaults=False, auto_stack=False)
                     target_path = self._get_profile_path(target_pid)
-                    with contextlib.closing(sqlite3.connect(target_path)) as conn:
-                        with conn:
-                            cur = conn.cursor()
-                            now = datetime.now().isoformat()
-                            for r in rules:
-                                if isinstance(r, dict) and "raw_text" in r and "corrected_text" in r:
+                    try:
+                        with contextlib.closing(sqlite3.connect(target_path)) as conn:
+                            with conn:
+                                cur = conn.cursor()
+                                now = datetime.now().isoformat()
+                                for raw_t, corr_t, cnt, active_flag in valid_rules:
                                     cur.execute(
                                         """
                                         INSERT OR IGNORE INTO replacements
                                         (raw_text, corrected_text, count, is_active, created_at, updated_at)
-                                        VALUES (?, ?, ?, 1, ?, ?)
+                                        VALUES (?, ?, ?, ?, ?, ?)
                                         """,
-                                        (r["raw_text"], r["corrected_text"], r.get("count", 1), now, now),
+                                        (raw_t, corr_t, cnt, active_flag, now, now),
                                     )
+                    except Exception:
+                        self.delete_profile(target_pid)
+                        raise
                     return target_pid
                 else:
-                    for r in rules:
-                        if isinstance(r, dict) and "raw_text" in r and "corrected_text" in r:
-                            self.add_or_update_replacement(
-                                r["raw_text"], r["corrected_text"], increment=r.get("count", 1)
+                    now = datetime.now().isoformat()
+                    with self._get_connection() as conn:
+                        cur = conn.cursor()
+                        for raw_t, corr_t, cnt, active_flag in valid_rules:
+                            cur.execute(
+                                """
+                                INSERT INTO replacements (raw_text, corrected_text, count, is_active, created_at, updated_at)
+                                VALUES (?, ?, ?, ?, ?, ?)
+                                ON CONFLICT(raw_text) DO UPDATE SET
+                                    count = CASE
+                                        WHEN replacements.corrected_text = excluded.corrected_text
+                                        THEN replacements.count + excluded.count
+                                        ELSE excluded.count
+                                    END,
+                                    corrected_text = excluded.corrected_text,
+                                    is_active = excluded.is_active,
+                                    updated_at = excluded.updated_at
+                                """,
+                                (raw_t, corr_t, cnt, active_flag, now, now),
                             )
+                        conn.commit()
+                    self._bump_cache()
                     return self.active_profile_id
 
             # SQLite DB / .ohrhaksav / .ksavbackup file restore:
@@ -664,10 +740,14 @@ class LearningEngine:
                 name = profile_name or f"שוחזר מ-{os.path.splitext(os.path.basename(source_file_path))[0]}"
                 target_pid = self.create_profile(name, seed_defaults=False, auto_stack=False)
                 target_path = self._get_profile_path(target_pid)
-                with contextlib.closing(sqlite3.connect(source_file_path)) as src_conn:
-                    with contextlib.closing(sqlite3.connect(target_path)) as dst_conn:
-                        src_conn.backup(dst_conn)
-                        self._init_db(dst_conn, seed_defaults=False)
+                try:
+                    with contextlib.closing(sqlite3.connect(source_file_path)) as src_conn:
+                        with contextlib.closing(sqlite3.connect(target_path)) as dst_conn:
+                            src_conn.backup(dst_conn)
+                            self._init_db(dst_conn, seed_defaults=False)
+                except Exception:
+                    self.delete_profile(target_pid)
+                    raise
                 return target_pid
             else:
                 target_path = self._get_profile_path(self.active_profile_id)
@@ -702,14 +782,37 @@ class LearningEngine:
 
             if source_path.lower().endswith(".json"):
                 with open(source_path, "r", encoding="utf-8") as f:
-                    rules = json.load(f)
-                for r in rules:
-                    if isinstance(r, dict) and "raw_text" in r and "corrected_text" in r:
-                        if self.add_or_update_replacement(
-                            r["raw_text"], r["corrected_text"], increment=r.get("count", 1)
-                        ):
+                    raw_rules = json.load(f)
+                valid_rules = _validate_json_rules(raw_rules)
+                with self._get_connection() as dst_conn:
+                    dst_cur = dst_conn.cursor()
+                    for raw_t, corr_t, cnt, active_flag in valid_rules:
+                        dst_cur.execute(
+                            """
+                            INSERT INTO replacements (raw_text, corrected_text, count, is_active, created_at, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(raw_text) DO UPDATE SET
+                                count = CASE
+                                    WHEN replacements.corrected_text = excluded.corrected_text
+                                    THEN replacements.count + excluded.count
+                                    ELSE CASE WHEN excluded.count > 0 THEN excluded.count ELSE 1 END
+                                END,
+                                corrected_text = excluded.corrected_text,
+                                is_active = excluded.is_active,
+                                updated_at = excluded.updated_at
+                            WHERE excluded.is_active = 1 OR replacements.is_active = 0
+                            """,
+                            (raw_t, corr_t, cnt, active_flag, now, now),
+                        )
+                        if dst_cur.rowcount > 0:
                             merged_count += 1
+                    dst_conn.commit()
+                self._bump_cache()
                 return merged_count
+
+            # Guard against merging the active profile SQLite file into itself (would double counts!)
+            if self.db_path and os.path.realpath(source_path) == os.path.realpath(self.db_path):
+                return 0
 
             self._validate_sqlite_backup(source_path)
 
@@ -718,7 +821,7 @@ class LearningEngine:
                 with self._get_connection() as dst_conn:
                     dst_cur = dst_conn.cursor()
 
-                    # Merge replacements (reset count on target change instead of inflating old rule)
+                    # Merge replacements (reset count on target change; never let disabled source overwrite active target!)
                     src_cur.execute("SELECT raw_text, corrected_text, count, is_active FROM replacements")
                     for raw, corr, cnt, active in src_cur.fetchall():
                         dst_cur.execute(
@@ -732,11 +835,14 @@ class LearningEngine:
                                     ELSE CASE WHEN excluded.count > 0 THEN excluded.count ELSE 1 END
                                 END,
                                 corrected_text = excluded.corrected_text,
+                                is_active = excluded.is_active,
                                 updated_at = excluded.updated_at
+                            WHERE excluded.is_active = 1 OR replacements.is_active = 0
                             """,
                             (raw, corr, cnt, active, now, now),
                         )
-                        merged_count += 1
+                        if dst_cur.rowcount > 0:
+                            merged_count += 1
 
                     # Merge vocabulary if table exists in source
                     src_cur.execute(
@@ -1204,33 +1310,40 @@ class LearningEngine:
 
                 undone = 0
                 prev_rules = prev_state.get("prev_rules")
-                if isinstance(prev_rules, dict) and prev_rules:
-                    for raw_sub, snap in prev_rules.items():
-                        if snap is None:
-                            cursor.execute("DELETE FROM replacements WHERE raw_text = ?", (raw_sub,))
-                            undone += cursor.rowcount
-                        elif isinstance(snap, dict):
-                            cursor.execute(
-                                """
-                                INSERT INTO replacements (raw_text, corrected_text, count, is_active, created_at, updated_at)
-                                VALUES (?, ?, ?, ?, ?, ?)
-                                ON CONFLICT(raw_text) DO UPDATE SET
-                                    corrected_text = excluded.corrected_text,
-                                    count = excluded.count,
-                                    is_active = excluded.is_active,
-                                    created_at = excluded.created_at,
-                                    updated_at = excluded.updated_at
-                                """,
-                                (
-                                    raw_sub,
-                                    snap.get("corrected_text", ""),
-                                    max(1, int(snap.get("count", 1))),
-                                    int(snap.get("is_active", 1)),
-                                    snap.get("created_at", now),
-                                    snap.get("updated_at", now),
-                                ),
-                            )
-                            undone += 1
+                has_snapshot = isinstance(prev_state, dict) and (
+                    (isinstance(prev_rules, dict) and bool(prev_rules))
+                    or bool(prev_state.get("vocab_words"))
+                    or bool(prev_state.get("char_deltas"))
+                )
+                if has_snapshot:
+                    if isinstance(prev_rules, dict):
+                        for raw_sub, snap in prev_rules.items():
+                            if snap is None:
+                                cursor.execute("DELETE FROM replacements WHERE raw_text = ?", (raw_sub,))
+                                undone += cursor.rowcount
+                            elif isinstance(snap, dict):
+                                cursor.execute(
+                                    """
+                                    INSERT INTO replacements (raw_text, corrected_text, count, is_active, created_at, updated_at)
+                                    VALUES (?, ?, ?, ?, ?, ?)
+                                    ON CONFLICT(raw_text) DO UPDATE SET
+                                        corrected_text = excluded.corrected_text,
+                                        count = excluded.count,
+                                        is_active = excluded.is_active,
+                                        created_at = excluded.created_at,
+                                        updated_at = excluded.updated_at
+                                    """,
+                                    (
+                                        raw_sub,
+                                        snap.get("corrected_text", ""),
+                                        max(1, int(snap.get("count", 1))),
+                                        int(snap.get("is_active", 1)),
+                                        snap.get("created_at", now),
+                                        snap.get("updated_at", now),
+                                    ),
+                                )
+                                undone += 1
+                    vocab_reverted = 0
                     for w in prev_state.get("vocab_words") or ():
                         cursor.execute("SELECT frequency FROM vocabulary WHERE word = ?", (w,))
                         vrow = cursor.fetchone()
@@ -1242,6 +1355,7 @@ class LearningEngine:
                                     "UPDATE vocabulary SET frequency = frequency - 1 WHERE word = ?",
                                     (w,),
                                 )
+                            vocab_reverted += 1
                     for item in prev_state.get("char_deltas") or ():
                         if isinstance(item, (list, tuple)) and len(item) >= 2:
                             rc, cc = item[0], item[1]
@@ -1261,6 +1375,8 @@ class LearningEngine:
                                         "UPDATE char_confusions SET count = count - 1 WHERE raw_ch = ? AND corr_ch = ?",
                                         (rc, cc),
                                     )
+                    if not (isinstance(prev_rules, dict) and prev_rules) and vocab_reverted > 0:
+                        undone += vocab_reverted
                 else:
                     for raw_sub, corr_sub in pairs:
                         cursor.execute(
@@ -1347,19 +1463,20 @@ class LearningEngine:
     def get_learned_cursive_swaps(self, min_count: int = 2) -> Dict[str, Tuple[str, ...]]:
         """Returns writer-specific single-character substitutions learned from the active profile's history."""
         swaps: Dict[str, List[str]] = {}
-        try:
-            cur = self._get_connection().cursor()
-            cur.execute(
-                "SELECT raw_ch, corr_ch FROM char_confusions WHERE count >= ? ORDER BY count DESC",
-                (max(1, int(min_count)),),
-            )
-            for rc, cc in cur.fetchall():
-                if rc and cc and rc != cc:
-                    lst = swaps.setdefault(rc, [])
-                    if cc not in lst:
-                        lst.append(cc)
-        except Exception:
-            pass
+        with self._lock:
+            try:
+                cur = self._get_connection().cursor()
+                cur.execute(
+                    "SELECT raw_ch, corr_ch FROM char_confusions WHERE count >= ? ORDER BY count DESC",
+                    (max(1, int(min_count)),),
+                )
+                for rc, cc in cur.fetchall():
+                    if rc and cc and rc != cc:
+                        lst = swaps.setdefault(rc, [])
+                        if cc not in lst:
+                            lst.append(cc)
+            except Exception:
+                pass
         return {k: tuple(v) for k, v in swaps.items()}
 
     def _resolve_cursive_swap(self, word: str, known_targets: set) -> Optional[str]:
@@ -1424,7 +1541,8 @@ class LearningEngine:
                 rule_map=rule_map,
                 known_targets=known_targets,
                 is_common_hebrew_fn=_is_protected,
-                enable_contextual_acronyms=not bool(disabled_raws & set(_CONTEXTUAL_ACRONYM_TARGETS.keys())),
+                enable_contextual_acronyms=True,
+                disabled_contextual_acronyms=disabled_raws & set(_CONTEXTUAL_ACRONYM_TARGETS.keys()),
                 lexicon_freq_fn=self._get_hebrew_word_freq,
                 extra_swaps=self.get_learned_cursive_swaps(min_count=2),
             )

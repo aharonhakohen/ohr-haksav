@@ -23,6 +23,7 @@ COPY model_assets/ ./model_assets/
 COPY version.json .
 
 RUN test -s /app/model_assets/mishkefet-v1.pt \
+    && test -s /app/model_assets/hebrew_words.pkl \
     && test -s /app/model_assets/trocr-small-handwritten/model.safetensors \
     && useradd --create-home --shell /bin/bash appuser \
     && chown -R appuser:appuser /app

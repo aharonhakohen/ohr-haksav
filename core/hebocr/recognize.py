@@ -113,6 +113,8 @@ class Recognizer:
         beam_width: int | None = None,
         word_lm=_UNSET,
         word_weight: float | None = None,
+        cancel_event=None,
+        progress_callback=None,
     ):
         """Read line crops. Returns texts, or (texts, confidences).
 
@@ -122,6 +124,9 @@ class Recognizer:
         """
         if not images:
             return ([], []) if return_confidence else []
+
+        def _cancelled() -> bool:
+            return bool(cancel_event is not None and callable(getattr(cancel_event, "is_set", None)) and cancel_event.is_set())
 
         eff_beam = self.beam_width if beam_width is None else beam_width
         eff_word_lm = self.word_lm if word_lm is _UNSET else word_lm
@@ -140,7 +145,10 @@ class Recognizer:
             if cand_mask.numel() == self.charset.n_classes and not bool(cand_mask.all()):
                 mask_dev = cand_mask.view(1, 1, -1)
 
-        for start in range(0, len(order), batch_size):
+        total_imgs = len(order)
+        for start in range(0, total_imgs, batch_size):
+            if _cancelled():
+                break
             chunk = order[start : start + batch_size]
             arrays = [torch.from_numpy(preprocess(images[i])) for i in chunk]
             widths = torch.tensor([a.shape[-1] for a in arrays], dtype=torch.long)
@@ -175,10 +183,14 @@ class Recognizer:
             for j, i in enumerate(chunk):
                 texts[i] = decoded[j]
                 confs[i] = scores[j]
+            if progress_callback is not None:
+                done = min(total_imgs, start + len(chunk))
+                pct = 20 + int((done / max(1, total_imgs)) * 75)
+                progress_callback(pct, 100, f"Reading line {done} of {total_imgs}...")
 
-        ordered_texts = [texts[i] for i in range(len(images))]
+        ordered_texts = [texts.get(i, "") for i in range(len(images))]
         if return_confidence:
-            return ordered_texts, [confs[i] for i in range(len(images))]
+            return ordered_texts, [confs.get(i, 0.0) for i in range(len(images))]
         return ordered_texts
 
     # Horizontal rescalings used for test-time augmentation. Real hands vary
@@ -259,6 +271,8 @@ class Recognizer:
         word_lm=_UNSET,
         word_weight: float | None = None,
         allowed_char_mask: torch.Tensor | None = None,
+        cancel_event=None,
+        progress_callback=None,
         **segment_kwargs,
     ):
         """Segment a full page and read it. Returns (transcript, per-line records).
@@ -270,6 +284,8 @@ class Recognizer:
         Pass `pre_segmented=(crops, boxes, angle)` to reuse a prior `segment_page()`
         result without segmenting twice.
         """
+        if cancel_event is not None and callable(getattr(cancel_event, "is_set", None)) and cancel_event.is_set():
+            return "", []
         if pre_segmented is not None:
             crops, boxes, angle = pre_segmented
         else:
@@ -278,14 +294,20 @@ class Recognizer:
             crops, boxes, angle = segment_page(image, **segment_kwargs)
         if not crops:
             return "", []
+        if cancel_event is not None and callable(getattr(cancel_event, "is_set", None)) and cancel_event.is_set():
+            return "", []
 
         read_kwargs = {
             "beam_width": beam_width,
             "word_lm": word_lm,
             "word_weight": word_weight,
             "allowed_char_mask": allowed_char_mask,
+            "cancel_event": cancel_event,
+            "progress_callback": progress_callback,
         }
         if self.tta and self.tta > 1:
+            read_kwargs.pop("cancel_event", None)
+            read_kwargs.pop("progress_callback", None)
             texts, confs = self.read_tta(crops, return_confidence=True, **read_kwargs)
         else:
             texts, confs = self.read(crops, return_confidence=True, **read_kwargs)

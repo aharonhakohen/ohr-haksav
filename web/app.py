@@ -20,10 +20,11 @@ from urllib.parse import quote
 
 import fitz
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -32,9 +33,10 @@ if str(ROOT_DIR) not in sys.path:
 from core.bilingual_ocr import english_model_exists, get_english_model_variant, normalize_language_mode
 from core.docx_exporter import export_notes_to_docx
 from core.logger import log
-from core.ocr_engine import OCREngine
+from core.ocr_engine import OCREngine, to_rgb_white_bg
 from core.resources import get_app_version
 from web.rules import (
+    MAX_USER_RULES_JSON_CHARS,
     StatelessLearningEngine,
     extract_corrections_with_context,
     normalize_user_rules,
@@ -92,13 +94,66 @@ async def add_security_headers(request: Request, call_next: Any) -> Any:
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; "
+        "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
+    )
+    response.headers.setdefault(
+        "Strict-Transport-Security",
+        "max-age=31536000; includeSubDomains",
+    )
+    response.headers.setdefault(
+        "Permissions-Policy",
+        "camera=(self), microphone=(), geolocation=()",
+    )
     return response
+
+
+@app.exception_handler(StarletteHTTPException)
+async def custom_http_exception_handler(request: Request, exc: StarletteHTTPException) -> Response:
+    if request.url.path.startswith("/api/"):
+        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+    if exc.status_code == 404:
+        html_404 = (
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+            "<title>404 — Page Not Found | Ohr HaKsav</title>"
+            "<style>body{font-family:'Segoe UI',system-ui,sans-serif;background:#f4f6fa;color:#182635;"
+            "display:grid;place-items:center;min-height:100vh;margin:0;padding:20px;}"
+            ".card{background:#fff;border:1px solid #dde4ee;border-radius:14px;padding:28px 32px;"
+            "max-width:440px;text-align:center;box-shadow:0 8px 24px rgba(15,41,66,0.08);}"
+            "h1{margin:0 0 8px;color:#0f2942;font-size:1.5rem;}p{margin:0 0 18px;color:#5a6a7e;}"
+            "a{display:inline-block;background:#0f2942;color:#fff;text-decoration:none;"
+            "padding:9px 18px;border-radius:9px;font-weight:600;}</style></head>"
+            "<body><div class='card'><h1>Page Not Found</h1>"
+            "<p>The page you requested does not exist on Ohr HaKsav Online.</p>"
+            "<a href='/'>Return to Ohr HaKsav Studio</a></div></body></html>"
+        )
+        return HTMLResponse(content=html_404, status_code=404)
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
+class _ReleasingStreamingResponse(StreamingResponse):
+    """Ensures semaphore release runs even if the client disconnects before stream iteration begins."""
+
+    def __init__(self, *args: Any, on_close: Any = None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._on_close = on_close
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            if self._on_close is not None:
+                self._on_close()
 
 
 _ocr_engine: Optional[OCREngine] = None
 _engine_init_lock = threading.Lock()
 _ocr_run_lock = threading.Lock()
-_scan_semaphore = threading.BoundedSemaphore(2)
+_scan_semaphore = threading.BoundedSemaphore(1)
 
 
 def _get_ocr_engine() -> OCREngine:
@@ -137,7 +192,7 @@ _GENERIC_CAMERA_STEM_RE = re.compile(
 
 
 def _safe_filename(fname: str) -> str:
-    return Path(fname or "upload").name[:120]
+    return Path(str(fname or "upload").replace("\\", "/")).name[:120]
 
 
 def _humanize_page_title(raw_stem: str, page_number: int) -> str:
@@ -169,7 +224,7 @@ def _decode_data_url_image(data_url: str, max_bytes: int = 12 * 1024 * 1024) -> 
             w, h = opened.size
             if w <= 0 or h <= 0 or (w * h) > MAX_DECODE_PIXELS:
                 raise HTTPException(status_code=400, detail="Invalid or oversized page image dimensions.")
-            return ImageOps.exif_transpose(opened).convert("RGB")
+            return to_rgb_white_bg(ImageOps.exif_transpose(opened))
     except HTTPException:
         raise
     except Exception:
@@ -190,7 +245,7 @@ def _downscale_if_oversized(img: Image.Image) -> Image.Image:
 
 
 def _encode_preview_data_url(img: Image.Image, max_dim: int = 1600, quality: int = 82) -> str:
-    preview = img.convert("RGB")
+    preview = to_rgb_white_bg(img)
     w, h = preview.size
     if max(w, h) > max_dim:
         scale = max_dim / float(max(w, h))
@@ -361,7 +416,7 @@ def _prepare_pages_from_uploads(
                             status_code=400,
                             detail=f"Image '{safe_name}' resolution is too large to process safely.",
                         )
-                    img = ImageOps.exif_transpose(opened).convert("RGB")
+                    img = to_rgb_white_bg(ImageOps.exif_transpose(opened))
             except HTTPException:
                 raise
             except Image.DecompressionBombError:
@@ -477,7 +532,7 @@ class NormalizedBox(BaseModel):
 
 
 class ScanRegionRequest(BaseModel):
-    image_data_url: str = Field(..., min_length=30)
+    image_data_url: str = Field(..., min_length=30, max_length=18_000_000)
     nbox: NormalizedBox
     ocr_language: str = "he+en"
     clean_looseleaf: bool = True
@@ -501,6 +556,14 @@ class ExportDocxRequest(BaseModel):
     font_name: str = "David"
     layout_mode: Literal["standard", "continuous", "two_column"] = "standard"
     include_page_headers: bool = True
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon() -> Response:
+    ico_path = ROOT_DIR / "assets" / "ohr_haksav.ico"
+    if ico_path.is_file():
+        return FileResponse(str(ico_path), media_type="image/x-icon")
+    return Response(status_code=204)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -715,8 +778,20 @@ async def scan_stream(
             detail="Server busy scanning another notebook — please try again in a few seconds",
         )
 
+    release_lock = threading.Lock()
+    released = False
+
+    def _release_scan_semaphore_once() -> None:
+        nonlocal released
+        with release_lock:
+            if not released:
+                released = True
+                _scan_semaphore.release()
+
     handed_off_to_stream = False
     try:
+        if len(user_rules) > MAX_USER_RULES_JSON_CHARS:
+            raise HTTPException(status_code=413, detail="User rules payload exceeds maximum allowed size.")
         try:
             parsed_rotations = json.loads(rotations) if rotations.strip() else []
             if not isinstance(parsed_rotations, list):
@@ -963,14 +1038,15 @@ async def scan_stream(
                     await task
                 except Exception:
                     pass
-                _scan_semaphore.release()
+                _release_scan_semaphore_once()
 
         handed_off_to_stream = True
-        return StreamingResponse(
+        return _ReleasingStreamingResponse(
             event_stream(),
             media_type="application/x-ndjson",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            on_close=_release_scan_semaphore_once,
         )
     finally:
         if not handed_off_to_stream:
-            _scan_semaphore.release()
+            _release_scan_semaphore_once()
