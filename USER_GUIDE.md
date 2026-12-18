@@ -12,10 +12,10 @@
    - [Step-by-Step Training from Corrections (Ctrl+L)](#step-by-step-training-from-corrections-ctrll)
    - [Managing Profiles (Rebbe, Chavrusa, Self)](#managing-profiles-rebbe-chavrusa-self)
    - [The Memory Studio (Ctrl+M)](#the-memory-studio-ctrlm)
-   - [Torah Abbreviations & Roshei Teivot (Ctrl+Shift+A)](#torah-abbreviations--roshei-teivot-ctrlshifta)
+   - [Torah Abbreviations & Roshei Teivot](#torah-abbreviations--roshei-teivot)
 4. [Studio Tools & Interface Guide](#4-studio-tools--interface-guide)
    - [Document Viewer (Desk Crop, Rotate, Contrast Boost)](#document-viewer)
-   - [Hebrew RTL Text Editor (Rashi Font, Quick Headers, Word Stats)](#hebrew-rtl-text-editor)
+   - [Hebrew RTL Text Editor (Quick Chips, Font Size, Word Stats)](#hebrew-rtl-text-editor)
    - [Exporting to Microsoft Word & Plain Text](#exporting)
 5. [Complete Keyboard Shortcuts Reference](#5-complete-keyboard-shortcuts-reference)
 6. [100% Offline Security & Windows Domain Deployment](#6-100-offline-security--windows-domain-deployment)
@@ -30,7 +30,7 @@
 * **100% Offline Neural OCR:** Runs a local PyTorch CTC neural handwriting model optimized for cursive Ashkenazi and Sefardi penmanship directly on your CPU. No internet connection is ever required.
 * **Self-Learning Memory Engine:** Automatically learns from your proofreading corrections so the system adapts to individual handwriting styles and never repeats the same mistake twice.
 * **Yeshiva Lexicon & Abbreviations:** Pre-loaded with over 50 Talmudic and halachic acronyms (רמב"ם, רש"י, תוס', נפק"מ, קמ"ל, עכ"ל).
-* **Native RTL Typography:** Fully integrated right-to-left Hebrew editor with support for traditional **Ktav Rashi (כתב רש"י)** fonts and one-click export to Microsoft Word (`.docx`).
+* **Native RTL Typography:** Fully integrated right-to-left Hebrew editor (with automatic RTL/LTR switching for English and bilingual pages) and one-click export to Microsoft Word (`.docx`).
 
 ---
 
@@ -43,7 +43,7 @@
 
 ### Step 1: Add Pages (<kbd>Ctrl+O</kbd>)
 * Click **📁 Add Pages** or drag and drop photo files directly onto the left sidebar.
-* **Supported formats:** `.jpg`, `.jpeg`, `.png`, `.webp`, `.bmp`, `.tiff`.
+* **Supported formats:** `.pdf`, `.jpg`, `.jpeg`, `.png`, `.webp`, `.bmp`, `.tiff`.
 * You can select dozens of pages from an entire notebook at once.
 
 ### Step 2: Scan with Neural OCR (<kbd>F5</kbd> / <kbd>Shift+F5</kbd>)
@@ -54,7 +54,7 @@
 ### Step 3: Proofread & Export (<kbd>Ctrl+E</kbd>)
 * The original image and the transcription are presented side-by-side.
 * Make any needed corrections in the right editor pane.
-* Click **📄 Export ➔ Microsoft Word (.docx)** (<kbd>Ctrl+E</kbd>) to generate a formatted Word document (David font, 1.15 line spacing, right-to-left layout), or **Plain Text (.txt)** (<kbd>Ctrl+S</kbd>).
+* Click **📄 Export ➔ Microsoft Word (.docx)** (<kbd>Ctrl+E</kbd>) to generate a formatted Word document (David font, 1.2 line spacing, right-to-left layout), **Plain Text (.txt)** (<kbd>Ctrl+S</kbd>), or save the full multi-page notebook project (`.ksav`) with <kbd>Ctrl+Alt+S</kbd>.
 
 ---
 
@@ -92,11 +92,11 @@ Rather than forcing you to correct the same word repeatedly, Ohr HaKsav features
 Because different people have distinct penmanship, Ohr HaKsav allows you to organize learning rules into independent **Handwriting Profiles**:
 
 * **Creating a New Profile:**
-  1. Click the Profile dropdown on the top toolbar (e.g. `👤 General (Default)`).
+  1. Click the Profile dropdown on the top toolbar (e.g. `👤 Default`).
   2. Select **+ New Profile...**
   3. Enter a descriptive name (e.g. `Rav's Shiur 5786`, `Chavrusa - Sukkah`, or `My Personal Notes`).
-* **Switching Active Profiles:**
-  * Select any profile from the top toolbar dropdown. All future scans will prioritize that profile's learned corrections.
+* **Switching Active Profiles & OCR Language:**
+  * Select any writer profile from the top toolbar dropdown. To override the automatic Hebrew + English OCR language detection, use **`Scan & OCR > OCR Language`**.
 * **Profile Stacking:**
   * Open the Profile Manager (<kbd>Ctrl+M</kbd>).
   * You can check multiple profiles simultaneously. The learning engine will combine rules across all checked profiles!
@@ -117,7 +117,7 @@ Press <kbd>Ctrl+M</kbd> or click **🧠 Memory** on the top toolbar to access th
 
 ---
 
-### Torah Abbreviations & Roshei Teivot (<kbd>Ctrl+Shift+A</kbd>)
+### Torah Abbreviations & Roshei Teivot
 
 Ohr HaKsav has a built-in lexicon of common Talmudic, halachic, and rabbinic abbreviations:
 
@@ -133,7 +133,7 @@ Ohr HaKsav has a built-in lexicon of common Talmudic, halachic, and rabbinic abb
 | **משנ"ב** | משנה ברורה |
 | **שו"ע** | שולחן ערוך |
 
-* **How to use:** In the text editor, click the **Torah Abbreviations** button to instantly expand abbreviations or look up unfamiliar acronyms.
+* **How to use:** Click any chip in the quick-insert Torah abbreviations bar above the editor (hidden automatically in English-only mode) to insert common acronyms at your cursor.
 
 ---
 
@@ -146,14 +146,13 @@ Ohr HaKsav has a built-in lexicon of common Talmudic, halachic, and rabbinic abb
 * **Zoom to Fit (<kbd>Ctrl+0</kbd>):** Fits the full notebook page perfectly inside the viewer window.
 
 ### Hebrew RTL Text Editor
-* **Bidirectional (RTL) Native:** Cursor movement, text selection, and word wrapping are tailored for right-to-left Hebrew.
-* **Rashi Font Toggle:** Switch the editor typography to traditional *Ktav Rashi* font to inspect texts in traditional Torah typography.
-* **Quick Torah Headers:** Insert `בס"ד` or `בעז"ה` at the top of your page with a single click.
+* **Bidirectional (RTL/LTR) Native:** Cursor movement, text selection, and word wrapping automatically switch between RTL (Hebrew / bilingual) and LTR (English-only) per page.
+* **Quick Torah Abbreviation Chips:** Insert `בס"ד`, `רש"י`, `תוס'`, and other common acronyms at your cursor with a single click.
 * **Live Word & Line Statistics (<kbd>Ctrl+Shift+S</kbd>):** Displays an unobtrusive live counter at the bottom of the editor showing total words, characters, and line count.
 
 ### Exporting
-* **Microsoft Word (.docx) (<kbd>Ctrl+E</kbd>):** Generates standard `.docx` files formatted Right-to-Left in clean David font with 1.15 line spacing, ready for printing, formatting into a *Kuntres*, or sharing via email.
-* **Plain Text (.txt) (<kbd>Ctrl+S</kbd>):** Clean UTF-8 text file for easy copying into other software.
+* **Microsoft Word (.docx) (<kbd>Ctrl+E</kbd>):** Generates standard `.docx` files formatted Right-to-Left (or Left-to-Right for English-only notes) in clean David font with 1.2 line spacing, ready for printing, formatting into a *Kuntres*, or sharing via email.
+* **Plain Text (.txt) (<kbd>Ctrl+S</kbd>):** Clean UTF-8 text file (text only) for easy copying into other software. Use **Save Project (.ksav)** (<kbd>Ctrl+Alt+S</kbd>) to preserve all pages, rotations, edits, and your linked scribe profile.
 
 ---
 
@@ -189,9 +188,9 @@ Ohr HaKsav has a built-in lexicon of common Talmudic, halachic, and rabbinic abb
 ## 6. 100% Offline Security & Windows Domain Deployment
 
 ### Complete Privacy & Zero Cloud Dependency
-* **100% Local Execution:** All OCR models, image transformations, tokenizers, and databases run on your local PC.
-* **No Telemetry / No Cloud APIs:** No personal data, handwritten images, notes, or mistake logs leave your computer.
-* **Strict Air-Gap / Zero-Network Policy:** Set `OHR_HAKSAV_OFFLINE_ONLY=1` or enable **Strict Air-Gap Mode** in Update Settings to completely block all outbound internet probes (100% TAG / Meshimer / air-gap safe).
+* **100% Local OCR Execution:** All OCR models, image transformations, tokenizers, and databases run on your local PC. The English TrOCR model stays strictly offline by default (`allow_download=False`).
+* **No Telemetry / No Cloud OCR APIs:** No personal data, handwritten images, notes, or mistake logs leave your computer.
+* **Optional Startup Update Check & Air-Gap Mode:** On launch, the desktop app optionally probes GitHub Releases (`version.json`) for newer versions unless offline/air-gap mode is enabled. Set `OHR_HAKSAV_OFFLINE_ONLY=1` or enable **Strict Air-Gap Mode** in Update Settings to completely block all outbound internet probes (100% TAG / Meshimer / air-gap safe).
 * **Shared-Computer Privacy Wipe:** Use **File &rarr; Privacy Wipe** on shared Yeshiva lab computers to clear active pages, session drafts, and temporary cached PDF/split PNGs while preserving user profiles.
 * **Protected Roaming User Data:** Your profiles, learned handwriting memory, and settings are saved under `%APPDATA%\OhrHaKsav`. Uninstalling or upgrading the app program files will never delete your training data.
 
@@ -201,5 +200,5 @@ For network administrators in Yeshivas, computer centers, and school domains:
 1. **SHA-256 Integrity Verification & Authenticode Signing:** Every setup installer and lightweight delta patch is verified against its published SHA-256 digest before execution. Domain admins can also sign internal builds using `scripts/create_internal_domain_cert.ps1` and `OHR_HAKSAV_CERT_THUMBPRINT`.
 2. **UNC Server Share & Lightweight Delta Patch Updates:**
    * In **Update Source & Settings**, set the update source to a local UNC network share (e.g. `\\fileserver\Installs\OhrHaKsav`).
-   * Drop `version.json`, `OhrHaKsav_Patch_v1.4.4.zip` (~49 MB fast update), and `OhrHaKsav_Setup_v1.4.4.exe` onto the network share. Workstations automatically verify SHA-256 and apply lightweight patches in seconds with zero internet traffic.
+   * Drop `version.json`, `OhrHaKsav_Patch_v1.6.5.zip`, and `OhrHaKsav_Setup_v1.6.5.exe` onto the network share. Workstations automatically verify SHA-256 and apply lightweight patches in seconds with zero internet traffic.
 3. **Silent Background Update Polling:** The app quietly checks for updates on launch without interrupting teachers or students, gently displaying an in-app banner across the top toolbar when a release is ready.

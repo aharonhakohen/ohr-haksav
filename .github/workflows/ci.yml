@@ -35,3 +35,53 @@ jobs:
       run: |
         $env:QT_QPA_PLATFORM = "offscreen"
         pytest tests/ -v
+
+  web-and-static:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout Code
+      uses: actions/checkout@v4
+
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+        cache: 'pip'
+
+    - name: Set up Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+
+    - name: Check Web JavaScript Syntax
+      run: |
+        node --check web/static/app.js
+        node --check web/static/theme-init.js
+
+    - name: Validate Hebrew Lexicon JSON
+      run: |
+        python -c "import json; d = json.load(open('model_assets/hebrew_words.json', encoding='utf-8')); assert isinstance(d.get('counts'), dict) and len(d['counts']) > 100000 and d['total'] > 0, 'Invalid hebrew_words.json schema'; print(f'OK: {len(d[\"counts\"])} words')"
+
+    - name: Syntax-Check Core and Web Python Modules
+      run: |
+        python -c "import pathlib, py_compile; files = sorted(list(pathlib.Path('core').rglob('*.py')) + list(pathlib.Path('web').rglob('*.py'))); [py_compile.compile(str(f), doraise=True) for f in files]; print(f'Compiled {len(files)} files')"
+
+    - name: Install Linux Qt Runtime Libraries & Python Dependencies
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq libegl1 libgl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0 libfontconfig1
+        python -m pip install --upgrade pip
+        pip install --index-url https://download.pytorch.org/whl/cpu torch
+        pip install -r requirements-web.txt
+        pip install PyQt6 pytest httpx
+
+    - name: Download Offline OCR Models
+      run: |
+        python scripts/download_model.py --english
+
+    - name: Run Web & Security Hardening Tests
+      env:
+        QT_QPA_PLATFORM: offscreen
+      run: |
+        pytest tests/test_web_app.py tests/test_audit_hardening.py -v

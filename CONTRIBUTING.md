@@ -27,7 +27,7 @@ Thank you for your interest in contributing to **Ohr HaKsav**! We welcome contri
    ```
 
 4. **Verify model weights:**
-   Ensure `model_assets/mishkefet-v1.pt`, `model_assets/hebrew_words.pkl`, and `model_assets/trocr-small-handwritten/` are present. Run `python scripts/download_model.py --english` to download both offline models if missing.
+   Ensure `model_assets/mishkefet-v1.pt`, `model_assets/hebrew_words.json`, and `model_assets/trocr-small-handwritten/` are present. Run `python scripts/download_model.py --english` to download both offline models if missing.
 
 5. **Run the application:**
    ```bash

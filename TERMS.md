@@ -15,8 +15,8 @@
 
 ## Privacy Notice
 
-- **Windows Desktop App (100% Offline):** All handwriting recognition, proofreading, personal scribe profiles, and exports run exclusively on your local computer. Zero photos, PDFs, or notes ever leave your device.
-- **Online Web Studio:** Uploaded notebook photos and PDFs are processed strictly in memory for OCR transcription and immediately discarded when your scan completes. We do not store, log, sell, or use your notes to train external AI models. Your learned correction rules and scribe profiles stay locally inside your own browser (`localStorage`).
+- **Windows Desktop App (Local OCR & Strict Offline Defaults):** All handwriting recognition, proofreading, personal scribe profiles, and exports run exclusively on your local computer — zero photos, PDFs, or notes ever leave your device. The optional English OCR model (`TrOCR`) is **strictly offline by default** and never downloads weights from Hugging Face unless you explicitly opt in (`OHR_HAKSAV_ALLOW_MODEL_DOWNLOAD=1` or `scripts/download_model.py`). On startup, the desktop app performs an optional read-only check against GitHub Releases (`version.json`) to notify you of updates; no user data is transmitted, and enabling **Strict Air-Gap Mode** (or setting `OHR_HAKSAV_OFFLINE_ONLY=1`) disables all outbound network probes completely.
+- **Online Web Studio:** Uploaded notebook photos and PDFs are processed strictly in memory for OCR transcription and immediately discarded when your scan completes. We do not store, log, sell, or use your notes to train external AI models. Your learned correction rules and scribe profiles stay locally inside your own browser (`localStorage`), and optional unsaved proofreading drafts stay locally inside your browser (`IndexedDB`) until discarded or replaced.
 
 ---
 

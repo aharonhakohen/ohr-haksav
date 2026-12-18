@@ -5,7 +5,7 @@ TorahNotesOCR (Ohr HaKsav) - Offline Bilingual Hebrew + English OCR Module.
 Combines:
   - Mishkefet-v1 (offline Hebrew handwriting CTC neural recognizer)
   - Microsoft TrOCR-small-handwritten (offline English handwritten & printed ViT encoder-decoder)
-  - Hebrew lexicon validation (model_assets/hebrew_words.pkl) + English word/phonotactic scoring
+  - Hebrew lexicon validation (model_assets/hebrew_words.json) + English word/phonotactic scoring
   - Two-stage line & intra-line mixed-script routing:
       * Stage 1: Whole-line dual recognition & confidence/lexicon scoring for fast pure-Hebrew / pure-English routing
       * Stage 2: Ink-valley horizontal word/span segmentation for lines mixing Hebrew and English on the same line,
@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import pickle
 import re
 import sys
 import threading
@@ -28,7 +27,6 @@ _log = logging.getLogger(__name__)
 
 import cv2
 import numpy as np
-import torch
 from PIL import Image
 
 from core.english_vocab import COMMON_ENGLISH_WORDS as _COMMON_ENGLISH_WORDS
@@ -299,7 +297,7 @@ def get_english_model_variant(base_model_dir: Optional[str] = None) -> Optional[
 
 
 class HebrewLexicon:
-    """Fast O(1) Hebrew word frequency lookup backed by model_assets/hebrew_words.pkl."""
+    """Fast O(1) Hebrew word frequency lookup backed by model_assets/hebrew_words.json."""
 
     def __init__(self, model_dir: Optional[str] = None):
         self.model_dir = model_dir
@@ -312,18 +310,18 @@ class HebrewLexicon:
         self._loaded = True
         candidates: List[str] = []
         if self.model_dir:
-            candidates.append(os.path.join(self.model_dir, "hebrew_words.pkl"))
+            candidates.append(os.path.join(self.model_dir, "hebrew_words.json"))
         root_dir = (
             getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
             if getattr(sys, "frozen", False)
             else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         )
-        candidates.append(os.path.join(root_dir, "model_assets", "hebrew_words.pkl"))
+        candidates.append(os.path.join(root_dir, "model_assets", "hebrew_words.json"))
         for path in candidates:
             if os.path.isfile(path):
                 try:
-                    with open(path, "rb") as f:
-                        data = pickle.load(f)
+                    with open(path, "r", encoding="utf-8") as f:
+                        data = json.load(f)
                     if isinstance(data, dict) and isinstance(data.get("counts"), dict):
                         self._counts = data["counts"]
                     elif isinstance(data, dict):
@@ -334,7 +332,7 @@ class HebrewLexicon:
                     return
                 except Exception as exc:
                     _log.warning("Failed to load Hebrew lexicon %s: %s", path, exc)
-        _log.warning("Hebrew lexicon hebrew_words.pkl not found or unreadable; lexicon validation failing closed.")
+        _log.warning("Hebrew lexicon hebrew_words.json not found or unreadable; lexicon validation failing closed.")
         self._counts = {}
 
     def _is_valid_two_letter(self, word: str) -> bool:
@@ -358,7 +356,7 @@ class HebrewLexicon:
         return False
 
     def word_freq(self, word: str) -> int:
-        """Returns corpus count from hebrew_words.pkl (0 if unknown or illegal final-letter form)."""
+        """Returns corpus count from hebrew_words.json (0 if unknown or illegal final-letter form)."""
         self._ensure_loaded()
         if not word or not self._counts:
             return 0
@@ -452,7 +450,7 @@ class HebrewLexicon:
         return False
 
 
-def _preprocess_trocr_image(img: Image.Image) -> torch.Tensor:
+def _preprocess_trocr_image(img: Image.Image) -> Any:
     """
     Pure-PIL/OpenCV preprocessing for TrOCR-small (384x384 RGB normalized to [-1, 1]).
     Avoids requiring torchvision in lightweight CPU/Docker/PyInstaller builds.
@@ -529,6 +527,8 @@ def _preprocess_trocr_image(img: Image.Image) -> torch.Tensor:
     im = im.resize((384, 384), Image.BICUBIC)
     arr = np.asarray(im, dtype=np.float32) / 255.0
     arr = (arr - 0.5) / 0.5
+    import torch
+
     return torch.from_numpy(arr).permute(2, 0, 1)
 
 
@@ -551,7 +551,8 @@ class EnglishRecognizer:
         self.model_dir = model_dir or resolve_english_model_dir(prefer_enhanced=prefer_enhanced)
         self.model_variant = _detect_trocr_variant(self.model_dir)
         self.model_id = ENHANCED_ENGLISH_MODEL_ID if self.model_variant == "base" else DEFAULT_ENGLISH_MODEL_ID
-        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self._device_pref = device
+        self._device = None
         if allow_download is None:
             env_allow = os.environ.get("OHR_HAKSAV_ALLOW_MODEL_DOWNLOAD", "").strip().lower() in ("1", "true", "yes")
             self.allow_download = env_allow and not _is_strict_offline()
@@ -562,6 +563,14 @@ class EnglishRecognizer:
         self._sp = None
         self._hf_tokenizer = None
         self._is_loaded = False
+
+    @property
+    def device(self) -> Any:
+        if self._device is None:
+            import torch
+
+            self._device = torch.device(self._device_pref or ("cuda" if torch.cuda.is_available() else "cpu"))
+        return self._device
 
     def is_ready(self) -> bool:
         return (
@@ -654,7 +663,6 @@ class EnglishRecognizer:
         text = re.sub(r" {2,}", " ", text).strip()
         return text
 
-    @torch.no_grad()
     def read(
         self,
         images: List[Image.Image],
@@ -669,67 +677,70 @@ class EnglishRecognizer:
         if not images:
             return ([], []) if return_confidence else []
 
+        import torch
+
         self.load()
         texts: List[str] = []
         confs: List[float] = []
         eff_beams = max(1, int(num_beams or 1))
         n_return = eff_beams if (eff_beams > 1 and rescore_beams) else 1
 
-        for start in range(0, len(images), batch_size):
-            chunk = images[start : start + batch_size]
-            batch_px = torch.stack([_preprocess_trocr_image(im) for im in chunk]).to(self.device)
-            gen_kwargs: Dict[str, Any] = {
-                "max_new_tokens": max_new_tokens,
-                "use_cache": True,
-                "output_scores": True,
-                "return_dict_in_generate": True,
-            }
-            if no_repeat_ngram_size and no_repeat_ngram_size > 0:
-                gen_kwargs["no_repeat_ngram_size"] = int(no_repeat_ngram_size)
-            if eff_beams > 1:
-                gen_kwargs["num_beams"] = eff_beams
-                gen_kwargs["num_return_sequences"] = n_return
-                gen_kwargs["early_stopping"] = True
+        with torch.no_grad():
+            for start in range(0, len(images), batch_size):
+                chunk = images[start : start + batch_size]
+                batch_px = torch.stack([_preprocess_trocr_image(im) for im in chunk]).to(self.device)
+                gen_kwargs: Dict[str, Any] = {
+                    "max_new_tokens": max_new_tokens,
+                    "use_cache": True,
+                    "output_scores": True,
+                    "return_dict_in_generate": True,
+                }
+                if no_repeat_ngram_size and no_repeat_ngram_size > 0:
+                    gen_kwargs["no_repeat_ngram_size"] = int(no_repeat_ngram_size)
+                if eff_beams > 1:
+                    gen_kwargs["num_beams"] = eff_beams
+                    gen_kwargs["num_return_sequences"] = n_return
+                    gen_kwargs["early_stopping"] = True
 
-            out = self._model.generate(batch_px, **gen_kwargs)
-            seqs = out.sequences.cpu()
-            scores = out.scores  # tuple of (batch, vocab) tensors when greedy
-            seq_scores = getattr(out, "sequences_scores", None)
+                out = self._model.generate(batch_px, **gen_kwargs)
+                seqs = out.sequences.cpu()
+                scores = out.scores  # tuple of (batch, vocab) tensors when greedy
+                seq_scores = getattr(out, "sequences_scores", None)
 
-            for b_idx in range(len(chunk)):
-                if eff_beams > 1 and seq_scores is not None and n_return > 1:
-                    cands: List[Tuple[str, float]] = []
-                    base_row = b_idx * n_return
-                    for k in range(n_return):
-                        row_idx = base_row + k
-                        if row_idx >= len(seqs):
-                            break
-                        cand_txt = self._decode_ids(seqs[row_idx].tolist())
-                        cand_logp = float(seq_scores[row_idx].item())
-                        cands.append((cand_txt, cand_logp))
-                    best_txt, best_conf = _select_best_english_beam(cands)
-                    texts.append(best_txt)
-                    confs.append(best_conf)
-                    continue
+                for b_idx in range(len(chunk)):
+                    if eff_beams > 1 and seq_scores is not None and n_return > 1:
+                        cands: List[Tuple[str, float]] = []
+                        base_row = b_idx * n_return
+                        for k in range(n_return):
+                            row_idx = base_row + k
+                            if row_idx >= len(seqs):
+                                break
+                            cand_txt = self._decode_ids(seqs[row_idx].tolist())
+                            cand_logp = float(seq_scores[row_idx].item())
+                            cands.append((cand_txt, cand_logp))
+                        best_txt, best_conf = _select_best_english_beam(cands)
+                        texts.append(best_txt)
+                        confs.append(best_conf)
+                        continue
 
-                row_idx = b_idx * n_return
-                seq_ids = seqs[row_idx].tolist()
-                decoded = self._decode_ids(seq_ids)
-                texts.append(decoded)
+                    row_idx = b_idx * n_return
+                    seq_ids = seqs[row_idx].tolist()
+                    decoded = self._decode_ids(seq_ids)
+                    texts.append(decoded)
 
-                if eff_beams > 1 and seq_scores is not None:
-                    conf = float(torch.exp(seq_scores[row_idx]).clamp(0.0, 1.0).item())
-                else:
-                    # Mean max-probability over emitted non-pad/non-eos tokens
-                    step_probs: List[float] = []
-                    for step_idx, step_logits in enumerate(scores):
-                        tok_id = seq_ids[step_idx + 1] if (step_idx + 1) < len(seq_ids) else 2
-                        if tok_id in (0, 1, 2):
-                            break
-                        prob = float(torch.softmax(step_logits[row_idx], dim=-1).max().item())
-                        step_probs.append(prob)
-                    conf = float(sum(step_probs) / len(step_probs)) if step_probs else 0.0
-                confs.append(conf)
+                    if eff_beams > 1 and seq_scores is not None:
+                        conf = float(torch.exp(seq_scores[row_idx]).clamp(0.0, 1.0).item())
+                    else:
+                        # Mean max-probability over emitted non-pad/non-eos tokens
+                        step_probs: List[float] = []
+                        for step_idx, step_logits in enumerate(scores):
+                            tok_id = seq_ids[step_idx + 1] if (step_idx + 1) < len(seq_ids) else 2
+                            if tok_id in (0, 1, 2):
+                                break
+                            prob = float(torch.softmax(step_logits[row_idx], dim=-1).max().item())
+                            step_probs.append(prob)
+                        conf = float(sum(step_probs) / len(step_probs)) if step_probs else 0.0
+                    confs.append(conf)
 
         if return_confidence:
             return texts, confs
