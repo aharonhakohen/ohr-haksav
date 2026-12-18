@@ -311,6 +311,21 @@
       color: var(--notice-text);
     }
     .notice-bar a { color: var(--gold-text); font-weight: 700; text-decoration: underline; }
+    .notice-summary-row {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      width: 100%;
+    }
+    .notice-details {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      width: 100%;
+    }
     .notice-toggle-btn {
       display: none;
       background: none;
@@ -1385,6 +1400,7 @@
       .topbar-actions .btn { min-height: 40px; padding: 6px 10px; }
       .topbar-win-cta { display: none; }
       .notice-bar { padding: 8px 11px; font-size: 0.8rem; gap: 6px; }
+      .notice-summary-row { display: flex; }
       .notice-toggle-btn { display: inline-flex; align-items: center; }
       .notice-bar.mobile-collapsed .notice-details { display: none; }
       .camera-card { order: -1; min-width: 0; flex-direction: row; justify-content: space-between; padding: 12px 14px; }
@@ -1421,7 +1437,7 @@
       </div>
 
       <div class="topbar-actions">
-        <button type="button" id="uiLangToggleBtn" class="btn btn-nav btn-sm" title="Switch interface language" aria-label="Switch interface language to Hebrew">עברית</button>
+        <button type="button" id="uiLangToggleBtn" class="btn btn-nav btn-sm" title="Switch interface language" aria-label="עברית — Switch interface language to Hebrew">עברית</button>
         <button type="button" id="themeToggleBtn" class="btn btn-nav btn-sm" title="Toggle Dark / Light Mode" aria-label="Toggle Dark Mode" aria-pressed="false"></button>
         <a id="backToHubLink" href="{{ hub_url }}" data-base-href="{{ hub_url }}" class="btn btn-nav btn-sm" data-i18n="all_tools">← All Tools</a>
         <a href="{{ windows_download_url }}" target="_blank" rel="noopener noreferrer" class="btn btn-gold btn-sm topbar-win-cta" data-i18n="download_windows_btn">
@@ -1433,11 +1449,11 @@
 
   <main class="wrap">
     <div id="noticeBar" class="notice-bar mobile-collapsed">
-      <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%;">
+      <div class="notice-summary-row">
         <span data-i18n-html="privacy_notice_short"><strong>Privacy &amp; Speed:</strong> Processed in RAM, discarded right after scanning.</span>
         <button type="button" id="noticeToggleBtn" class="notice-toggle-btn" aria-expanded="false" aria-controls="noticeDetails" data-i18n="details_btn">Details</button>
       </div>
-      <div id="noticeDetails" class="notice-details" style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; width:100%;">
+      <div id="noticeDetails" class="notice-details">
         <span data-i18n-html="privacy_notice">
           <strong>Privacy &amp; Speed:</strong> Notebook photos are processed in server RAM and discarded immediately after scanning — never saved on disk. Learned corrections are stored privately in your browser.
         </span>
@@ -1511,7 +1527,7 @@
         <div class="options-grid">
           <label class="opt-check" style="gap:8px;" title="Auto-detects Hebrew & English together (skips English engine on pure-Hebrew pages for full speed); or force a single language">
             <span data-i18n="opt_lang">🌐 Language:</span>
-            <select id="optLanguage" class="styled-select" aria-label="OCR Language">
+            <select id="optLanguage" class="styled-select" aria-label="OCR Language" data-i18n-aria-label="opt_lang_aria">
               <option value="he+en" selected data-i18n="opt_lang_auto">✨ Auto (Hebrew &amp; English)</option>
               <option value="he" data-i18n="opt_lang_he">Force Hebrew Only</option>
               <option value="en" data-i18n="opt_lang_en">Force English Only</option>
@@ -1915,6 +1931,11 @@
           camera_hint: "On a phone or tablet?",
           take_photo: "📷 Take Photo",
           opt_lang: "🌐 OCR Language:",
+          opt_lang_aria: "OCR Language",
+          default_profile_label: "Default",
+          rules_empty: "No personal rules saved in this profile yet. Built-in Yeshiva abbreviations are already active automatically.",
+          rules_no_match: "No matching rules found.",
+          rule_disabled_tag: "Disabled",
           opt_lang_auto: "✨ Auto (Hebrew & English)",
           opt_lang_he: "Force Hebrew Only",
           opt_lang_en: "Force English Only",
@@ -2005,6 +2026,11 @@
           camera_hint: "בטלפון או בטאבלט?",
           take_photo: "📷 צלם דף",
           opt_lang: "🌐 שפת סריקה:",
+          opt_lang_aria: "שפת זיהוי OCR",
+          default_profile_label: "ברירת מחדל",
+          rules_empty: "אין עדיין כללים אישיים בפרופיל זה. קיצורי ישיבה מובנים כבר פעילים באופן אוטומטי.",
+          rules_no_match: "לא נמצאו כללים תואמים.",
+          rule_disabled_tag: "מושבת",
           opt_lang_auto: "✨ אוטומטי (עברית ואנגלית)",
           opt_lang_he: "עברית בלבד",
           opt_lang_en: "אנגלית בלבד",
@@ -2320,7 +2346,9 @@
         uiLangToggleBtn.textContent = uiLang === "he" ? "EN" : "עברית";
         uiLangToggleBtn.setAttribute(
           "aria-label",
-          uiLang === "he" ? "Switch interface language to English" : "החלף שפת ממשק לעברית"
+          uiLang === "he"
+            ? "EN — החלף שפת ממשק לאנגלית"
+            : "עברית — Switch interface language to Hebrew"
         );
         document.querySelectorAll("[data-i18n]").forEach(function (el) {
           const key = el.getAttribute("data-i18n");
@@ -2359,6 +2387,10 @@
         }
         if (appliedFixesModalBackdrop && !appliedFixesModalBackdrop.classList.contains("hidden")) {
           renderAppliedFixesList();
+        }
+        if (rulesModalBackdrop && !rulesModalBackdrop.classList.contains("hidden")) {
+          renderProfileSelector();
+          renderRulesTable();
         }
         if (learnModalBackdrop && !learnModalBackdrop.classList.contains("hidden")) {
           if (learnPairsList.querySelector("input[type='checkbox']")) {
@@ -4412,7 +4444,8 @@
           const opt = document.createElement("option");
           opt.value = name;
           const count = Array.isArray(store[name]) ? store[name].length : 0;
-          opt.textContent = name + " (" + count + ")";
+          const displayName = name === DEFAULT_PROFILE ? (I18N[uiLang].default_profile_label || name) : name;
+          opt.textContent = displayName + " (" + count + ")";
           if (name === active) opt.selected = true;
           profileSelect.appendChild(opt);
         });
@@ -4481,8 +4514,8 @@
           td.style.color = "var(--text-muted)";
           td.style.padding = "18px";
           td.textContent = rules.length === 0
-            ? "No personal rules saved in this profile yet. Built-in Yeshiva abbreviations are already active automatically."
-            : "No matching rules found.";
+            ? (I18N[uiLang].rules_empty || "No personal rules saved in this profile yet. Built-in Yeshiva abbreviations are already active automatically.")
+            : (I18N[uiLang].rules_no_match || "No matching rules found.");
           tr.appendChild(td);
           rulesTableBody.appendChild(tr);
           return;
@@ -4502,7 +4535,7 @@
           if (rule.is_active === false) {
             const tag = document.createElement("span");
             tag.className = "disabled-tag";
-            tag.textContent = "Disabled";
+            tag.textContent = I18N[uiLang].rule_disabled_tag || "Disabled";
             tdCorr.appendChild(tag);
           }
 
