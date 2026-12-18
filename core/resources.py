@@ -83,7 +83,13 @@ def get_app_data_dir() -> str:
                         dst_sub = os.path.join(base_dir, sub)
                         if os.path.isdir(src_sub) and not os.path.exists(dst_sub):
                             shutil.copytree(src_sub, dst_sub)
-                    for fname in ("profiles_config.json", "ui_settings.json", "learned_corrections.db"):
+                    for fname in (
+                        "profiles_config.json",
+                        "ui_settings.json",
+                        "learned_corrections.db",
+                        "learned_corrections.db-wal",
+                        "learned_corrections.db-shm",
+                    ):
                         s_f = os.path.join(old_dir, fname)
                         d_f = os.path.join(base_dir, fname)
                         if os.path.isfile(s_f) and not os.path.exists(d_f):

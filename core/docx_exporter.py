@@ -177,7 +177,14 @@ def export_notes_to_docx(
         for pg in pages
     )
     pages_have_lat = any(_LATIN_RE.search(str(pg.get("text", ""))) for pg in pages)
-    is_english_doc = bool(pages_have_lat and not pages_have_heb and not _HEBREW_RE.search(author_name or ""))
+    meta_has_heb = any(
+        _HEBREW_RE.search(s or "") for s in (document_title, document_subtitle, author_name)
+    )
+    is_english_doc = bool(
+        (pages_have_lat or _LATIN_RE.search(document_title or ""))
+        and not pages_have_heb
+        and not meta_has_heb
+    )
     sect_bidi_val = '0' if is_english_doc else '1'
 
     # Configure first section direction (LTR for pure English, RTL for Hebrew/Mixed)

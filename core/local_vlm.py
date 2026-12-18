@@ -33,6 +33,25 @@ def is_local_loopback_url(url: str) -> bool:
         return False
 
 
+class _LoopbackOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Rejects any HTTP redirect whose target is not a strict loopback host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_local_loopback_url(newurl):
+            raise urllib.error.HTTPError(
+                newurl, code, f"Blocked non-loopback redirect to {newurl}", headers, fp
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _build_loopback_opener() -> urllib.request.OpenerDirector:
+    """Creates a urllib opener that bypasses system proxies and blocks non-loopback redirects."""
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _LoopbackOnlyRedirectHandler(),
+    )
+
+
 def refine_line_with_local_vlm(
     crop: Image.Image,
     draft_text: str,
@@ -76,8 +95,9 @@ def refine_line_with_local_vlm(
         headers={"Content-Type": "application/json"},
         method="POST",
     )
+    opener = _build_loopback_opener()
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         cleaned = str(data.get("response", "")).strip()
         return cleaned if cleaned else None

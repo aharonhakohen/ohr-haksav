@@ -232,6 +232,10 @@ QToolButton:disabled {
     border-color: #313244;
 }
 
+QToolButton:focus, QPushButton:focus {
+    border: 2px solid #93c5fd;
+}
+
 QPushButton {
     background-color: #2b2d42;
     color: #e6eaf8;
@@ -414,6 +418,11 @@ QTabBar::tab:selected {
     border-bottom: 2px solid #3b82f6;
 }
 
+QTabBar::tab:focus {
+    border: 2px solid #93c5fd;
+    color: #ffffff;
+}
+
 QTabBar::tab:hover:!selected {
     background-color: #313248;
     color: #ffffff;
@@ -444,6 +453,15 @@ QCheckBox, QRadioButton {
     color: #e6eaf8;
     spacing: 8px;
     background: transparent;
+}
+
+QCheckBox:focus, QRadioButton:focus {
+    border: 1px dashed #93c5fd;
+    border-radius: 4px;
+}
+
+QCheckBox::indicator:focus, QRadioButton::indicator:focus {
+    border-color: #93c5fd;
 }
 
 QCheckBox:disabled, QRadioButton:disabled {
@@ -502,6 +520,10 @@ QListWidget {
     border-radius: 8px;
     padding: 4px;
     outline: none;
+}
+
+QListWidget:focus {
+    border: 2px solid #93c5fd;
 }
 
 QListWidget::item {
@@ -820,6 +842,10 @@ QToolButton:disabled {
     border-color: #e2e8f0;
 }
 
+QToolButton:focus, QPushButton:focus {
+    border: 2px solid #2563eb;
+}
+
 QPushButton {
     background-color: #f1f5f9;
     color: #0f172a;
@@ -997,6 +1023,11 @@ QTabBar::tab:selected {
     border-bottom: 2px solid #2563eb;
 }
 
+QTabBar::tab:focus {
+    border: 2px solid #2563eb;
+    color: #0f172a;
+}
+
 QTabBar::tab:hover:!selected {
     background-color: #e2e8f0;
     color: #0f172a;
@@ -1027,6 +1058,15 @@ QCheckBox, QRadioButton {
     color: #0f172a;
     spacing: 8px;
     background: transparent;
+}
+
+QCheckBox:focus, QRadioButton:focus {
+    border: 1px dashed #2563eb;
+    border-radius: 4px;
+}
+
+QCheckBox::indicator:focus, QRadioButton::indicator:focus {
+    border-color: #2563eb;
 }
 
 QCheckBox:disabled, QRadioButton:disabled {
@@ -1085,6 +1125,10 @@ QListWidget {
     border-radius: 8px;
     padding: 4px;
     outline: none;
+}
+
+QListWidget:focus {
+    border: 2px solid #2563eb;
 }
 
 QListWidget::item {

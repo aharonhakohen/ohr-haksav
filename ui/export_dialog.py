@@ -95,8 +95,9 @@ class WordExportDialog(QDialog):
         layout.addLayout(btn_row)
 
     def get_options(self) -> dict:
+        default_doc_title = "Handwritten Notes" if self.english_mode else t("export_default_title")
         return {
-            "title": self.inp_title.text().strip() or t("export_default_title"),
+            "title": self.inp_title.text().strip() or default_doc_title,
             "subtitle": self.inp_subtitle.text().strip(),
             "author": self.inp_author.text().strip(),
             "layout_mode": self.cmb_layout.currentData(),

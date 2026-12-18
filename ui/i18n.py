@@ -8,23 +8,7 @@ Supported languages: English ("en"), Hebrew ("he").
 import os
 import json
 
-
-def get_app_data_dir() -> str:
-    if os.environ.get("OHR_HAKSAV_DATA_DIR"):
-        return os.environ["OHR_HAKSAV_DATA_DIR"]
-    if os.environ.get("KSAV_KOOKER_DATA_DIR"):
-        return os.environ["KSAV_KOOKER_DATA_DIR"]
-    base = os.environ.get("APPDATA", os.path.expanduser("~"))
-    new_dir = os.path.join(base, "OhrHaKsav")
-    old_dir = os.path.join(base, "KsavKooker")
-    if os.path.exists(old_dir) and not os.path.exists(new_dir):
-        try:
-            import shutil
-            shutil.copytree(old_dir, new_dir)
-        except Exception:
-            pass
-    return new_dir
-
+from core.resources import get_app_data_dir
 
 SETTINGS_PATH = os.path.join(get_app_data_dir(), "ui_settings.json")
 
@@ -475,6 +459,7 @@ STRINGS = {
         "about_terms_text": "Ohr HaKsav is provided 100% free of charge for personal, educational, and communal use and distribution (MIT License, as-is), on the condition and heartfelt request of the developer that he merit a small share (chelek) in the Torah learning, chiddushim, and mitzvos enhanced through the use of this software.",
         "about_support_title": "Feedback, Bug Reports & Support:",
         "about_support_text": "Questions, feedback, or error reports: email support@torahdesk.org (attaching a screenshot of any error is always helpful!).",
+        "support_error_hint": "Need help? Email support@torahdesk.org (attaching a screenshot of this error is always helpful).",
         "about_guide_btn": "📖 User Guide & Tutorial (F1)",
         "about_close_btn": "Close",
     },
@@ -925,6 +910,7 @@ STRINGS = {
         "about_terms_text": "תוכנת אור הכתב ניתנת לשימוש והפצה בחינם לכל לומדי התורה (רישיון MIT), על מנת ולתנאי שלמפתח התוכנה יהיה חלק קטן וזכות בכל לימוד התורה, החידושים והשיעורים הנכתבים והנערכים באמצעותה.",
         "about_support_title": "משוב, תקלות ותמיכה:",
         "about_support_text": "לשאלות, הצעות או דיווח על שגיאות: שלחו מייל אל support@torahdesk.org (צירוף צילום מסך של השגיאה תמיד עוזר מאוד!).",
+        "support_error_hint": "צריכים עזרה? שלחו מייל אל support@torahdesk.org (צירוף צילום מסך של השגיאה תמיד עוזר מאוד).",
         "about_guide_btn": "📖 מדריך למשתמש והדרכה (F1)",
         "about_close_btn": "סגור",
     },
@@ -1000,3 +986,8 @@ def t(key: str, **kwargs) -> str:
 def get_current_language() -> str:
     """Get currently active language code ('en' or 'he')."""
     return I18nManager.instance().current_lang
+
+
+def get_support_error_hint() -> str:
+    """Localized support email and screenshot guidance appended to error dialogs."""
+    return t("support_error_hint")

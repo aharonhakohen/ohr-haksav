@@ -17,12 +17,15 @@ import html
 import hashlib
 import json
 import os
+import re
 import shutil
-import socket
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
 import urllib.request
+import zipfile
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QProgressBar, QTextBrowser, QRadioButton, QButtonGroup,
@@ -33,16 +36,103 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtGui import QIcon, QPixmap, QGuiApplication, QCursor
 
 from core.resources import get_resource_path, get_app_version
-from ui.i18n import t, SETTINGS_PATH, get_current_language
+from ui.i18n import t, SETTINGS_PATH, get_current_language, get_support_error_hint
 from ui.theme import get_html_palette
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_ONLINE_URL = "https://raw.githubusercontent.com/aharonhakohen/ohr-haksav/main/public/version.json"
 DEFAULT_RELEASE_URL = "https://github.com/aharonhakohen/ohr-haksav/releases"
 FALLBACK_ONLINE_URLS = [
-    "https://raw.githubusercontent.com/aharonhakohen/ohr-haksav/main/public/version.json",
-    "https://raw.githubusercontent.com/aharonhakohen/ksav-kooker/main/public/version.json",
+    DEFAULT_ONLINE_URL,
 ]
+ALLOWED_DOWNLOAD_HOSTS = frozenset({"github.com", "objects.githubusercontent.com"})
+ALLOWED_MANIFEST_HOSTS = frozenset({"raw.githubusercontent.com", "github.com", "objects.githubusercontent.com"})
+_SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def normalize_semver(v_str: str) -> str:
+    """Strips optional leading 'v'/'V' and whitespace."""
+    return str(v_str or "").strip().lstrip("vV")
+
+
+def is_valid_semver(v_str: str) -> bool:
+    """Strictly validates X.Y.Z numeric release version strings."""
+    return bool(_SEMVER_RE.fullmatch(normalize_semver(v_str)))
+
+
+def is_valid_sha256_hex(digest: str) -> bool:
+    """Returns True only for a valid 64-character lowercase/uppercase hexadecimal SHA-256 digest."""
+    return bool(_SHA256_HEX_RE.fullmatch((digest or "").strip().lower()))
+
+
+def is_allowed_update_url(url: str, *, allow_raw: bool = False) -> bool:
+    """Enforces HTTPS and an explicit GitHub host allowlist for remote updates."""
+    try:
+        parsed = urllib.parse.urlparse((url or "").strip())
+        if parsed.scheme.lower() != "https":
+            return False
+        host = (parsed.hostname or "").lower()
+        allowed = ALLOWED_MANIFEST_HOSTS if allow_raw else ALLOWED_DOWNLOAD_HOSTS
+        return host in allowed
+    except Exception:
+        return False
+
+
+class _StrictUpdateRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Blocks redirects that downgrade from HTTPS or jump outside allowed hosts."""
+
+    def __init__(self, allow_raw: bool = False):
+        super().__init__()
+        self.allow_raw = allow_raw
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_allowed_update_url(newurl, allow_raw=self.allow_raw):
+            raise urllib.error.HTTPError(
+                newurl, code, f"Blocked redirect to untrusted update URL: {newurl}", headers, fp
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _build_update_opener(*, allow_raw: bool = False) -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(_StrictUpdateRedirectHandler(allow_raw=allow_raw))
+
+
+def extract_zip_safely(zip_path: str, dest_dir: str) -> list:
+    """
+    Extracts a zip archive into `dest_dir` with strict Zip-Slip and symlink rejection.
+    Returns list of extracted file paths.
+    """
+    real_dest = os.path.realpath(dest_dir)
+    os.makedirs(real_dest, exist_ok=True)
+    extracted = []
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            member_name = info.filename
+            # Reject symlinks
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise ValueError(f"Refusing to extract symlink entry from patch: {member_name}")
+            # Reject absolute paths, drive letters, and parent-dir traversals
+            norm_member = member_name.replace("\\", "/")
+            if norm_member.startswith("/") or re.match(r"^[A-Za-z]:", norm_member):
+                raise ValueError(f"Unsafe absolute path in patch archive: {member_name}")
+            if ".." in norm_member.split("/"):
+                raise ValueError(f"Unsafe path traversal entry in patch archive: {member_name}")
+
+            target_path = os.path.realpath(os.path.join(real_dest, *norm_member.split("/")))
+            if os.path.commonpath([real_dest, target_path]) != real_dest:
+                raise ValueError(f"Archive entry escapes target directory: {member_name}")
+
+            if info.is_dir():
+                os.makedirs(target_path, exist_ok=True)
+                continue
+
+            os.makedirs(os.path.dirname(target_path), exist_ok=True)
+            with zf.open(info, "r") as src, open(target_path, "wb") as dst:
+                shutil.copyfileobj(src, dst, length=1024 * 64)
+            extracted.append(target_path)
+    return extracted
 
 
 def is_strict_offline_mode() -> bool:
@@ -76,36 +166,36 @@ def compute_file_sha256(file_path: str) -> str:
 
 
 def verify_file_sha256(file_path: str, expected_sha256: str) -> bool:
-    """Verifies file integrity against expected SHA-256 hex digest (fails closed if empty)."""
+    """Verifies file integrity against expected 64-hex SHA-256 digest (fails closed if empty or malformed)."""
     expected = (expected_sha256 or "").strip().lower()
-    if not expected:
+    if not is_valid_sha256_hex(expected):
         return False
     actual = compute_file_sha256(file_path)
     return actual == expected
 
 
 def is_connected_to_internet(timeout: float = 2.0) -> bool:
-    """Fast check to see if an internet connection is available. Blocked in strict air-gap mode."""
+    """HTTPS connectivity probe against DEFAULT_ONLINE_URL. Blocked in strict air-gap mode."""
     if is_strict_offline_mode():
         return False
-    for host in ("8.8.8.8", "1.1.1.1"):
+    opener = _build_update_opener(allow_raw=True)
+    headers = {"User-Agent": f"OhrHaKsav-Updater/{get_app_version()}"}
+    for method in ("HEAD", "GET"):
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.settimeout(timeout)
-            s.connect((host, 53))
-            s.close()
-            return True
-        except (OSError, socket.timeout):
-            continue
-    try:
-        req = urllib.request.Request(
-            "http://www.msftconnecttest.com/connecttest.txt",
-            headers={"User-Agent": "OhrHaKsav"},
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status == 200
-    except Exception:
-        pass
+            req = urllib.request.Request(DEFAULT_ONLINE_URL, headers=headers, method=method)
+            with opener.open(req, timeout=timeout) as resp:
+                status = getattr(resp, "status", 200)
+                if 200 <= status < 400:
+                    return True
+                if method == "HEAD" and status == 405:
+                    continue
+                return False
+        except urllib.error.HTTPError as err:
+            if method == "HEAD" and err.code == 405:
+                continue
+            return False
+        except Exception:
+            return False
     return False
 
 
@@ -219,15 +309,41 @@ class DownloadWorker(QThread):
         self._is_cancelled = True
 
     def run(self):
+        if not is_valid_semver(self.version):
+            self.error.emit(
+                f"Invalid update version format: '{self.version}'.\n\n{get_support_error_hint()}"
+            )
+            return
+
+        if not is_valid_sha256_hex(self.expected_sha256):
+            self.error.emit(
+                "Security Verification Failed: Missing or invalid SHA-256 checksum in update manifest.\n\n"
+                "The download was blocked to protect your computer.\n\n"
+                f"{get_support_error_hint()}"
+            )
+            return
+
+        urls_to_try = []
+        for candidate in (self.download_url, self.fallback_url):
+            c = (candidate or "").strip()
+            if c and c not in urls_to_try:
+                if is_allowed_update_url(c, allow_raw=False):
+                    urls_to_try.append(c)
+
+        if not urls_to_try:
+            self.error.emit(
+                "Blocked untrusted or non-HTTPS update download URL.\n\n"
+                f"{get_support_error_hint()}"
+            )
+            return
+
+        safe_ver = normalize_semver(self.version)
         suffix = ".zip" if self.is_patch else ".exe"
-        prefix = f"OhrHaKsav_{'Patch' if self.is_patch else 'Setup'}_v{self.version}_"
+        prefix = f"OhrHaKsav_{'Patch' if self.is_patch else 'Setup'}_v{safe_ver}_"
         fd, dest_path = tempfile.mkstemp(suffix=suffix, prefix=prefix)
         os.close(fd)
 
-        urls_to_try = [self.download_url]
-        if self.fallback_url and self.fallback_url not in urls_to_try:
-            urls_to_try.append(self.fallback_url)
-
+        opener = _build_update_opener(allow_raw=False)
         last_err = None
         for url in urls_to_try:
             if self._is_cancelled:
@@ -238,7 +354,7 @@ class DownloadWorker(QThread):
                     url,
                     headers={"User-Agent": f"OhrHaKsav-Updater/{CURRENT_VERSION}"},
                 )
-                with urllib.request.urlopen(req, timeout=30) as resp:
+                with opener.open(req, timeout=30) as resp:
                     tot_bytes = int(resp.headers.get("Content-Length", 0))
                     cur_bytes = 0
                     chunk_size = 1024 * 128
@@ -250,28 +366,26 @@ class DownloadWorker(QThread):
                                 break
                             f.write(chunk)
                             cur_bytes += len(chunk)
-                            pct = int((cur_bytes / max(1, tot_bytes)) * 100) if tot_bytes > 0 else 0
+                            pct = min(100, int((cur_bytes / max(1, tot_bytes)) * 100)) if tot_bytes > 0 else 0
                             self.progress.emit(cur_bytes, tot_bytes, pct)
 
                     if self._is_cancelled:
                         self._remove_quietly(dest_path)
                         return
 
-                sha_verified = False
-                if self.expected_sha256:
-                    if not verify_file_sha256(dest_path, self.expected_sha256):
-                        actual = compute_file_sha256(dest_path)
-                        self._remove_quietly(dest_path)
-                        self.error.emit(
-                            f"Security Verification Failed (SHA-256 Mismatch)!\n\n"
-                            f"Expected: {self.expected_sha256[:16]}...\n"
-                            f"Received: {actual[:16]}...\n\n"
-                            f"The downloaded file was deleted for your safety. Please retry or download manually."
-                        )
-                        return
-                    sha_verified = True
+                if not verify_file_sha256(dest_path, self.expected_sha256):
+                    actual = compute_file_sha256(dest_path)
+                    self._remove_quietly(dest_path)
+                    self.error.emit(
+                        f"Security Verification Failed (SHA-256 Mismatch)!\n\n"
+                        f"Expected: {self.expected_sha256[:16]}...\n"
+                        f"Received: {actual[:16]}...\n\n"
+                        f"The downloaded file was deleted for your safety. Please retry or download manually.\n\n"
+                        f"{get_support_error_hint()}"
+                    )
+                    return
 
-                self.finished.emit(dest_path, self.is_patch, sha_verified)
+                self.finished.emit(dest_path, self.is_patch, True)
                 return
             except Exception as err:
                 last_err = err
@@ -279,9 +393,9 @@ class DownloadWorker(QThread):
 
         self._remove_quietly(dest_path)
         if last_err:
-            self.error.emit(str(last_err))
+            self.error.emit(f"{last_err}\n\n{get_support_error_hint()}")
         else:
-            self.error.emit("Failed to download update package.")
+            self.error.emit(f"Failed to download update package.\n\n{get_support_error_hint()}")
 
     @staticmethod
     def _remove_quietly(path: str):
@@ -343,11 +457,14 @@ class StartupUpdateWorker(QThread):
                     return
 
                 req_url = source_online_url.strip() or DEFAULT_ONLINE_URL
-                urls = [req_url]
+                urls = []
+                if is_allowed_update_url(req_url, allow_raw=True):
+                    urls.append(req_url)
                 for fb in FALLBACK_ONLINE_URLS:
-                    if fb not in urls:
+                    if fb not in urls and is_allowed_update_url(fb, allow_raw=True):
                         urls.append(fb)
 
+                opener = _build_update_opener(allow_raw=True)
                 for url in urls:
                     if self.isInterruptionRequested():
                         return
@@ -356,7 +473,7 @@ class StartupUpdateWorker(QThread):
                             url,
                             headers={"User-Agent": f"OhrHaKsav-Updater/{CURRENT_VERSION}", "Accept": "application/json"},
                         )
-                        with urllib.request.urlopen(req, timeout=8) as resp:
+                        with opener.open(req, timeout=8) as resp:
                             candidate = json.loads(resp.read().decode("utf-8"))
                             if candidate and "version" in candidate:
                                 data = candidate
@@ -421,15 +538,15 @@ class CheckUpdateWorker(QThread):
 
                 self.status_updated.emit(t("update_status_net_ok"))
 
-                req_url = self.source_path.strip()
-                if not req_url or "TorahNotesOCR" in req_url:
-                    req_url = DEFAULT_ONLINE_URL
-
-                urls_to_try = [req_url]
+                req_url = self.source_path.strip() or DEFAULT_ONLINE_URL
+                urls_to_try = []
+                if is_allowed_update_url(req_url, allow_raw=True):
+                    urls_to_try.append(req_url)
                 for fb in FALLBACK_ONLINE_URLS:
-                    if fb not in urls_to_try:
+                    if fb not in urls_to_try and is_allowed_update_url(fb, allow_raw=True):
                         urls_to_try.append(fb)
 
+                opener = _build_update_opener(allow_raw=True)
                 last_err = None
                 for url in urls_to_try:
                     if self.isInterruptionRequested():
@@ -442,7 +559,7 @@ class CheckUpdateWorker(QThread):
                                 "Accept": "application/json, text/plain, */*",
                             },
                         )
-                        with urllib.request.urlopen(req, timeout=10) as resp:
+                        with opener.open(req, timeout=10) as resp:
                             raw = resp.read().decode("utf-8")
                             candidate = json.loads(raw)
                             if candidate and "version" in candidate:
@@ -553,7 +670,7 @@ class UpdateDialog(QDialog):
                     self.source_type = cfg.get("update_source_type", self.source_type)
                     self.source_local_path = cfg.get("update_local_path", self.source_local_path)
                     self.source_online_url = cfg.get("update_online_url", self.source_online_url)
-                    if not self.source_online_url or "TorahNotesOCR" in self.source_online_url:
+                    if not self.source_online_url or not is_allowed_update_url(self.source_online_url, allow_raw=True):
                         self.source_online_url = DEFAULT_ONLINE_URL
                     self.auto_check_startup = cfg.get("update_auto_check", True)
                     self.offline_only = bool(cfg.get("offline_only", False))
@@ -894,13 +1011,22 @@ class UpdateDialog(QDialog):
         pal = get_html_palette(widget=self.parent() or self)
         dir_style = "direction: rtl; text-align: right;" if self.is_hebrew else "direction: ltr; text-align: left;"
         safe_err = html.escape(str(err_msg))
+        safe_hint = html.escape(get_support_error_hint())
         body_html = f"""
         <div style="font-family: 'Segoe UI', sans-serif; line-height: 1.55; padding: 8px; {dir_style}">
             <p style="color: {pal['danger']};"><b>{html.escape(t('update_err_hdr'))}</b></p>
             <p style="color: {pal['text']}; white-space: pre-wrap;">{safe_err}</p>
+            <p style="color: {pal['muted']}; font-size: 12px;">{safe_hint}</p>
         </div>
         """
         self.browser_details.setHtml(body_html)
+
+    def _request_parent_close(self) -> bool:
+        """Closes parent main window first so closeEvent() saves state cleanly; returns False if cancelled."""
+        parent = self.parent()
+        if parent is not None and callable(getattr(parent, "close", None)):
+            return bool(parent.close())
+        return True
 
     def _can_use_delta_patch(self) -> bool:
         if not getattr(sys, "frozen", False):
@@ -913,22 +1039,35 @@ class UpdateDialog(QDialog):
         if self.download_worker and self.download_worker.isRunning():
             return
 
-        remote_ver = str(self.latest_data.get("version", self.current_version)).lstrip("vV")
+        remote_ver = normalize_semver(self.latest_data.get("version", self.current_version))
+        if not is_valid_semver(remote_ver):
+            QMessageBox.critical(
+                self,
+                t("update_err_hdr"),
+                f"Invalid release version in update manifest: '{remote_ver}'.\n\n{get_support_error_hint()}",
+            )
+            return
 
         # 1a. Local lightweight delta patch available (NEVER delete original UNC/shared file!)
         local_patch = self.latest_data.get("_local_patch_path", "")
         if self._can_use_delta_patch() and local_patch and os.path.exists(local_patch):
             expected_sha = str(self.latest_data.get("patchSha256", "")).strip()
-            sha_verified = False
-            if expected_sha:
-                if not verify_file_sha256(local_patch, expected_sha):
-                    QMessageBox.critical(
-                        self,
-                        "Security Verification Failed",
-                        "Local delta patch failed SHA-256 integrity verification and was aborted.",
-                    )
-                    return
-                sha_verified = True
+            if not is_valid_sha256_hex(expected_sha):
+                QMessageBox.critical(
+                    self,
+                    "Security Verification Failed",
+                    "Local delta patch is missing a valid SHA-256 checksum in version.json and was blocked.\n\n"
+                    f"{get_support_error_hint()}",
+                )
+                return
+            if not verify_file_sha256(local_patch, expected_sha):
+                QMessageBox.critical(
+                    self,
+                    "Security Verification Failed",
+                    "Local delta patch failed SHA-256 integrity verification and was aborted.\n\n"
+                    f"{get_support_error_hint()}",
+                )
+                return
 
             # Always copy local/UNC patch to a private temp file so the shared patch is never deleted!
             fd, temp_patch = tempfile.mkstemp(suffix=".zip", prefix=f"OhrHaKsav_Patch_v{remote_ver}_")
@@ -940,10 +1079,14 @@ class UpdateDialog(QDialog):
                     os.remove(temp_patch)
                 except Exception:
                     pass
-                QMessageBox.critical(self, t("update_err_hdr"), f"Could not stage local patch file:\n{e}")
+                QMessageBox.critical(
+                    self,
+                    t("update_err_hdr"),
+                    f"Could not stage local patch file:\n{e}\n\n{get_support_error_hint()}",
+                )
                 return
 
-            self._apply_delta_patch_and_restart(temp_patch, sha_verified=sha_verified)
+            self._apply_delta_patch_and_restart(temp_patch, sha_verified=True)
             return
 
         # 1b. Local setup executable available
@@ -965,12 +1108,28 @@ class UpdateDialog(QDialog):
         if use_patch:
             download_url = patch_url
             fallback_url = ""
-            expected_sha = self.latest_data.get("patchSha256", "")
+            expected_sha = str(self.latest_data.get("patchSha256", "")).strip()
         else:
             custom_dl_url = self.latest_data.get("installerDownloadUrl", "")
             download_url = custom_dl_url or f"https://github.com/aharonhakohen/ohr-haksav/releases/download/v{remote_ver}/OhrHaKsav_Setup_v{remote_ver}.exe"
             fallback_url = f"https://github.com/aharonhakohen/ohr-haksav/releases/download/v{remote_ver}/OhrHaKsav_Setup.exe"
-            expected_sha = self.latest_data.get("installerSha256", "")
+            expected_sha = str(self.latest_data.get("installerSha256", "")).strip()
+
+        if not is_valid_sha256_hex(expected_sha):
+            QMessageBox.critical(
+                self,
+                "Security Verification Failed",
+                "Update manifest is missing a valid SHA-256 checksum. Download blocked for your safety.\n\n"
+                f"{get_support_error_hint()}",
+            )
+            return
+        if not is_allowed_update_url(download_url, allow_raw=False):
+            QMessageBox.critical(
+                self,
+                t("update_err_hdr"),
+                f"Blocked untrusted or non-HTTPS download URL.\n\n{get_support_error_hint()}",
+            )
+            return
 
         self.btn_install_now.setEnabled(False)
         self.btn_install_now.setText(t("update_btn_downloading", pct=0))
@@ -1025,59 +1184,118 @@ class UpdateDialog(QDialog):
 
         # ONLY launch the installer when the user clicks Yes!
         if reply == QMessageBox.StandardButton.Yes:
+            if not self._request_parent_close():
+                DownloadWorker._remove_quietly(dest_path)
+                return
             _launch_executable_safely(dest_path)
             QApplication.quit()
+        else:
+            DownloadWorker._remove_quietly(dest_path)
 
     def _apply_delta_patch_and_restart(self, patch_zip_path: str, sha_verified: bool = False):
         """
-        Applies a staged temp delta patch zip cleanly over the installed app folder
-        after waiting for this process PID to exit (up to 15s), then restarts OhrHaKsav.exe.
+        Safely extracts a staged temp delta patch zip into a staging folder with Zip-Slip checks,
+        then waits for this process PID to exit (up to 15s), backs up overwritten files with
+        rollback on failure, copies staged files over the app folder, and restarts OhrHaKsav.exe.
         """
+        if not sha_verified:
+            DownloadWorker._remove_quietly(patch_zip_path)
+            QMessageBox.critical(
+                self,
+                "Security Verification Failed",
+                f"Delta patch was not SHA-256 verified and was blocked.\n\n{get_support_error_hint()}",
+            )
+            return
+
         app_dir = os.path.dirname(sys.executable)
         exe_to_launch = os.path.join(app_dir, "OhrHaKsav.exe")
         if not os.path.exists(exe_to_launch):
             exe_to_launch = sys.executable
         remote_ver = self.latest_data.get("version", self.current_version)
 
-        prompt_msg = (
-            t("update_patch_msg", version=remote_ver)
-            if sha_verified
-            else t("update_patch_msg_unverified", version=remote_ver)
-        )
         reply = QMessageBox.question(
             self,
             t("update_patch_title"),
-            prompt_msg,
+            t("update_patch_msg", version=remote_ver),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
         )
         if reply != QMessageBox.StandardButton.Yes:
-            try:
-                if os.path.exists(patch_zip_path):
-                    os.remove(patch_zip_path)
-            except Exception:
-                pass
+            DownloadWorker._remove_quietly(patch_zip_path)
+            return
+
+        staging_dir = tempfile.mkdtemp(prefix="ohr_haksav_patch_stage_")
+        backup_dir = tempfile.mkdtemp(prefix="ohr_haksav_patch_backup_")
+        try:
+            extract_zip_safely(patch_zip_path, staging_dir)
+        except Exception as e:
+            DownloadWorker._remove_quietly(patch_zip_path)
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            shutil.rmtree(backup_dir, ignore_errors=True)
+            QMessageBox.critical(
+                self,
+                "Security Verification Failed",
+                f"Patch archive validation failed and was aborted:\n{e}\n\n{get_support_error_hint()}",
+            )
+            return
+        finally:
+            DownloadWorker._remove_quietly(patch_zip_path)
+
+        if not self._request_parent_close():
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            shutil.rmtree(backup_dir, ignore_errors=True)
             return
 
         fd, ps_script = tempfile.mkstemp(suffix=".ps1", prefix="ohr_haksav_apply_patch_")
         os.close(fd)
 
-        patch_esc = patch_zip_path.replace("'", "''")
+        stage_esc = staging_dir.replace("'", "''")
+        backup_esc = backup_dir.replace("'", "''")
         app_dir_esc = app_dir.replace("'", "''")
         exe_esc = exe_to_launch.replace("'", "''")
         ps_esc = ps_script.replace("'", "''")
         cur_pid = os.getpid()
 
         script_content = (
+            "$ErrorActionPreference = 'Stop'\n"
             f"$targetPid = {cur_pid}\n"
             "for ($i = 0; $i -lt 30; $i++) {\n"
             "    if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }\n"
             "    Start-Sleep -Milliseconds 500\n"
             "}\n"
-            f"Expand-Archive -Path '{patch_esc}' -DestinationPath '{app_dir_esc}' -Force\n"
-            f"Get-ChildItem -Path '{app_dir_esc}' -Filter 'OhrHaKsav_v*.exe' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue\n"
-            f"if (Test-Path '{exe_esc}') {{ Start-Process -FilePath '{exe_esc}' -WorkingDirectory '{app_dir_esc}' }}\n"
-            f"Remove-Item -Path '{patch_esc}' -Force -ErrorAction SilentlyContinue\n"
+            f"$stageDir = '{stage_esc}'\n"
+            f"$backupDir = '{backup_esc}'\n"
+            f"$appDir = '{app_dir_esc}'\n"
+            "$applied = @()\n"
+            "try {\n"
+            "    $files = Get-ChildItem -Path $stageDir -Recurse -File\n"
+            "    foreach ($f in $files) {\n"
+            "        $rel = $f.FullName.Substring($stageDir.Length).TrimStart('\\', '/')\n"
+            "        $dst = Join-Path $appDir $rel\n"
+            "        $bak = Join-Path $backupDir $rel\n"
+            "        if (Test-Path $dst) {\n"
+            "            New-Item -ItemType Directory -Force -Path (Split-Path $bak -Parent) | Out-Null\n"
+            "            Copy-Item -Path $dst -Destination $bak -Force\n"
+            "        }\n"
+            "        New-Item -ItemType Directory -Force -Path (Split-Path $dst -Parent) | Out-Null\n"
+            "        Copy-Item -Path $f.FullName -Destination $dst -Force\n"
+            "        $applied += [pscustomobject]@{ Rel = $rel; Existed = (Test-Path $bak) }\n"
+            "    }\n"
+            "    Get-ChildItem -Path $appDir -Filter 'OhrHaKsav_v*.exe' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue\n"
+            "} catch {\n"
+            "    foreach ($item in $applied) {\n"
+            "        $dst = Join-Path $appDir $item.Rel\n"
+            "        $bak = Join-Path $backupDir $item.Rel\n"
+            "        if ($item.Existed -and (Test-Path $bak)) {\n"
+            "            Copy-Item -Path $bak -Destination $dst -Force -ErrorAction SilentlyContinue\n"
+            "        } elseif (Test-Path $dst) {\n"
+            "            Remove-Item -Path $dst -Force -ErrorAction SilentlyContinue\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+            f"if (Test-Path '{exe_esc}') {{ Start-Process -FilePath '{exe_esc}' -WorkingDirectory $appDir }}\n"
+            "Remove-Item -Path $stageDir -Recurse -Force -ErrorAction SilentlyContinue\n"
+            "Remove-Item -Path $backupDir -Recurse -Force -ErrorAction SilentlyContinue\n"
             f"Remove-Item -Path '{ps_esc}' -Force -ErrorAction SilentlyContinue\n"
         )
         with open(ps_script, "w", encoding="utf-8") as f:
@@ -1101,7 +1319,9 @@ class UpdateDialog(QDialog):
         QMessageBox.warning(
             self,
             t("update_err_hdr"),
-            f"Failed to download update automatically:\n{err_msg}\n\nYou can click 'Open Release on GitHub' to download the installer manually.",
+            f"Failed to download update automatically:\n{err_msg}\n\n"
+            f"You can click 'Open Release on GitHub' to download the installer manually.\n\n"
+            f"{get_support_error_hint()}",
         )
 
     def _run_local_installer(self, setup_exe: str = ""):
@@ -1111,17 +1331,26 @@ class UpdateDialog(QDialog):
             QMessageBox.warning(
                 self,
                 "Setup Not Found",
-                f"OhrHaKsav_Setup.exe was not found in: {self.latest_data.get('_source_folder', self.source_local_path)}",
+                f"OhrHaKsav_Setup.exe was not found in: {self.latest_data.get('_source_folder', self.source_local_path)}\n\n"
+                f"{get_support_error_hint()}",
             )
             return
 
         expected_sha = str(self.latest_data.get("installerSha256", "")).strip()
-        if expected_sha and not verify_file_sha256(setup_exe, expected_sha):
+        if not is_valid_sha256_hex(expected_sha):
+            QMessageBox.critical(
+                self,
+                "Security Verification Failed",
+                f"The setup file '{os.path.basename(setup_exe)}' is missing a valid SHA-256 checksum in version.json.\n\n"
+                f"Execution was blocked to protect your system.\n\n{get_support_error_hint()}",
+            )
+            return
+        if not verify_file_sha256(setup_exe, expected_sha):
             QMessageBox.critical(
                 self,
                 "Security Verification Failed",
                 f"The setup file '{os.path.basename(setup_exe)}' failed SHA-256 integrity verification.\n\n"
-                f"Execution was blocked to protect your system.",
+                f"Execution was blocked to protect your system.\n\n{get_support_error_hint()}",
             )
             return
 
@@ -1135,6 +1364,8 @@ class UpdateDialog(QDialog):
 
         # ONLY launch installer if user confirmed Yes!
         if reply == QMessageBox.StandardButton.Yes:
+            if not self._request_parent_close():
+                return
             _launch_executable_safely(setup_exe)
             QApplication.quit()
 

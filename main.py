@@ -71,6 +71,10 @@ def _install_global_excepthook():
                 info = f"{exc_type.__name__}: {exc_value}"
                 if crash_log_path:
                     info += f"\n\nError details logged to:\n{crash_log_path}"
+                info += (
+                    "\n\nNeed help? Email support@torahdesk.org "
+                    "(attaching a screenshot of this error is always helpful)."
+                )
                 box.setInformativeText(info)
                 box.setDetailedText(tb_text)
                 box.exec()

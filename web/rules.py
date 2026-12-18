@@ -22,6 +22,7 @@ from core.rule_engine import (
 )
 
 MAX_USER_RULES = 5000
+MAX_USER_RULES_JSON_CHARS = 1_500_000
 
 _HEBREW_RE = re.compile(r"[\u0590-\u05FF]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
@@ -36,6 +37,8 @@ def normalize_user_rules(raw_rules: Any, max_rules: int = MAX_USER_RULES) -> Lis
     """
     parsed: Any = raw_rules
     if isinstance(raw_rules, str):
+        if len(raw_rules) > MAX_USER_RULES_JSON_CHARS:
+            return []
         stripped = raw_rules.strip()
         if not stripped:
             return []
@@ -118,7 +121,8 @@ class StatelessLearningEngine:
             rule_map=self.rule_map,
             known_targets=self.known_targets,
             is_common_hebrew_fn=(lambda w: w in self.disabled_raws) if self.disabled_raws else None,
-            enable_contextual_acronyms=not bool(self.disabled_raws & _CONTEXTUAL_ACRONYM_RAWS),
+            enable_contextual_acronyms=True,
+            disabled_contextual_acronyms=self.disabled_raws & _CONTEXTUAL_ACRONYM_RAWS,
         )
 
     def get_profile_vocabulary_words(self, min_freq: int = 1) -> Dict[str, int]:

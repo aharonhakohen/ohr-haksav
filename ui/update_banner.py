@@ -18,7 +18,7 @@ class UpdateBanner(QFrame):
         self.on_details_clicked = on_details_clicked
         self.remote_data = {}
         self.setObjectName("update_banner")
-        self.setFixedHeight(44)
+        self.setMinimumHeight(44)
         self._current_theme = "light"
         self._init_ui()
         self.hide()

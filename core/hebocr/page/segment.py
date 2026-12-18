@@ -65,7 +65,13 @@ def binarize(image: Image.Image, max_side: int = 2000) -> tuple[np.ndarray, floa
     Downscaling first is not just for speed: at full resolution the adaptive
     threshold window sits inside single pen strokes and shatters them.
     """
-    gray = np.asarray(image.convert("L"), dtype=np.uint8)
+    if image.mode in ("RGBA", "LA") or (image.mode == "P" and "transparency" in image.info):
+        rgba = image.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[3])
+        gray = np.asarray(bg.convert("L"), dtype=np.uint8)
+    else:
+        gray = np.asarray(image.convert("L"), dtype=np.uint8)
     scale = min(1.0, max_side / max(gray.shape))
     if scale < 1.0:
         gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)

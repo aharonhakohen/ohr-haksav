@@ -22,8 +22,14 @@ ENGLISH_BASE_TARGET_DIR = os.path.join(BASE_DIR, "model_assets", "trocr-base-han
 
 
 def reporthook(count, block_size, total_size):
-    percent = int(count * block_size * 100 / total_size)
-    sys.stdout.write(f"\rDownloading Mishkefet-v1 model: {percent}% ({count * block_size / (1024*1024):.1f} MB / {total_size / (1024*1024):.1f} MB)")
+    downloaded_mb = count * block_size / (1024 * 1024)
+    if total_size and total_size > 0:
+        percent = min(100, int(count * block_size * 100 / total_size))
+        sys.stdout.write(
+            f"\rDownloading Mishkefet-v1 model: {percent}% ({downloaded_mb:.1f} MB / {total_size / (1024 * 1024):.1f} MB)"
+        )
+    else:
+        sys.stdout.write(f"\rDownloading Mishkefet-v1 model: {downloaded_mb:.1f} MB")
     sys.stdout.flush()
 
 
@@ -35,11 +41,18 @@ def ensure_model():
     print("Downloading Mishkefet-v1 neural OCR weights from GitHub Releases...")
     print(f"Target: {TARGET_PATH}")
     os.makedirs(os.path.dirname(TARGET_PATH), exist_ok=True)
+    tmp_path = TARGET_PATH + ".tmp"
     try:
-        urllib.request.urlretrieve(MODEL_URL, TARGET_PATH, reporthook)
+        urllib.request.urlretrieve(MODEL_URL, tmp_path, reporthook)
+        os.replace(tmp_path, TARGET_PATH)
         print("\nDownload completed successfully!")
         return True
     except Exception as e:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
         print(f"\nFailed to download weights automatically: {e}")
         print(f"Please manually download mishkefet-v1.pt from {MODEL_URL} and place it in {os.path.dirname(TARGET_PATH)}")
         return False

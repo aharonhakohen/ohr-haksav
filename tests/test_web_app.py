@@ -247,7 +247,7 @@ def test_cross_app_hub_rtl_and_param_handoff() -> None:
     assert "syncBackToHubLink()" in res_home.text
     assert 'sp.get("theme")' in res_home.text
     assert 'sp.get("lang")' in res_home.text
-    assert "כל הכלים ←" in res_home.text
+    assert "→ כל הכלים" in res_home.text
     assert 'data-i18n-html="privacy_notice"' in res_home.text
     assert "[data-i18n-html]" in res_home.text
     assert "פרטיות ומהירות" in res_home.text

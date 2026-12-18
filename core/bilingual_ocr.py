@@ -15,12 +15,16 @@ Combines:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import pickle
 import re
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+_log = logging.getLogger(__name__)
 
 import cv2
 import numpy as np
@@ -236,7 +240,7 @@ def resolve_english_model_dir(
 ) -> str:
     """Finds the local offline TrOCR English model directory (supporting both trocr-base and trocr-small)."""
     env_dir = os.environ.get("OHR_HAKSAV_ENGLISH_MODEL_DIR")
-    if env_dir and (_is_valid_trocr_dir(env_dir) or os.path.isfile(os.path.join(env_dir, "config.json"))):
+    if env_dir and _is_valid_trocr_dir(env_dir):
         return env_dir
 
     pref = "base" if prefer_enhanced is True else ("small" if prefer_enhanced is False else _get_preferred_english_variant())
@@ -249,10 +253,7 @@ def resolve_english_model_dir(
     candidates: List[str] = []
     if base_model_dir:
         # Support passing a direct model folder even if its basename isn't standard
-        if _is_valid_trocr_dir(base_model_dir) or (
-            os.path.isfile(os.path.join(base_model_dir, "config.json"))
-            and _has_trocr_tokenizer(base_model_dir)
-        ):
+        if _is_valid_trocr_dir(base_model_dir):
             return base_model_dir
         for dn in dirnames:
             candidates.append(os.path.join(base_model_dir, dn))
@@ -267,7 +268,7 @@ def resolve_english_model_dir(
         candidates.append(os.path.join(root_dir, "models", dn))
 
     for cand in candidates:
-        if _is_valid_trocr_dir(cand) or os.path.isfile(os.path.join(cand, "config.json")):
+        if _is_valid_trocr_dir(cand):
             return cand
 
     # Default target download path depends on explicit preference
@@ -327,9 +328,13 @@ class HebrewLexicon:
                         self._counts = data["counts"]
                     elif isinstance(data, dict):
                         self._counts = data
+                    else:
+                        _log.warning("Hebrew lexicon file has unexpected format: %s", path)
+                        continue
                     return
-                except Exception:
-                    pass
+                except Exception as exc:
+                    _log.warning("Failed to load Hebrew lexicon %s: %s", path, exc)
+        _log.warning("Hebrew lexicon hebrew_words.pkl not found or unreadable; lexicon validation failing closed.")
         self._counts = {}
 
     def _is_valid_two_letter(self, word: str) -> bool:
@@ -424,9 +429,9 @@ class HebrewLexicon:
         if len(letters_only) == 2:
             return self._is_valid_two_letter(letters_only)
 
-        # Words of length >= 3
+        # Words of length >= 3 — fail closed if lexicon failed to load so gibberish isn't accepted
         if not self._counts:
-            return True
+            return False
         if self._counts.get(letters_only, 0) >= 3:
             return True
         # Check stripping common single-letter Hebrew prefixes (ב, ה, ו, כ, ל, מ, ש)
@@ -548,9 +553,11 @@ class EnglishRecognizer:
         self.model_id = ENHANCED_ENGLISH_MODEL_ID if self.model_variant == "base" else DEFAULT_ENGLISH_MODEL_ID
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         if allow_download is None:
-            self.allow_download = not _is_strict_offline()
+            env_allow = os.environ.get("OHR_HAKSAV_ALLOW_MODEL_DOWNLOAD", "").strip().lower() in ("1", "true", "yes")
+            self.allow_download = env_allow and not _is_strict_offline()
         else:
             self.allow_download = bool(allow_download)
+        self._load_lock = threading.Lock()
         self._model = None
         self._sp = None
         self._hf_tokenizer = None
@@ -566,6 +573,12 @@ class EnglishRecognizer:
     def load(self) -> None:
         if self.is_ready():
             return
+        with self._load_lock:
+            if self.is_ready():
+                return
+            self._load_locked()
+
+    def _load_locked(self) -> None:
 
         try:
             from transformers import VisionEncoderDecoderModel
@@ -699,12 +712,13 @@ class EnglishRecognizer:
                     confs.append(best_conf)
                     continue
 
-                seq_ids = seqs[b_idx].tolist()
+                row_idx = b_idx * n_return
+                seq_ids = seqs[row_idx].tolist()
                 decoded = self._decode_ids(seq_ids)
                 texts.append(decoded)
 
                 if eff_beams > 1 and seq_scores is not None:
-                    conf = float(torch.exp(seq_scores[b_idx]).clamp(0.0, 1.0).item())
+                    conf = float(torch.exp(seq_scores[row_idx]).clamp(0.0, 1.0).item())
                 else:
                     # Mean max-probability over emitted non-pad/non-eos tokens
                     step_probs: List[float] = []
@@ -712,7 +726,7 @@ class EnglishRecognizer:
                         tok_id = seq_ids[step_idx + 1] if (step_idx + 1) < len(seq_ids) else 2
                         if tok_id in (0, 1, 2):
                             break
-                        prob = float(torch.softmax(step_logits[b_idx], dim=-1).max().item())
+                        prob = float(torch.softmax(step_logits[row_idx], dim=-1).max().item())
                         step_probs.append(prob)
                     conf = float(sum(step_probs) / len(step_probs)) if step_probs else 0.0
                 confs.append(conf)
@@ -808,10 +822,12 @@ def _clean_english_output(text: str, conf: float) -> Tuple[str, float]:
     if re.fullmatch(r"[0\s.,\-]+", stripped) and stripped.count("0") >= 2 and conf < 0.75:
         return "", 0.0
     # Reject 1-2 character ultra-low-confidence specks/hallucinations (e.g. 'g.', 'mm' at 0.12-0.25),
-    # while keeping genuine known 1-2 letter English words (e.g. 'in', 'to', 'of', 'on') down to 0.14.
+    # while keeping genuine known 1-2 letter English words (e.g. 'in', 'to', 'of', 'on') down to 0.14
+    # and pure digits (e.g. '1', '24').
     alnum_only = re.sub(r"[^A-Za-z0-9]", "", stripped)
     if len(alnum_only) <= 2 and conf < 0.28:
-        if not (conf >= 0.14 and alnum_only.lower() in _COMMON_ENGLISH_WORDS):
+        is_short_digit = bool(alnum_only) and alnum_only.isdigit() and conf >= 0.14
+        if not (is_short_digit or (conf >= 0.14 and alnum_only.lower() in _COMMON_ENGLISH_WORDS)):
             return "", 0.0
     return stripped, conf
 
@@ -839,6 +855,9 @@ def _is_plausible_english_token(token: str) -> Tuple[bool, bool]:
     # Never reward TrOCR's bare multi-zero hallucination token ('00', '000') as a known word
     if re.fullmatch(r"0{2,}", clean):
         return False, False
+    # Ordinals like "1st", "2nd", "3rd", "4th", "21st"
+    if re.fullmatch(r"\d+(?:st|nd|rd|th)", clean, re.IGNORECASE):
+        return True, True
     # Numbers / daf citations like "24a", "12b", "123", "3.14"
     if re.fullmatch(r"\d+[abAB]?([.,:-]\d+[abAB]?)?", clean):
         return True, True

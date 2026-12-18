@@ -24,12 +24,25 @@ import os
 import re
 import sys
 import threading
+import weakref
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 from PIL import Image, ImageEnhance, ImageOps
+
+
+def to_rgb_white_bg(img: Image.Image) -> Image.Image:
+    """Converts any PIL image to RGB, alpha-compositing transparent modes onto a clean white background."""
+    if img.mode == "RGB":
+        return img
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+        bg.paste(rgba, mask=rgba.split()[3])
+        return bg
+    return img.convert("RGB")
 
 _TORCH_CONFIG_LOCK = threading.Lock()
 _TORCH_THREADS_CONFIGURED = False
@@ -253,6 +266,7 @@ class OCREngine:
         self._word_lm = None
         self._word_lm_loaded_attempted = False
         self._word_lm_vocab_sig = None
+        self._word_lm_engine_ref = None
         self._is_loaded = False
         self.language_mode = "he+en"  # 'he+en' (Auto Hebrew & English default), 'he' (Force Hebrew), 'en' (Force English)
         self.high_accuracy_mode = False
@@ -322,13 +336,19 @@ class OCREngine:
             return word_lm
 
         with self._word_lm_lock:
-            sig = (id(learning_engine), getattr(learning_engine, "_cache_version", None))
-            if sig != self._word_lm_vocab_sig or sig[1] is None:
+            prev_eng = self._word_lm_engine_ref() if self._word_lm_engine_ref is not None else None
+            cache_ver = getattr(learning_engine, "_cache_version", None)
+            same_engine = prev_eng is learning_engine
+            if (not same_engine) or (cache_ver != self._word_lm_vocab_sig) or (cache_ver is None):
                 try:
                     vocab = learning_engine.get_profile_vocabulary_words(min_freq=1)
                     if isinstance(vocab, dict):
                         word_lm.boost_words(vocab, boost_factor=500, replace=True)
-                    self._word_lm_vocab_sig = sig
+                    try:
+                        self._word_lm_engine_ref = weakref.ref(learning_engine)
+                    except TypeError:
+                        self._word_lm_engine_ref = None
+                    self._word_lm_vocab_sig = cache_ver
                 except Exception:
                     pass
         return word_lm
@@ -1013,7 +1033,7 @@ class OCREngine:
         Returns (right_page, left_page) in Hebrew RTL reading order, or None if single page.
         """
         try:
-            img_rgb = ImageOps.exif_transpose(img).convert("RGB")
+            img_rgb = to_rgb_white_bg(ImageOps.exif_transpose(img))
             w, h = img_rgb.size
             if not force and w < h * 1.25:
                 return None
@@ -1054,7 +1074,8 @@ class OCREngine:
                 # Never rotate landscape 2-page open spreads sideways if a central vertical spine gutter is present
                 if w > h * 1.22 and self.detect_and_split_two_page_spread(img, force=False) is not None:
                     return img, False
-                small = img.convert("L").resize((400, 300))
+                small = img.convert("L")
+                small.thumbnail((400, 400), Image.Resampling.LANCZOS)
                 arr_sm = np.array(small)
                 sob_y = cv2.Sobel(arr_sm, cv2.CV_64F, 0, 1, ksize=3)
                 sob_x = cv2.Sobel(arr_sm, cv2.CV_64F, 1, 0, ksize=3)
@@ -1196,7 +1217,7 @@ class OCREngine:
         Returns (preprocessed_img, meta_dict) containing inverse coordinate mapping & red_margin_x.
         """
         if img.mode != "RGB":
-            img = img.convert("RGB")
+            img = to_rgb_white_bg(img)
 
         img = ImageOps.exif_transpose(img)
         orig_w, orig_h = img.size
@@ -1494,6 +1515,8 @@ class OCREngine:
             raw_results = self._recognizer.read_page(
                 img,
                 pre_segmented=cached_seg if not flipped_180 else None,
+                cancel_event=cancel_event,
+                progress_callback=progress_callback,
                 **hebrew_read_kwargs,
             )
 
@@ -1578,7 +1601,13 @@ class OCREngine:
                 by = float(box.get("y", 0))
                 bw = float(box.get("w", 0))
                 bh = float(box.get("h", 0))
-                clean_len = len(raw_line_text.replace(" ", "").replace("'", "").replace('"', ""))
+                clean_len = len(
+                    raw_line_text.replace(" ", "")
+                    .replace("'", "")
+                    .replace('"', "")
+                    .replace("׳", "")
+                    .replace("״", "")
+                )
 
                 # 1. Tiny 1-2 char sliver hugging the top/bottom paper edge
                 if (by < 18 or (by + bh) > proc_h - 12) and clean_len <= 2 and bh < 60:

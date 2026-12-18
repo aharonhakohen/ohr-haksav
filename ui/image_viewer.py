@@ -21,6 +21,7 @@ from PyQt6.QtGui import (
 )
 from PIL import Image, ImageEnhance, ImageOps
 
+from core.ocr_engine import to_rgb_white_bg
 from ui.i18n import t
 
 
@@ -193,7 +194,7 @@ class DocumentViewer(QGraphicsView):
             img = sharpener.enhance(1.3)
 
         if img.mode != "RGB":
-            img = img.convert("RGB")
+            img = to_rgb_white_bg(img)
         data = img.tobytes("raw", "RGB")
         qimg = QImage(data, img.width, img.height, img.width * 3, QImage.Format.Format_RGB888).copy()
         pixmap = QPixmap.fromImage(qimg)

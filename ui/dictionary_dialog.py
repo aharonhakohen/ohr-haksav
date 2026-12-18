@@ -11,6 +11,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import re
 import subprocess
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -24,10 +25,26 @@ from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QFont
 
 from core.rule_engine import DEFAULT_CORRECTIONS
-from ui.i18n import t, I18nManager
+from ui.i18n import t, I18nManager, get_support_error_hint
 from ui.theme import is_dark_mode_widget
 
 _BUILTIN_DEFAULT_SET = {(r.strip().lower(), c.strip()) for r, c in DEFAULT_CORRECTIONS}
+_HEBREW_RE = re.compile(r"[\u0590-\u05FF]")
+_LATIN_RE = re.compile(r"[A-Za-z]")
+_WIN_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+
+def _sanitize_export_filename(name: str, fallback: str = "profile") -> str:
+    clean = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", (name or "").strip()).strip(". ")
+    if not clean:
+        clean = fallback
+    if clean.split(".")[0].upper() in _WIN_RESERVED_NAMES:
+        clean = f"{clean}_file"
+    return clean[:80]
 
 
 class _ProfileEditorDialog(QDialog):
@@ -312,18 +329,31 @@ class DictionaryManagerDialog(QDialog):
 
                 is_builtin = self._is_builtin_default(r)
 
-                item_raw = QTableWidgetItem(r["raw_text"])
+                raw_txt_val = r["raw_text"]
+                corr_txt_val = r["corrected_text"]
+                raw_is_ltr = bool(_LATIN_RE.search(raw_txt_val) and not _HEBREW_RE.search(raw_txt_val))
+                corr_is_ltr = bool(_LATIN_RE.search(corr_txt_val) and not _HEBREW_RE.search(corr_txt_val))
+                raw_align = (
+                    (Qt.AlignmentFlag.AlignLeft if raw_is_ltr else Qt.AlignmentFlag.AlignRight)
+                    | Qt.AlignmentFlag.AlignVCenter
+                )
+                corr_align = (
+                    (Qt.AlignmentFlag.AlignLeft if corr_is_ltr else Qt.AlignmentFlag.AlignRight)
+                    | Qt.AlignmentFlag.AlignVCenter
+                )
+
+                item_raw = QTableWidgetItem(raw_txt_val)
                 item_raw.setFont(word_font)
-                item_raw.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                item_raw.setTextAlignment(raw_align)
                 item_raw.setData(Qt.ItemDataRole.UserRole, int(r["id"]))
-                item_raw.setData(Qt.ItemDataRole.UserRole + 1, r["raw_text"])
+                item_raw.setData(Qt.ItemDataRole.UserRole + 1, raw_txt_val)
                 item_raw.setData(Qt.ItemDataRole.UserRole + 2, is_builtin)
                 self.table_rules.setItem(row, 0, item_raw)
 
-                item_corr = QTableWidgetItem(r["corrected_text"])
+                item_corr = QTableWidgetItem(corr_txt_val)
                 item_corr.setFont(word_font)
-                item_corr.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                item_corr.setData(Qt.ItemDataRole.UserRole + 1, r["corrected_text"])
+                item_corr.setTextAlignment(corr_align)
+                item_corr.setData(Qt.ItemDataRole.UserRole + 1, corr_txt_val)
                 self.table_rules.setItem(row, 1, item_corr)
 
                 item_cnt = QTableWidgetItem(str(r["count"]))
@@ -339,7 +369,7 @@ class DictionaryManagerDialog(QDialog):
                 chk = QCheckBox()
                 chk.setChecked(bool(r["is_active"]))
                 chk.stateChanged.connect(
-                    lambda state, rid=int(r["id"]): self.learning_engine.toggle_replacement(rid, state == Qt.CheckState.Checked.value)
+                    lambda state, rid=int(r["id"]): self._on_rule_active_toggled(rid, state == Qt.CheckState.Checked.value)
                 )
                 chk_widget = QWidget()
                 chk_layout = QHBoxLayout(chk_widget)
@@ -352,6 +382,10 @@ class DictionaryManagerDialog(QDialog):
 
         self._apply_rule_filters()
         self._update_delete_button_label()
+
+    def _on_rule_active_toggled(self, rule_id: int, active: bool):
+        self.learning_engine.toggle_replacement(rule_id, active)
+        self.load_profiles_data()
 
     def _apply_rule_filters(self):
         mode = self.cmb_rule_filter.currentData() if hasattr(self, "cmb_rule_filter") else "all"
@@ -484,7 +518,10 @@ class DictionaryManagerDialog(QDialog):
                     "UPDATE replacements SET raw_text = ?, corrected_text = ?, updated_at = ? WHERE id = ?",
                     (new_raw, new_corr, now, rule_id),
                 )
-                return cur.rowcount > 0
+                changed = cur.rowcount > 0
+            if changed and callable(getattr(self.learning_engine, "_bump_cache", None)):
+                self.learning_engine._bump_cache()
+            return changed
         except Exception:
             return False
 
@@ -1106,15 +1143,24 @@ class DictionaryManagerDialog(QDialog):
             QMessageBox.critical(self, "Merge Error", f"Error merging file:\n{e}")
 
     def export_json_action(self):
-        pname = self.learning_engine.get_active_profile_name()
+        pname = _sanitize_export_filename(self.learning_engine.get_active_profile_name())
         default_file = f"ohr_haksav_rules_{pname}.json"
         path, _ = QFileDialog.getSaveFileName(self, "Export Rules to JSON", default_file, "JSON Files (*.json)")
         if not path:
             return
-        rules = self.learning_engine.get_all_replacements(active_only=False, include_all_enabled=False)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(rules, f, ensure_ascii=False, indent=2)
-        QMessageBox.information(self, "Export Complete", f"Saved {len(rules)} rules to file.")
+        try:
+            rules = self.learning_engine.get_all_replacements(active_only=False, include_all_enabled=False)
+            tmp_path = path + ".tmp"
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                json.dump(rules, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_path, path)
+            QMessageBox.information(self, "Export Complete", f"Saved {len(rules)} rules to file.")
+        except Exception as e:
+            QMessageBox.critical(
+                self,
+                "Export Error",
+                f"Failed to export rules to JSON:\n{e}\n\n{get_support_error_hint()}",
+            )
 
     def import_json_action(self):
         path, _ = QFileDialog.getOpenFileName(self, "Import Rules from JSON", "", "JSON Files (*.json)")

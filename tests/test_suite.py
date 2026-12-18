@@ -115,27 +115,27 @@ def test_docx_layouts_export():
         {"page_num": 1, "title": "שיעור א'", "text": "בס\"ד\nהנה יש לחקור בדברי רש\"י ותוספות."},
         {"page_num": 2, "title": "שיעור ב'", "text": "ועוד יש להקשות מדברי הרמב\"ם."}
     ]
-    for mode in ("standard", "continuous", "two_column"):
-        out_path = os.path.join(tempfile.gettempdir(), f"test_export_{mode}.docx")
-        export_notes_to_docx(sample_pages, out_path, layout_mode=mode, font_name="David")
-        assert os.path.exists(out_path)
-        if mode == "two_column":
-            with zipfile.ZipFile(out_path, "r") as zf:
-                xml = zf.read("word/document.xml").decode("utf-8")
-                assert 'w:num="2"' in xml, "Two-column layout XML missing w:num='2'!"
-        os.remove(out_path)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        for mode in ("standard", "continuous", "two_column"):
+            out_path = os.path.join(tmpdir, f"test_export_{mode}.docx")
+            export_notes_to_docx(sample_pages, out_path, layout_mode=mode, font_name="David")
+            assert os.path.exists(out_path)
+            if mode == "two_column":
+                with zipfile.ZipFile(out_path, "r") as zf:
+                    xml = zf.read("word/document.xml").decode("utf-8")
+                    assert 'w:num="2"' in xml, "Two-column layout XML missing w:num='2'!"
 
 
 def test_sha256_and_strict_offline():
     """Verify SHA-256 verification and Strict Air-Gap zero-network policy."""
-    tmp = os.path.join(tempfile.gettempdir(), "ohr_sha_test.bin")
-    with open(tmp, "wb") as f:
-        f.write(b"OhrHaKsav Integrity Test Payload")
-    digest = compute_file_sha256(tmp)
-    assert len(digest) == 64
-    assert verify_file_sha256(tmp, digest) is True
-    assert verify_file_sha256(tmp, "0" * 64) is False
-    os.remove(tmp)
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = os.path.join(tmpdir, "ohr_sha_test.bin")
+        with open(tmp, "wb") as f:
+            f.write(b"OhrHaKsav Integrity Test Payload")
+        digest = compute_file_sha256(tmp)
+        assert len(digest) == 64
+        assert verify_file_sha256(tmp, digest) is True
+        assert verify_file_sha256(tmp, "0" * 64) is False
 
     prev = os.environ.get("OHR_HAKSAV_OFFLINE_ONLY")
     try:
@@ -151,20 +151,24 @@ def test_sha256_and_strict_offline():
 
 def test_single_pass_and_cursive_fixes():
     """Verify single-pass apply_corrections prevents תוס'' double-apostrophe and resolves cursive & boxed בס"ד typos safely."""
-    le = LearningEngine()
-    sample = "נבסיידן סיידן בסידן בסייקן שיעורט קוס כתב לבאורה ביון הבלי בלי דבר ברור דברורות בופר"
-    out, applied = le.apply_corrections(sample)
-    assert "תוס''" not in out, f"Double apostrophe bug recurred: {out}"
-    assert "תוס'" in out
-    assert out.count('בס"ד') >= 4, f"Boxed בס\"ד auto-fixes did not trigger cleanly: {out}"
-    assert "שיעור ט'" in out
-    assert "לכאורה" in out
-    assert "כיון" in out
-    assert "הכלי" in out
-    assert "דצרורות" in out
-    assert "כופר" in out
-    # Valid Hebrew words must remain completely untouched
-    assert " בלי " in out and " דבר " in out and " ברור " in out
+    with tempfile.TemporaryDirectory() as tmpdir:
+        le = LearningEngine(app_dir=tmpdir)
+        try:
+            sample = "נבסיידן סיידן בסידן בסייקן שיעורט קוס כתב לבאורה ביון הבלי בלי דבר ברור דברורות בופר"
+            out, applied = le.apply_corrections(sample)
+            assert "תוס''" not in out, f"Double apostrophe bug recurred: {out}"
+            assert "תוס'" in out
+            assert out.count('בס"ד') >= 4, f"Boxed בס\"ד auto-fixes did not trigger cleanly: {out}"
+            assert "שיעור ט'" in out
+            assert "לכאורה" in out
+            assert "כיון" in out
+            assert "הכלי" in out
+            assert "דצרורות" in out
+            assert "כופר" in out
+            # Valid Hebrew words must remain completely untouched
+            assert " בלי " in out and " דבר " in out and " ברור " in out
+        finally:
+            le.close()
 
 
 def test_looseleaf_cleaner_and_inverse_box_map():

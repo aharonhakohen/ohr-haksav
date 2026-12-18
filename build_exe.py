@@ -54,11 +54,14 @@ def sign_executable(exe_path: str) -> bool:
 
     signtool = shutil.which("signtool") or shutil.which("signtool.exe")
     if not signtool:
-        print(f"Notice: Code signing configured, but signtool.exe was not found on PATH. Skipping signing for {os.path.basename(exe_path)}.")
-        return False
+        raise RuntimeError(
+            f"Code signing was explicitly requested, but signtool.exe was not found on PATH for {os.path.basename(exe_path)}."
+        )
 
     cmd = [signtool, "sign", "/fd", "SHA256", "/tr", "http://timestamp.digicert.com", "/td", "SHA256"]
-    if pfx and os.path.exists(pfx):
+    if pfx:
+        if not os.path.exists(pfx):
+            raise RuntimeError(f"Code signing certificate file not found: {pfx}")
         cmd.extend(["/f", pfx])
         if pfx_pass:
             cmd.extend(["/p", pfx_pass])
@@ -71,8 +74,9 @@ def sign_executable(exe_path: str) -> bool:
         print(f" -> Signed executable (Authenticode SHA-256): {os.path.basename(exe_path)}")
         return True
     except Exception as e:
-        print(f"Warning: Authenticode signing failed for {os.path.basename(exe_path)}: {e}")
-        return False
+        raise RuntimeError(
+            f"Authenticode signing failed for {os.path.basename(exe_path)}: {e}"
+        ) from e
 
 
 def generate_version_info(version_str: str, original_filename: str, description: str, out_path: str) -> str:
@@ -174,18 +178,25 @@ def create_delta_patch_zip(src_dir: str, out_zip: str):
 
 
 def update_version_checksums(installer_sha: str, patch_sha: str):
-    """Injects verified SHA-256 checksums into both version.json and public/version.json."""
+    """Injects verified SHA-256 checksums atomically into both version.json and public/version.json."""
     for vpath in [os.path.join(BASE_DIR, "version.json"), os.path.join(BASE_DIR, "public", "version.json")]:
         if os.path.exists(vpath):
+            tmp_path = vpath + ".tmp"
             try:
                 with open(vpath, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 data["installerSha256"] = installer_sha
                 data["patchSha256"] = patch_sha
-                with open(vpath, "w", encoding="utf-8") as f:
+                with open(tmp_path, "w", encoding="utf-8") as f:
                     json.dump(data, f, indent=2, ensure_ascii=False)
+                os.replace(tmp_path, vpath)
                 print(f" -> Updated SHA-256 checksums in {os.path.relpath(vpath, BASE_DIR)}")
             except Exception as e:
+                try:
+                    if os.path.exists(tmp_path):
+                        os.remove(tmp_path)
+                except OSError:
+                    pass
                 print(f"Warning: Could not update checksums in {vpath}: {e}")
 
 

@@ -10,11 +10,13 @@ import glob
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 
 from PyQt6.QtWidgets import (
     QApplication, QWizard, QWizardPage, QVBoxLayout, QHBoxLayout,
@@ -57,15 +59,49 @@ def get_resource_path(rel_path: str) -> str:
     return rel_path
 
 
+def _bat_escape_value(path: str) -> str:
+    """Safely escapes a filesystem path for use inside double quotes in a .bat file."""
+    return str(path or "").replace("\r", "").replace("\n", "").replace('"', "").replace("%", "%%")
+
+
+def _extract_zip_safely(zip_path: str, dest_dir: str, progress_cb=None):
+    """Extracts a payload zip into `dest_dir` rejecting symlinks and Zip-Slip traversal paths."""
+    real_dest = os.path.realpath(dest_dir)
+    os.makedirs(real_dest, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        infolist = zf.infolist()
+        total = len(infolist)
+        for idx, info in enumerate(infolist):
+            member_name = info.filename
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise ValueError(f"Unsafe symlink in installer payload: {member_name}")
+            norm_member = member_name.replace("\\", "/")
+            if norm_member.startswith("/") or re.match(r"^[A-Za-z]:", norm_member) or ".." in norm_member.split("/"):
+                raise ValueError(f"Unsafe path in installer payload: {member_name}")
+            target_path = os.path.realpath(os.path.join(real_dest, *norm_member.split("/")))
+            if os.path.commonpath([real_dest, target_path]) != real_dest:
+                raise ValueError(f"Payload entry escapes staging folder: {member_name}")
+            if info.is_dir():
+                os.makedirs(target_path, exist_ok=True)
+            else:
+                os.makedirs(os.path.dirname(target_path), exist_ok=True)
+                with zf.open(info, "r") as src, open(target_path, "wb") as dst:
+                    shutil.copyfileobj(src, dst, length=1024 * 64)
+            if progress_cb:
+                pct = 10 + int((idx / max(1, total)) * 60)
+                progress_cb(pct, f"Extracting: {os.path.basename(member_name)}")
+
+
 def get_app_version() -> str:
-    vpath = get_resource_path("version.json")
-    try:
-        with open(vpath, "r", encoding="utf-8") as f:
-            ver = str(json.load(f).get("version", "")).strip()
-            if ver:
-                return ver
-    except Exception:
-        pass
+    for vpath in (get_resource_path("version.json"), os.path.join(APP_ROOT, "version.json")):
+        try:
+            with open(vpath, "r", encoding="utf-8") as f:
+                ver = str(json.load(f).get("version", "")).strip()
+                if ver:
+                    return ver
+        except Exception:
+            continue
     return "1.6.0"
 
 
@@ -255,6 +291,7 @@ def create_common_start_menu_shortcut(target_exe: str, icon_path: str, descripti
     if not allow_uac:
         return False
 
+    ps_script = ""
     try:
         import ctypes
         fd, ps_script = tempfile.mkstemp(suffix=".ps1", prefix="ohr_haksav_sm_")
@@ -289,8 +326,17 @@ def create_common_start_menu_shortcut(target_exe: str, icon_path: str, descripti
                 if os.path.exists(lnk_path):
                     return True
                 time.sleep(0.2)
+        elif ps_script and os.path.exists(ps_script):
+            try:
+                os.remove(ps_script)
+            except Exception:
+                pass
     except Exception:
-        pass
+        if ps_script and os.path.exists(ps_script):
+            try:
+                os.remove(ps_script)
+            except Exception:
+                pass
     return os.path.exists(lnk_path)
 
 
@@ -350,37 +396,11 @@ class InstallWorker(QThread):
         self.version = version
 
     def run(self):
+        staging_dir = ""
         try:
-            import zipfile
-            os.makedirs(self.target_dir, exist_ok=True)
-            self.progress.emit(3, "Checking running processes...")
+            self.progress.emit(3, "Validating installation payload...")
 
-            # 1. Close any running OhrHaKsav.exe or legacy OhrHaKsav_v*.exe to prevent lock conflicts
-            if _kill_running_ohr_haksav_instances():
-                self.progress.emit(4, "Closed active Ohr HaKsav instance for upgrade...")
-                time.sleep(1.0)
-
-            # 2. Cleanly remove old application binaries & orphaned OhrHaKsav_v*.exe copies
-            # Note: User data (%APPDATA%\OhrHaKsav) is completely isolated and never touched!
-            if os.path.exists(self.target_dir):
-                self.progress.emit(6, "Refreshing application directory...")
-                for item in ["_internal", "model_assets", "assets"]:
-                    p = os.path.join(self.target_dir, item)
-                    if os.path.exists(p):
-                        shutil.rmtree(p, ignore_errors=True)
-
-                for exe_candidate in [os.path.join(self.target_dir, "OhrHaKsav.exe")] + glob.glob(
-                    os.path.join(self.target_dir, "OhrHaKsav_v*.exe")
-                ):
-                    if os.path.exists(exe_candidate):
-                        try:
-                            os.remove(exe_candidate)
-                        except Exception:
-                            pass
-
-            self.progress.emit(8, "Preparing destination folder...")
-
-            # Check if an embedded payload.zip is present (single-file installer mode)
+            # 1. Validate source payload BEFORE touching any existing installation files!
             base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
             payload_candidates = [
                 os.path.join(base_dir, "payload.zip"),
@@ -388,16 +408,21 @@ class InstallWorker(QThread):
                 os.path.join(APP_ROOT, "dist", "payload.zip"),
                 get_resource_path("payload.zip"),
             ]
-            embedded_zip = next((p for p in payload_candidates if p and os.path.exists(p)), None)
+            embedded_zip = next((p for p in payload_candidates if p and os.path.isfile(p)), None)
 
+            if not embedded_zip and (not self.source_dir or not os.path.isdir(self.source_dir)):
+                raise FileNotFoundError(
+                    "Installation payload (payload.zip or source directory) was not found. "
+                    "Existing files were left untouched."
+                )
+
+            staging_dir = tempfile.mkdtemp(prefix="ohr_haksav_stage_")
             if embedded_zip:
-                with zipfile.ZipFile(embedded_zip, "r") as zf:
-                    infolist = zf.infolist()
-                    total = len(infolist)
-                    for idx, info in enumerate(infolist):
-                        zf.extract(info, self.target_dir)
-                        pct = 10 + int((idx / max(1, total)) * 75)
-                        self.progress.emit(pct, f"Extracting: {os.path.basename(info.filename)}")
+                _extract_zip_safely(
+                    embedded_zip,
+                    staging_dir,
+                    progress_cb=lambda pct, msg: self.progress.emit(pct, msg),
+                )
             else:
                 all_files = []
                 for root, _dirs, files in os.walk(self.source_dir):
@@ -406,14 +431,55 @@ class InstallWorker(QThread):
                         rel_f = os.path.relpath(src_f, self.source_dir)
                         all_files.append((src_f, rel_f))
 
+                if not all_files:
+                    raise FileNotFoundError("Source installation directory is empty. Existing files were left untouched.")
+
                 total_files = len(all_files)
                 for idx, (src_f, rel_f) in enumerate(all_files):
-                    dst_f = os.path.join(self.target_dir, rel_f)
+                    dst_f = os.path.join(staging_dir, rel_f)
                     os.makedirs(os.path.dirname(dst_f), exist_ok=True)
                     shutil.copy2(src_f, dst_f)
 
-                    pct = 10 + int((idx / max(1, total_files)) * 75)
-                    self.progress.emit(pct, f"Copying: {os.path.basename(rel_f)}")
+                    pct = 10 + int((idx / max(1, total_files)) * 60)
+                    self.progress.emit(pct, f"Staging: {os.path.basename(rel_f)}")
+
+            staged_exe = os.path.join(staging_dir, "OhrHaKsav.exe")
+            if not os.path.isfile(staged_exe):
+                raise ValueError("Installer payload is missing OhrHaKsav.exe. Existing installation was not modified.")
+
+            os.makedirs(self.target_dir, exist_ok=True)
+            self.progress.emit(72, "Checking running processes...")
+
+            # 2. Close any running OhrHaKsav.exe or legacy OhrHaKsav_v*.exe to prevent lock conflicts
+            if _kill_running_ohr_haksav_instances():
+                self.progress.emit(74, "Closed active Ohr HaKsav instance for upgrade...")
+                time.sleep(1.0)
+
+            # 3. Cleanly replace old application binaries & orphaned OhrHaKsav_v*.exe copies
+            # Note: User data (%APPDATA%\OhrHaKsav) is completely isolated and never touched!
+            self.progress.emit(76, "Refreshing application directory...")
+            for item in ["_internal", "model_assets", "assets"]:
+                p = os.path.join(self.target_dir, item)
+                if os.path.exists(p):
+                    shutil.rmtree(p, ignore_errors=True)
+
+            for exe_candidate in [os.path.join(self.target_dir, "OhrHaKsav.exe")] + glob.glob(
+                os.path.join(self.target_dir, "OhrHaKsav_v*.exe")
+            ):
+                if os.path.exists(exe_candidate):
+                    try:
+                        os.remove(exe_candidate)
+                    except Exception:
+                        pass
+
+            self.progress.emit(80, "Installing verified files...")
+            for entry in os.listdir(staging_dir):
+                src_entry = os.path.join(staging_dir, entry)
+                dst_entry = os.path.join(self.target_dir, entry)
+                if os.path.isdir(src_entry):
+                    shutil.copytree(src_entry, dst_entry, dirs_exist_ok=True)
+                else:
+                    shutil.copy2(src_entry, dst_entry)
 
             self.progress.emit(90, "Creating shortcuts...")
             exe_path = os.path.join(self.target_dir, "OhrHaKsav.exe")
@@ -464,6 +530,9 @@ class InstallWorker(QThread):
             self.finished.emit(True, exe_path)
         except Exception as e:
             self.finished.emit(False, str(e))
+        finally:
+            if staging_dir and os.path.isdir(staging_dir):
+                shutil.rmtree(staging_dir, ignore_errors=True)
 
     def _register_uninstall(
         self,
@@ -485,7 +554,8 @@ class InstallWorker(QThread):
                 norm = os.path.normpath(lnk).lower()
                 if norm not in seen_lnks:
                     seen_lnks.add(norm)
-                    del_lines.append(f'if exist "{lnk}" del /f /q "{lnk}" >nul 2>&1')
+                    esc_lnk = _bat_escape_value(lnk)
+                    del_lines.append(f'if exist "{esc_lnk}" del /f /q "{esc_lnk}" >nul 2>&1')
 
             for sm_dir in sm_dirs:
                 top_lnk = os.path.join(sm_dir, "Ohr HaKsav.lnk")
@@ -493,17 +563,21 @@ class InstallWorker(QThread):
                 norm_lnk = os.path.normpath(top_lnk).lower()
                 if norm_lnk not in seen_lnks:
                     seen_lnks.add(norm_lnk)
-                    del_lines.append(f'if exist "{top_lnk}" del /f /q "{top_lnk}" >nul 2>&1')
-                    del_lines.append(f'if exist "{sub_dir}" rmdir /s /q "{sub_dir}" >nul 2>&1')
+                    esc_top = _bat_escape_value(top_lnk)
+                    esc_sub = _bat_escape_value(sub_dir)
+                    del_lines.append(f'if exist "{esc_top}" del /f /q "{esc_top}" >nul 2>&1')
+                    del_lines.append(f'if exist "{esc_sub}" rmdir /s /q "{esc_sub}" >nul 2>&1')
 
             del_lines.append(
                 'if exist "%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Ohr HaKsav.lnk" '
                 'del /f /q "%PROGRAMDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Ohr HaKsav.lnk" >nul 2>&1'
             )
             shortcut_cleanup_block = "\n".join(del_lines)
+            esc_target_dir = _bat_escape_value(target_dir)
 
             bat_content = (
                 "@echo off\n"
+                "setlocal DisableDelayedExpansion\n"
                 "chcp 65001 >nul\n"
                 "title Uninstalling Ohr HaKsav...\n"
                 "echo ===================================================\n"
@@ -519,8 +593,9 @@ class InstallWorker(QThread):
                 'reg delete "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\OhrHaKsav.exe" /f >nul 2>&1\n'
                 "\n"
                 "echo [3/3] Removing application files...\n"
+                f'set "OHR_TARGET_DIR={esc_target_dir}"\n'
                 'cd /d "%TEMP%"\n'
-                f'start /b "" cmd /c timeout /t 2 /nobreak ^>nul ^& rmdir /s /q "{target_dir}"\n'
+                'start /b "" powershell -NoProfile -WindowStyle Hidden -Command "Start-Sleep -Seconds 2; Remove-Item -LiteralPath $env:OHR_TARGET_DIR -Recurse -Force -ErrorAction SilentlyContinue"\n'
                 "\n"
                 "echo.\n"
                 "echo Ohr HaKsav has been removed from your computer.\n"
@@ -821,7 +896,11 @@ class ModernSetupWizard(QWizard):
     def _browse_destination(self):
         chosen = QFileDialog.getExistingDirectory(self, "Select Installation Folder", self.txt_dest.text())
         if chosen:
-            self.txt_dest.setText(os.path.join(chosen, "Ohr HaKsav"))
+            norm = os.path.normpath(chosen)
+            if os.path.basename(norm).lower() == "ohr haksav":
+                self.txt_dest.setText(norm)
+            else:
+                self.txt_dest.setText(os.path.join(norm, "Ohr HaKsav"))
 
     def _create_options_page(self) -> QWizardPage:
         page = QWizardPage()
@@ -957,10 +1036,16 @@ class ModernSetupWizard(QWizard):
             if finish_btn:
                 finish_btn.setEnabled(True)
         else:
-            QMessageBox.critical(self, "Installation Error", f"An error occurred during installation:\n{res}")
-            cancel_btn = self.button(QWizard.WizardButton.CancelButton)
-            if cancel_btn:
-                cancel_btn.setEnabled(True)
+            QMessageBox.critical(
+                self,
+                "Installation Error",
+                f"An error occurred during installation:\n{res}\n\n"
+                "Need help? Email support@torahdesk.org (attaching a screenshot of this error is always helpful).",
+            )
+            for btn_role in (QWizard.WizardButton.BackButton, QWizard.WizardButton.CancelButton):
+                btn = self.button(btn_role)
+                if btn:
+                    btn.setEnabled(True)
 
     def accept(self):
         should_launch = self.chk_finish_launch.isChecked()
