@@ -9,7 +9,8 @@ build/
 dist/
 tests/
 scripts/
-assets/
+assets/*
+!assets/ohr_haksav.ico
 public/
 *.exe
 *.spec
