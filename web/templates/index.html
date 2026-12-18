@@ -1496,6 +1496,7 @@
       </div>
 
       <div id="statusEl" class="status" role="status" aria-live="polite"></div>
+      <div id="supportErrorHint" class="hidden" role="note" style="margin-top:8px; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:var(--surface-soft); font-size:0.86rem;"></div>
     </section>
 
     <!-- Step 2: Side-by-Side Proofreading Studio -->
@@ -1609,9 +1610,10 @@
 
     <div class="footer-note">
       <div>Ohr HaKsav (אור הכתב) · Free for all Torah learners on condition of a small <em>chelek</em> in Torah gained through its use ·
-        <button type="button" id="openTermsBtn" style="background:none;border:none;color:var(--accent);font-weight:700;cursor:pointer;text-decoration:underline;padding:0;font-size:inherit;">📜 Terms &amp; Privacy</button>
+        <button type="button" id="openTermsBtn" style="background:none;border:none;color:var(--accent);font-weight:700;cursor:pointer;text-decoration:underline;padding:0;font-size:inherit;">📜 Terms &amp; Privacy</button> ·
+        Feedback &amp; bug reports: <a href="mailto:support@torahdesk.org?subject=Ohr%20HaKsav%20Online%20Support" style="color:var(--accent);font-weight:700;">support@torahdesk.org</a> (attaching a screenshot of any error is always helpful)
       </div>
-      <div dir="rtl" style="margin-top:4px;font-size:0.8rem;opacity:0.9;">ניתנת בחינם ללומדי תורה על מנת שלמפתח התוכנה יהיה חלק קטן בלימוד התורה הנעשה באמצעותה</div>
+      <div dir="rtl" style="margin-top:4px;font-size:0.8rem;opacity:0.9;">ניתנת בחינם ללומדי תורה על מנת שלמפתח התוכנה יהיה חלק קטן בלימוד התורה הנעשה באמצעותה · למשוב ודיווח על תקלות: <a href="mailto:support@torahdesk.org?subject=Ohr%20HaKsav%20Online%20Support" style="color:var(--accent);font-weight:700;">support@torahdesk.org</a> (צירוף צילום מסך של השגיאה תמיד עוזר מאוד)</div>
     </div>
   </main>
 
@@ -1803,8 +1805,13 @@
         </p>
 
         <div style="font-weight:700; color:var(--navy); margin-bottom:4px;">Proofreading Disclaimer ("As-Is") &amp; License</div>
-        <p style="margin:0;">
+        <p style="margin:0 0 12px 0;">
           Ohr HaKsav is provided <strong>"AS IS"</strong> under the MIT License as a handwriting transcription and proofreading aid. Please review all transcribed <em>Divrei Torah</em> and citations before publishing or relying on them.
+        </p>
+
+        <div style="font-weight:700; color:var(--navy); margin-bottom:4px;">Feedback &amp; Bug Reports</div>
+        <p style="margin:0;">
+          Questions, suggestions, or bug reports: email <a href="mailto:support@torahdesk.org?subject=Ohr%20HaKsav%20Support" style="color:var(--accent);font-weight:700;">support@torahdesk.org</a>. Attaching a screenshot of any error is always helpful!
         </p>
       </div>
       <div class="modal-foot">
@@ -1931,6 +1938,7 @@
       const progressPct = document.getElementById("progressPct");
       const progressFill = document.getElementById("progressFill");
       const statusEl = document.getElementById("statusEl");
+      const supportErrorHint = document.getElementById("supportErrorHint");
 
       const studioPanel = document.getElementById("studioPanel");
       const pageTabs = document.getElementById("pageTabs");
@@ -2165,6 +2173,18 @@
       function setStatus(msg, kind) {
         statusEl.textContent = msg || "";
         statusEl.className = "status" + (kind ? " " + kind : "");
+        if (supportErrorHint) {
+          if (kind === "error" && msg) {
+            const he = uiLang === "he";
+            supportErrorHint.dir = he ? "rtl" : "ltr";
+            supportErrorHint.innerHTML = he
+              ? 'נתקלתם בשגיאה או בבאג? שלחו מייל אל <a href="mailto:support@torahdesk.org?subject=Ohr%20HaKsav%20Online%20Error" style="color:var(--accent);font-weight:700;">support@torahdesk.org</a> (צירוף צילום מסך של השגיאה תמיד עוזר מאוד).'
+              : 'Ran into an error or bug? Email <a href="mailto:support@torahdesk.org?subject=Ohr%20HaKsav%20Online%20Error" style="color:var(--accent);font-weight:700;">support@torahdesk.org</a> (attaching a screenshot of the error is always helpful).';
+            supportErrorHint.classList.remove("hidden");
+          } else {
+            supportErrorHint.classList.add("hidden");
+          }
+        }
       }
 
       function setProgress(pct, stage) {

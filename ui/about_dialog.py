@@ -112,6 +112,10 @@ class AboutDialog(QDialog):
                 <b style="color: {pal['heading']}; font-size: 13.5px;">{html.escape(t('about_terms_title'))}</b><br>
                 <span>{html.escape(t('about_terms_text'))}</span>
             </div>
+            <p style="margin-top: 10px; margin-bottom: 0;">
+                <b style="color: {pal['heading']}; font-size: 13.5px;">{html.escape(t('about_support_title'))}</b><br>
+                {html.escape(t('about_support_text')).replace('support@torahdesk.org', '<a href="mailto:support@torahdesk.org?subject=Ohr%20HaKsav%20Desktop%20Support">support@torahdesk.org</a>')}
+            </p>
         </div>
         """)
         layout.addWidget(browser, 1)
