@@ -20,11 +20,13 @@ RUN pip install --no-cache-dir -r requirements-web.txt
 COPY core/ ./core/
 COPY web/ ./web/
 COPY model_assets/ ./model_assets/
+COPY assets/ohr_haksav.ico ./assets/ohr_haksav.ico
 COPY version.json .
 
 RUN test -s /app/model_assets/mishkefet-v1.pt \
     && test -s /app/model_assets/hebrew_words.pkl \
     && test -s /app/model_assets/trocr-small-handwritten/model.safetensors \
+    && test -s /app/assets/ohr_haksav.ico \
     && useradd --create-home --shell /bin/bash appuser \
     && chown -R appuser:appuser /app
 
