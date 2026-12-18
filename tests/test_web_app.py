@@ -251,3 +251,6 @@ def test_cross_app_hub_rtl_and_param_handoff() -> None:
     assert 'data-i18n-html="privacy_notice"' in res_home.text
     assert "[data-i18n-html]" in res_home.text
     assert "פרטיות ומהירות" in res_home.text
+    assert "mailto:support@torahdesk.org" in res_home.text
+    assert 'id="supportErrorHint"' in res_home.text
+    assert "screenshot" in res_home.text.lower()
