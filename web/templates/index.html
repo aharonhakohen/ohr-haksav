@@ -1380,7 +1380,7 @@
 
   <main class="wrap">
     <div class="notice-bar">
-      <span data-i18n="privacy_notice">
+      <span data-i18n-html="privacy_notice">
         <strong>Privacy &amp; Speed:</strong> Notebook photos are processed in server RAM and discarded immediately after scanning — never saved on disk. Learned corrections are stored privately in your browser.
       </span>
       <span>
@@ -1835,6 +1835,7 @@
         en: {
           brand_sub: "Hebrew handwriting transcription, proofreading & Word export in your browser",
           all_tools: "← All Tools",
+          privacy_notice: "<strong>Privacy &amp; Speed:</strong> Notebook photos are processed in server RAM and discarded immediately after scanning — never saved on disk. Learned corrections are stored privately in your browser.",
           offline_prompt: "Need 100% offline use or 50+ page batches?",
           offline_link: "Get the Windows Desktop App",
           step1_title: "1. Attach Notebook Pages",
@@ -1866,6 +1867,7 @@
         he: {
           brand_sub: "תמלול כתב יד עברי, הגהה וייצוא לוורד ישירות בדפדפן",
           all_tools: "כל הכלים ←",
+          privacy_notice: "<strong>פרטיות ומהירות:</strong> תמונות המחברת מעובדות בזיכרון השרת ונמחקות מיד לאחר הסריקה — לעולם אינן נשמרות בדיסק. כללי התיקון שנלמדו נשמרים באופן פרטי בדפדפן שלכם.",
           offline_prompt: "צריכים עבודה אופליין מלאה או סריקת 50+ עמודים?",
           offline_link: "הורדת תוכנת Windows",
           step1_title: "1. צירוף דפי מחברת",
@@ -2109,6 +2111,12 @@
           const key = el.getAttribute("data-i18n");
           if (dict[key]) {
             el.textContent = dict[key];
+          }
+        });
+        document.querySelectorAll("[data-i18n-html]").forEach(function (el) {
+          const key = el.getAttribute("data-i18n-html");
+          if (dict[key]) {
+            el.innerHTML = dict[key];
           }
         });
         try { localStorage.setItem(UI_LANG_STORAGE_KEY, uiLang); } catch (_) {}
