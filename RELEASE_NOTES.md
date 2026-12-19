@@ -1,5 +1,22 @@
 # Release Notes — Ohr HaKsav (אור הכתב)
 
+## [v1.6.5] — 2026-12-18
+
+### Explanatory Title:
+**Fail-Closed Updater & Safe Installer, Torah-Word Rule Fixes, Learning DB Integrity, Offline Guarantee & Full Hebrew Web/Desktop Polish**
+
+### Summary in Plain English:
+Version `v1.6.5` delivers comprehensive security, OCR accuracy, Learning Memory, and UX hardening across both the Windows Desktop App and Online Web Studio. Updates now enforce strict fail-closed SHA-256 verification and Zip-Slip-safe patch extraction, upgrades validate the new payload before replacing existing files, English OCR strictly stays offline unless explicitly allowed, valid Torah/Aramaic words (`שיעורא`, `שיעורה`, `שיעורו`) are no longer rewritten unconditionally, Learning Memory backups/merges/undo preserve active states and vocabulary counts safely, and Web Studio brings full Hebrew RTL localization and readable dark-mode Terms.
+
+### What Changed & How to Use It:
+1. **Safer Auto-Updater & Staged Installer Upgrades**: Requires a valid 64-hex SHA-256 digest before running any downloaded or local installer/patch, validates versions and HTTPS GitHub URLs, removes legacy repo fallbacks, extracts delta patches safely with rollback, and stages setup files before removing an existing installation (plus escaped uninstall paths).
+2. **Torah/Aramaic Rule & OCR Engine Fixes**: Stops unconditionally rewriting everyday Torah words (`שיעורא`, `שיעורה`, `שיעורו`), allows disabling one contextual acronym without disabling others, adds Unicode geresh/gershayim (`׳`/`״`) word boundaries, adds cancellation and progress callbacks for Hebrew-only scanning, fixes aspect-ratio orientation and transparent PNG handling, and makes English OCR strictly offline by default.
+3. **Hardened Learning Memory & Thread Safety**: Preserves active/disabled flags during JSON/SQLite backup, restore, and merge; rolls back vocabulary counts on vocab-only Undo; copies SQLite WAL/SHM files during legacy Ksav Kooker migration; unifies app data paths; locks concurrent cursive swap and WordLM access; and fails closed if the Hebrew lexicon fails to load.
+4. **Desktop Safety & Comfort**: Disables Region Lasso while viewing warped Cleaned images (preventing mis-cropped scans), guards page deletion/clear/split during active scans, confirms before overwriting manual edits on re-scan, closes the database cleanly on exit, adds keyboard focus outlines across themes, fixes `Ctrl+ZoomIn`, and includes `support@torahdesk.org` screenshot guidance across error dialogs.
+5. **Web Studio Security, Dark Mode & Full Hebrew RTL**: Fixes the semaphore leak on early disconnects, adds CSP/HSTS/Permissions-Policy headers, favicon, and meta description, fixes unreadable dark-mode Terms and WCAG gold contrast, translates all remaining modals (My Rules, Save & Learn, Applied Fixes, Export) cleanly into Hebrew RTL, removes the duplicate desktop privacy banner line, syncs language/theme URL parameters, and confirms before clearing unsaved edits on re-scan.
+
+---
+
 ## [v1.6.4] — 2026-12-17
 
 ### Explanatory Title:

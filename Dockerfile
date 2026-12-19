@@ -24,7 +24,7 @@ COPY assets/ohr_haksav.ico ./assets/ohr_haksav.ico
 COPY version.json .
 
 RUN test -s /app/model_assets/mishkefet-v1.pt \
-    && test -s /app/model_assets/hebrew_words.pkl \
+    && test -s /app/model_assets/hebrew_words.json \
     && test -s /app/model_assets/trocr-small-handwritten/model.safetensors \
     && test -s /app/assets/ohr_haksav.ico \
     && useradd --create-home --shell /bin/bash appuser \

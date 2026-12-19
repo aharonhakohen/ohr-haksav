@@ -1,4 +1,4 @@
-# Ohr HaKsav (אור הכתב) — v1.6.4
+# Ohr HaKsav (אור הכתב) — v1.6.5
 ### Offline Torah Notes & Bilingual Hebrew/English Handwriting OCR Studio
 *דער קלוגער כתב-אויסלייגער פאר שיעורים און חידושי תורה • Light of the Script*
 
@@ -23,10 +23,10 @@
 
 1. **100% Offline Simultaneous Hebrew + English OCR**
    - Combines **Mishkefet-v1** (Hebrew cursive & print handwriting) with **Microsoft TrOCR-small-handwritten** (handwritten & printed English) completely offline — no internet connection or API key required.
-   - Choose **Hebrew Only (Fast)**, **Hebrew + English (Mixed)**, or **English Only** in one click from the Desktop toolbar or Web Studio scan options.
+   - Choose **Auto (Hebrew & English)**, **Force Hebrew Only**, or **Force English Only** from **`Scan & OCR > OCR Language`** in the Desktop app (or directly in the Web Studio scan options).
    - Handles both mixed pages and lines combining Hebrew and English words on the same line, with smart BiDi reading-order reassembly.
 2. **WordLM-Enhanced High-Accuracy Decoding & Smart Page Cleaning**
-   - High-Accuracy beam search fuses `model_assets/hebrew_words.pkl` with your personal scribe profile vocabulary to resolve ambiguous cursive strokes (`ב`/`כ`, `ד`/`ר`, `ו`/`י`) directly inside the neural decoder.
+   - High-Accuracy beam search fuses `model_assets/hebrew_words.json` with your personal scribe profile vocabulary to resolve ambiguous cursive strokes (`ב`/`כ`, `ד`/`ר`, `ו`/`י`) directly inside the neural decoder.
    - Automatic perspective dewarping, looseleaf binder-hole & margin/ruled-line cleaning (preserving red and blue pen handwriting), two-page notebook spread splitting, multi-column gutter detection, and dense handwriting line recovery.
 3. **Intuitive Self-Learning Memory Studio**
    - **Atomic Hebrew Abbreviation Learning**: Cleanly learns Torah abbreviations (`רש"י`, `בס"ד`, `תוס'`, `רמב"ם`, `נפק"מ`) without mangling geresh or gershayim.
@@ -43,7 +43,7 @@
 ## Quick Start
 
 ### Windows Desktop App
-Download **`OhrHaKsav_Setup_v1.6.4.exe`** (or latest) from [GitHub Releases](https://github.com/aharonhakohen/ohr-haksav/releases).
+Download **`OhrHaKsav_Setup_v1.6.5.exe`** (or latest) from [GitHub Releases](https://github.com/aharonhakohen/ohr-haksav/releases).
 
 ### Running from Source
 ```bash

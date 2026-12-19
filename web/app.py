@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import inspect
 import io
 import json
@@ -21,6 +22,7 @@ from urllib.parse import quote
 import fitz
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from PIL import Image, ImageOps
 from pydantic import BaseModel, Field
@@ -43,7 +45,23 @@ from web.rules import (
 )
 
 WEB_DIR = Path(__file__).resolve().parent
+STATIC_DIR = WEB_DIR / "static"
 templates = Jinja2Templates(directory=str(WEB_DIR / "templates"))
+
+
+def _compute_static_asset_hash() -> str:
+    digest = hashlib.sha256()
+    if STATIC_DIR.is_dir():
+        for asset in sorted(STATIC_DIR.rglob("*")):
+            if asset.is_file():
+                digest.update(asset.relative_to(STATIC_DIR).as_posix().encode("utf-8"))
+                digest.update(b"\0")
+                digest.update(asset.read_bytes())
+                digest.update(b"\0")
+    return digest.hexdigest()[:12] or "dev"
+
+
+ASSET_HASH = _compute_static_asset_hash()
 
 APP_VERSION = get_app_version()
 TORAH_TOOLS_HUB_URL = os.environ.get(
@@ -86,6 +104,8 @@ app = FastAPI(
     version=APP_VERSION,
     description="Online Hebrew handwriting OCR and Torah proofreading studio powered by Ohr HaKsav.",
 )
+if STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 @app.middleware("http")
@@ -96,7 +116,7 @@ async def add_security_headers(request: Request, call_next: Any) -> Any:
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; "
         "object-src 'none'; base-uri 'self'; frame-ancestors 'self'",
     )
@@ -322,22 +342,40 @@ def _prepare_pages_from_uploads(
     engine: OCREngine,
     split_spread: bool,
     auto_orient: bool,
+    meta_out: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Tuple[str, Image.Image]]:
     """Decode uploaded images/PDFs, enforce pixel/page caps, rotate, optionally split spreads, and orient."""
     pages: List[Tuple[str, Image.Image]] = []
 
-    def _enqueue_oriented(title: str, pil_img: Image.Image) -> None:
+    def _enqueue_oriented(
+        title: str,
+        pil_img: Image.Image,
+        src_idx: int,
+        is_pdf: bool,
+        base_rot_deg: int,
+        is_spread_split: bool,
+    ) -> None:
         if len(pages) >= MAX_TOTAL_PAGES:
             raise HTTPException(
                 status_code=400,
                 detail=f"Maximum of {MAX_TOTAL_PAGES} pages per web scan exceeded. Use the offline Windows app for larger batches.",
             )
         img_out = _downscale_if_oversized(pil_img)
+        rotated_90 = False
         if auto_orient:
-            img_out, _ = engine.auto_orient_if_sideways(img_out)
+            img_out, rotated_90 = engine.auto_orient_if_sideways(img_out)
         pages.append((title, img_out))
+        if meta_out is not None:
+            meta_out.append(
+                {
+                    "source_index": src_idx,
+                    "source_is_pdf": is_pdf,
+                    "source_rotation": (int(base_rot_deg) + (90 if rotated_90 else 0)) % 360,
+                    "is_spread_split": is_spread_split,
+                }
+            )
 
-    for fname, raw, rot_deg in uploads:
+    for upload_idx, (fname, raw, rot_deg) in enumerate(uploads):
         safe_name = _safe_filename(fname)
         ext = Path(safe_name).suffix.lower()
         raw_stem = Path(safe_name).stem or ""
@@ -391,10 +429,10 @@ def _prepare_pages_from_uploads(
                         spread = engine.detect_and_split_two_page_spread(img, force=False)
                         if spread is not None:
                             right_pg, left_pg = spread
-                            _enqueue_oriented(f"{base_title} (Right)", right_pg)
-                            _enqueue_oriented(f"{base_title} (Left)", left_pg)
+                            _enqueue_oriented(f"{base_title} (Right)", right_pg, upload_idx, True, rot_deg, True)
+                            _enqueue_oriented(f"{base_title} (Left)", left_pg, upload_idx, True, rot_deg, True)
                             continue
-                    _enqueue_oriented(base_title, img)
+                    _enqueue_oriented(base_title, img, upload_idx, True, rot_deg, False)
             except HTTPException:
                 raise
             except Exception:
@@ -438,10 +476,10 @@ def _prepare_pages_from_uploads(
                 spread = engine.detect_and_split_two_page_spread(img, force=False)
                 if spread is not None:
                     right_pg, left_pg = spread
-                    _enqueue_oriented(f"{stem} (Right)", right_pg)
-                    _enqueue_oriented(f"{stem} (Left)", left_pg)
+                    _enqueue_oriented(f"{stem} (Right)", right_pg, upload_idx, False, rot_deg, True)
+                    _enqueue_oriented(f"{stem} (Left)", left_pg, upload_idx, False, rot_deg, True)
                     continue
-            _enqueue_oriented(stem, img)
+            _enqueue_oriented(stem, img, upload_idx, False, rot_deg, False)
 
     return pages
 
@@ -568,6 +606,13 @@ async def favicon() -> Response:
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request) -> HTMLResponse:
+    model_avail = _model_checkpoint_exists()
+    app_config = {
+        "version": APP_VERSION,
+        "hubUrl": TORAH_TOOLS_HUB_URL,
+        "windowsDownloadUrl": OHR_HAKSAV_WINDOWS_URL,
+        "modelAvailable": model_avail,
+    }
     return templates.TemplateResponse(
         request,
         "index.html",
@@ -575,7 +620,9 @@ async def index(request: Request) -> HTMLResponse:
             "version": APP_VERSION,
             "hub_url": TORAH_TOOLS_HUB_URL,
             "windows_download_url": OHR_HAKSAV_WINDOWS_URL,
-            "model_available": _model_checkpoint_exists(),
+            "model_available": model_avail,
+            "asset_hash": ASSET_HASH,
+            "app_config_json": app_config,
         },
     )
 
@@ -844,12 +891,14 @@ async def scan_stream(
 
         stateless_le = StatelessLearningEngine(normalize_user_rules(user_rules))
         engine = _get_ocr_engine()
+        prepared_meta: List[Dict[str, Any]] = []
         prepared_pages = await asyncio.to_thread(
             _prepare_pages_from_uploads,
             uploads,
             engine,
             split_spread,
             auto_orient,
+            prepared_meta,
         )
         if not prepared_pages:
             raise HTTPException(status_code=400, detail="No pages found in uploaded files")
@@ -969,6 +1018,7 @@ async def scan_stream(
                                     }
                                 )
 
+                            page_meta = prepared_meta[page_idx] if page_idx < len(prepared_meta) else {}
                             emit(
                                 {
                                     "type": "page_result",
@@ -979,6 +1029,11 @@ async def scan_stream(
                                     "image_data_url": _encode_preview_data_url(preview_img),
                                     "image_width": img_w,
                                     "image_height": img_h,
+                                    "source_index": page_meta.get("source_index", page_idx),
+                                    "source_is_pdf": bool(page_meta.get("source_is_pdf", False)),
+                                    "source_rotation": int(page_meta.get("source_rotation", 0)),
+                                    "is_spread_split": bool(page_meta.get("is_spread_split", False)),
+                                    "flipped_180": bool(flipped_180),
                                     "lines": formatted_lines,
                                     "full_text": result.get("full_text", ""),
                                     "raw_text": "\n".join(t for t in raw_lines if t),

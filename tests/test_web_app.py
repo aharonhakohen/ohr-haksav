@@ -188,8 +188,10 @@ def test_web_scan_region_endpoint_and_ui_controls() -> None:
 
     res_home = client.get("/")
     assert res_home.status_code == 200
-    for token in ("regionScanBtn", "activeBoxDeleteBtn", "removeLineBtn", "undoRemoveLineBtn", "/api/ocr/scan-region"):
+    js_text = (ROOT_DIR / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    for token in ("regionScanBtn", "activeBoxDeleteBtn", "removeLineBtn", "undoRemoveLineBtn"):
         assert token in res_home.text
+    assert "/api/ocr/scan-region" in js_text
 
     # Invalid image payload fails cleanly with HTTP 400
     bad = client.post(
@@ -241,16 +243,70 @@ def test_cross_app_hub_rtl_and_param_handoff() -> None:
     client = TestClient(app)
     res_home = client.get("/")
     assert res_home.status_code == 200
+    js_app = (ROOT_DIR / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    js_theme = (ROOT_DIR / "web" / "static" / "theme-init.js").read_text(encoding="utf-8")
     assert 'id="backToHubLink"' in res_home.text
     assert 'data-base-href="' in res_home.text
-    assert 'document.documentElement.dir = uiLang === "he" ? "rtl" : "ltr";' in res_home.text
-    assert "syncBackToHubLink()" in res_home.text
-    assert 'sp.get("theme")' in res_home.text
-    assert 'sp.get("lang")' in res_home.text
-    assert "→ כל הכלים" in res_home.text
+    assert 'document.documentElement.dir = uiLang === "he" ? "rtl" : "ltr";' in js_app
+    assert "syncBackToHubLink()" in js_app
+    assert 'sp.get("theme")' in js_theme
+    assert 'sp.get("lang")' in js_theme
+    assert "→ כל הכלים" in js_app
     assert 'data-i18n-html="privacy_notice"' in res_home.text
-    assert "[data-i18n-html]" in res_home.text
-    assert "פרטיות ומהירות" in res_home.text
+    assert "[data-i18n-html]" in js_app
+    assert "פרטיות ומהירות" in js_app
     assert "mailto:support@torahdesk.org" in res_home.text
     assert 'id="supportErrorHint"' in res_home.text
     assert "screenshot" in res_home.text.lower()
+
+
+def test_web_static_assets_draft_autosave_and_full_res_crop() -> None:
+    """Extracted static assets load via /static with cache-busting, CSP drops unsafe-inline for scripts, and draft/crop helpers exist."""
+    import re
+
+    client = TestClient(app)
+    res_home = client.get("/")
+    assert res_home.status_code == 200
+
+    # Strict script-src CSP without 'unsafe-inline'
+    csp = res_home.headers["Content-Security-Policy"]
+    script_src = next(part.strip() for part in csp.split(";") if part.strip().startswith("script-src"))
+    assert script_src == "script-src 'self'", f"Unexpected script-src CSP: {script_src}"
+
+    # No inline executable <script> and no inline on*= event handlers
+    script_tags = re.findall(r"<script\b[^>]*>", res_home.text, re.I)
+    assert all(("src=" in tag or 'type="application/json"' in tag) for tag in script_tags), script_tags
+    assert re.findall(r"\bon[a-z]+\s*=", res_home.text, re.I) == []
+    assert 'id="app-config" type="application/json"' in res_home.text
+    assert 'id="draftBanner"' in res_home.text
+    assert 'id="restoreDraftBtn"' in res_home.text
+    assert 'id="discardDraftBtn"' in res_home.text
+
+    # Static assets served cleanly with cache-busting hash
+    m = re.search(r'/static/app\.js\?v=([0-9a-f]+)', res_home.text)
+    assert m, "Missing cache-busted /static/app.js link"
+    asset_hash = m.group(1)
+    for asset_path in (f"/static/app.js?v={asset_hash}", f"/static/theme-init.js?v={asset_hash}", f"/static/app.css?v={asset_hash}"):
+        r = client.get(asset_path)
+        assert r.status_code == 200 and len(r.content) > 100
+
+    # IndexedDB draft autosave + full-res crop markers present in extracted app.js
+    js_app = (ROOT_DIR / "web" / "static" / "app.js").read_text(encoding="utf-8")
+    for marker in ("ohr_haksav_drafts", "DRAFT_AUTOSAVE_DEBOUNCE_MS", "cropFullResRegion", "mapCroppedLinesToPage", "hasUnsavedEditsSinceExport"):
+        assert marker in js_app, f"Missing expected feature marker {marker} in web/static/app.js"
+
+    # Full-res metadata emitted by scan-stream
+    png_bytes = _make_synthetic_page_png()
+    res_scan = client.post(
+        "/api/ocr/scan-stream",
+        files=[("files", ("meta_check.png", png_bytes, "image/png"))],
+        data={"rotations": "[0]", "auto_orient": "false"},
+    )
+    assert res_scan.status_code == 200
+    events = [json.loads(line) for line in res_scan.text.strip().splitlines() if line.strip()]
+    page_ev = next(ev for ev in events if ev["type"] == "page_result")
+    assert page_ev["source_index"] == 0
+    assert page_ev["source_is_pdf"] is False
+    assert page_ev["is_spread_split"] is False
+    assert page_ev["source_rotation"] in (0, 90, 180, 270)
+    assert isinstance(page_ev["flipped_180"], bool)

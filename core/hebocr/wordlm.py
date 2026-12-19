@@ -25,8 +25,8 @@ is the signature of output that is character-plausible and not word-plausible.
 That is exactly the gap a word prior addresses.
 """
 
+import json
 import math
-import pickle
 import re
 import threading
 from collections import Counter
@@ -170,25 +170,38 @@ class WordUnigramLM:
         )
 
     def save(self, path: str | Path) -> None:
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "wb") as fh:
-            pickle.dump(
-                {
-                    "counts": dict(self.counts),
-                    "total": self.total,
-                    "oov_logprob": self.oov_logprob,
-                    "prefix_discount": self.prefix_discount,
-                },
-                fh, protocol=pickle.HIGHEST_PROTOCOL,
+        target = Path(path)
+        if target.suffix.lower() == ".pkl":
+            raise ValueError(
+                "Legacy pickle format (.pkl) is no longer supported for security; save as .json instead."
             )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "counts": {str(k): int(v) for k, v in self.counts.items()},
+            "total": int(self.total),
+            "oov_logprob": float(self.oov_logprob),
+            "prefix_discount": float(self.prefix_discount),
+        }
+        with open(target, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(payload, fh, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
     @classmethod
     def load(cls, path: str | Path) -> "WordUnigramLM":
-        with open(path, "rb") as fh:
-            data = pickle.load(fh)
-        lm = cls(oov_logprob=data["oov_logprob"], prefix_discount=data["prefix_discount"])
-        lm.counts = Counter(data["counts"])
-        lm.total = data["total"]
+        source = Path(path)
+        if source.suffix.lower() == ".pkl":
+            raise ValueError(
+                "Legacy pickle format (.pkl) is no longer supported for security; migrate to hebrew_words.json instead."
+            )
+        with open(source, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if not isinstance(data, dict) or not isinstance(data.get("counts"), dict):
+            raise ValueError(f"Invalid WordUnigramLM JSON schema in {source}")
+        lm = cls(
+            oov_logprob=float(data["oov_logprob"]),
+            prefix_discount=float(data["prefix_discount"]),
+        )
+        lm.counts = Counter({str(k): int(v) for k, v in data["counts"].items()})
+        lm.total = int(data["total"])
         return lm
 
     def stats(self) -> dict:

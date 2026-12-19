@@ -272,7 +272,7 @@ def test_learning_engine_hardening():
 
 
 def test_bilingual_ocr_and_wordlm_hardening():
-    # HebrewLexicon fails closed when pickle file is missing
+    # HebrewLexicon fails closed when JSON lexicon file is missing
     lex = HebrewLexicon(model_dir=os.path.join(tempfile.gettempdir(), "definitely_missing_lex_12345"))
     with patch("core.bilingual_ocr.os.path.isfile", return_value=False):
         assert lex.is_valid_word("בדיקה") is False
@@ -320,7 +320,10 @@ def test_web_security_headers_favicon_404_and_filename():
     res_home = client.get("/")
     assert res_home.status_code == 200
     assert "Content-Security-Policy" in res_home.headers
-    assert "object-src 'none'" in res_home.headers["Content-Security-Policy"]
+    csp = res_home.headers["Content-Security-Policy"]
+    assert "script-src 'self';" in csp
+    assert "script-src 'self' 'unsafe-inline'" not in csp
+    assert "object-src 'none'" in csp
     assert "Strict-Transport-Security" in res_home.headers
     assert "Permissions-Policy" in res_home.headers
     assert '<meta name="description"' in res_home.text
@@ -348,3 +351,100 @@ def test_web_security_headers_favicon_404_and_filename():
         assert web_app_mod._scan_semaphore.acquire(blocking=False) is False
     finally:
         web_app_mod._scan_semaphore.release()
+
+
+def test_hebrew_words_json_zero_pickle_and_lazy_torch():
+    """Hebrew lexicon uses safe JSON with zero pickle usage and core.bilingual_ocr lazy-imports torch."""
+    import re
+    import subprocess
+
+    json_path = ROOT_DIR / "model_assets" / "hebrew_words.json"
+    pkl_path = ROOT_DIR / "model_assets" / "hebrew_words.pkl"
+    assert json_path.is_file()
+    assert not pkl_path.exists()
+
+    lm = WordUnigramLM.load(json_path)
+    assert lm.total > 10_000_000
+    assert len(lm.counts) > 200_000
+    assert lm.known("שלום")
+
+    # Round-trip save/load in JSON and explicit rejection of .pkl paths
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_json = Path(tmpdir) / "mini_lm.json"
+        mini = WordUnigramLM()
+        mini.train(["שלום עולם שלום"])
+        mini.save(out_json)
+        reloaded = WordUnigramLM.load(out_json)
+        assert reloaded.counts == mini.counts
+        assert reloaded.total == mini.total
+
+        with pytest.raises(ValueError, match="pickle"):
+            WordUnigramLM.load(Path(tmpdir) / "legacy.pkl")
+        with pytest.raises(ValueError, match="pickle"):
+            mini.save(Path(tmpdir) / "legacy.pkl")
+
+    # Zero pickle imports/calls in production packages
+    for pkg in ("core", "web", "ui"):
+        for py_file in (ROOT_DIR / pkg).rglob("*.py"):
+            src = py_file.read_text(encoding="utf-8")
+            assert not re.search(r"\bimport\s+pickle\b|\bfrom\s+pickle\b|pickle\.load|pickle\.dump", src), (
+                f"Unsafe pickle reference found in {py_file}"
+            )
+
+    # Importing core.bilingual_ocr must NOT eagerly import torch
+    proc = subprocess.run(
+        [sys.executable, "-c", "import sys; import core.bilingual_ocr; assert 'torch' not in sys.modules"],
+        cwd=str(ROOT_DIR),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"torch was eagerly imported: {proc.stderr}"
+
+
+def test_desktop_async_loader_workers_and_shortcut_clarity():
+    """Desktop PageImportWorker/PagePreviewWorker work off-thread and Ctrl+S vs Ctrl+Alt+S labels stay distinct."""
+    from PIL import Image
+    from PyQt6.QtCore import QCoreApplication
+    from ui.i18n import STRINGS
+    from ui.main_window import PageImportWorker, PagePreviewWorker
+
+    _app = QCoreApplication.instance() or QCoreApplication([])
+
+    # Distinct EN/HE labels and exact parity for Ctrl+S (.txt) vs Ctrl+Alt+S (.ksav)
+    for lang in ("en", "he"):
+        s = STRINGS[lang]
+        assert "Ctrl+Alt+S" in s["menu_file_save_proj"] and ".ksav" in s["menu_file_save_proj"]
+        assert "Ctrl+S" in s["menu_file_export_txt"] and ".txt" in s["menu_file_export_txt"]
+        assert s["menu_file_save_proj_tooltip"]
+        assert s["menu_file_export_txt_tooltip"]
+    assert set(STRINGS["en"].keys()) == set(STRINGS["he"].keys())
+
+    # Test PageImportWorker + PagePreviewWorker on a synthetic PNG
+    class _StubOCR:
+        def detect_and_split_two_page_spread(self, img, force=False):
+            return None
+
+        def auto_orient_if_sideways(self, img):
+            return img, False
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        img_path = os.path.join(tmpdir, "sample_note.png")
+        Image.new("RGB", (400, 600), (250, 250, 248)).save(img_path)
+
+        ready_pages = []
+        done_flags = []
+        imp = PageImportWorker(_StubOCR(), [img_path])
+        imp.page_ready.connect(ready_pages.append)
+        imp.import_completed.connect(lambda count, spread: done_flags.append((count, spread)))
+        imp.run()
+        assert len(ready_pages) == 1
+        assert ready_pages[0]["filename"] == "sample_note.png"
+        assert ready_pages[0]["thumbnail"] is not None
+        assert done_flags == [(1, False)]
+
+        loaded = []
+        prev = PagePreviewWorker(request_id=7, page_row=0, image_path=img_path, rotation=90)
+        prev.preview_loaded.connect(lambda req, row, im, rot: loaded.append((req, row, im.size, rot)))
+        prev.run()
+        assert loaded == [(7, 0, (400, 600), 90)]
