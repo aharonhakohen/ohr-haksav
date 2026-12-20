@@ -103,6 +103,9 @@ def _run_frozen_self_test() -> int:
         eng = OCREngine()
         eng.load_model()
         eng.load_english_model()
+        from core.printed_ocr import printed_model_exists
+        if printed_model_exists(eng.model_dir):
+            eng.load_printed_model()
         eng.set_language_mode("he+en")
 
         img = Image.new("RGB", (400, 120), "white")
@@ -111,7 +114,7 @@ def _run_frozen_self_test() -> int:
 
         pairs = LearningEngine.extract_corrections if hasattr(LearningEngine, "extract_corrections") else None
         assert pairs is not None
-        log.info("Frozen self-test PASSED: Mishkefet-v1 + TrOCR-small + LearningEngine loaded cleanly.")
+        log.info("Frozen self-test PASSED: Mishkefet-v1 + TrOCR-small + Printed ONNX + LearningEngine loaded cleanly.")
         print("SELF_TEST_OK")
         return 0
     except Exception:

@@ -42,7 +42,8 @@ from core.docx_exporter import export_notes_to_docx
 from core.exporters import export_notes_to_html, export_notes_to_markdown, find_libreoffice_soffice
 from core.image_loader import is_heif_supported
 from core.logger import log
-from core.ocr_engine import OCREngine, to_rgb_white_bg
+from core.ocr_engine import HANDWRITING_PRESETS, OCREngine, to_rgb_white_bg
+from core.printed_ocr import printed_model_exists
 from core.resources import get_app_version
 from web.rules import (
     MAX_USER_RULES_JSON_CHARS,
@@ -592,6 +593,7 @@ class ScanRegionRequest(BaseModel):
     image_data_url: str = Field(..., min_length=30, max_length=18_000_000)
     nbox: NormalizedBox
     ocr_language: str = "he+en"
+    handwriting_preset: str = "auto"
     clean_looseleaf: bool = True
     clean_shadows: bool = False
     high_accuracy: bool = False
@@ -661,6 +663,7 @@ async def health() -> JSONResponse:
             "english_model_available": bool(en_status.get("available")),
             "english_model_variant": en_status.get("active_variant"),
             "english_installed_variants": en_status.get("installed_variants", []),
+            "printed_model_available": printed_model_exists(),
             "heif_supported": is_heif_supported(),
             "pdf_export_available": find_libreoffice_soffice() is not None,
         }
@@ -680,25 +683,42 @@ def _scan_region_sync(payload: ScanRegionRequest) -> Dict[str, Any]:
     stateless_le = StatelessLearningEngine(normalize_user_rules(payload.user_rules))
     engine = _get_ocr_engine()
 
+    preset_key = str(payload.handwriting_preset or "auto").strip().lower()
+    is_printed_mode = (
+        HANDWRITING_PRESETS.get(preset_key, {}).get("doc_mode") == "printed"
+        and printed_model_exists()
+    )
+
     with _ocr_run_lock:
-        if active_lang in ("he", "he+en"):
-            engine.load_model()
-        if active_lang == "en":
-            engine.load_english_model()
+        if is_printed_mode:
+            engine.load_printed_model()
+        else:
+            if active_lang in ("he", "he+en"):
+                engine.load_model()
+            if active_lang == "en":
+                engine.load_english_model()
         if hasattr(engine, "set_language_mode"):
             engine.set_language_mode(active_lang)
         if hasattr(engine, "set_accuracy_mode"):
             engine.set_accuracy_mode(bool(payload.high_accuracy))
 
-        result = engine.recognize_region(
-            pil_img,
-            (px, py, pw, ph),
-            learning_engine=stateless_le,
-            language_mode=active_lang,
-            clean_looseleaf=bool(payload.clean_looseleaf),
-            clean_shadows_lines=bool(payload.clean_shadows),
-            high_accuracy=bool(payload.high_accuracy),
-        )
+        reg_kwargs: Dict[str, Any] = {
+            "learning_engine": stateless_le,
+            "language_mode": active_lang,
+            "clean_looseleaf": bool(payload.clean_looseleaf),
+            "clean_shadows_lines": bool(payload.clean_shadows),
+            "high_accuracy": bool(payload.high_accuracy),
+        }
+        try:
+            sig = inspect.signature(engine.recognize_region)
+            if "handwriting_preset" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            ):
+                reg_kwargs["handwriting_preset"] = preset_key
+        except (TypeError, ValueError):
+            pass
+
+        result = engine.recognize_region(pil_img, (px, py, pw, ph), **reg_kwargs)
 
     formatted_lines: List[Dict[str, Any]] = []
     raw_lines: List[str] = []
@@ -1013,11 +1033,20 @@ async def scan_stream(
                 try:
                     total_pages = len(prepared_pages)
                     active_lang = normalize_language_mode(ocr_language)
-                    stage_msg = {
-                        "he": "Loading Hebrew handwriting recognition model...",
-                        "he+en": "Loading automatic Hebrew & English OCR engine...",
-                        "en": "Loading offline English OCR model...",
-                    }.get(active_lang, "Loading OCR model...")
+                    preset_key = str(handwriting_preset or "auto").strip().lower()
+                    is_printed_mode = (
+                        HANDWRITING_PRESETS.get(preset_key, {}).get("doc_mode") == "printed"
+                        and printed_model_exists()
+                    )
+                    stage_msg = (
+                        "Loading offline typed/printed Hebrew & English OCR engine..."
+                        if is_printed_mode
+                        else {
+                            "he": "Loading Hebrew handwriting recognition model...",
+                            "he+en": "Loading automatic Hebrew & English OCR engine...",
+                            "en": "Loading offline English OCR model...",
+                        }.get(active_lang, "Loading OCR model...")
+                    )
                     emit(
                         {
                             "type": "progress",
@@ -1034,10 +1063,13 @@ async def scan_stream(
                     with _ocr_run_lock:
                         if cancel_event.is_set():
                             return
-                        if active_lang in ("he", "he+en"):
-                            engine.load_model()
-                        if active_lang == "en":
-                            engine.load_english_model()
+                        if is_printed_mode:
+                            engine.load_printed_model()
+                        else:
+                            if active_lang in ("he", "he+en"):
+                                engine.load_model()
+                            if active_lang == "en":
+                                engine.load_english_model()
                         if hasattr(engine, "set_language_mode"):
                             engine.set_language_mode(active_lang)
                         engine.clean_looseleaf = bool(clean_looseleaf)
@@ -1122,6 +1154,7 @@ async def scan_stream(
                                     "page_num": page_idx + 1,
                                     "title": page_title,
                                     "language_mode": active_lang,
+                                    "handwriting_preset": preset_key,
                                     "image_data_url": _encode_preview_data_url(preview_img),
                                     "image_width": img_w,
                                     "image_height": img_h,

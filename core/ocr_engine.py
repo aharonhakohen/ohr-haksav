@@ -306,12 +306,15 @@ def _quad_discards_too_much_ink(
 
 
 HANDWRITING_PRESETS: Dict[str, Dict[str, Any]] = {
-    "auto": {"label": "Auto (Default)", "language_mode": None, "high_accuracy": None, "clean_bleedthrough": None, "enhance_contrast": None},
-    "he_cursive": {"label": "Hebrew Cursive (כתב יד)", "language_mode": "he", "high_accuracy": True, "clean_bleedthrough": False, "enhance_contrast": None},
-    "he_block": {"label": "Hebrew Block / Print (כתיבה מרובעת)", "language_mode": "he", "high_accuracy": False, "clean_bleedthrough": False, "enhance_contrast": None},
-    "en_print": {"label": "English Block Print", "language_mode": "en", "high_accuracy": True, "clean_bleedthrough": False, "enhance_contrast": None},
-    "en_cursive": {"label": "English Cursive", "language_mode": "en", "high_accuracy": True, "clean_bleedthrough": False, "enhance_contrast": None},
-    "faint_pencil": {"label": "Faint Pencil / Thin Paper", "language_mode": None, "high_accuracy": True, "clean_bleedthrough": True, "enhance_contrast": True},
+    "auto": {"label": "Auto (Default)", "language_mode": None, "high_accuracy": None, "clean_bleedthrough": None, "enhance_contrast": None, "doc_mode": None},
+    "typed_print": {"label": "Typed / Printed (Hebrew & English)", "language_mode": None, "high_accuracy": None, "clean_bleedthrough": False, "enhance_contrast": None, "doc_mode": "printed"},
+    "typed_he": {"label": "Typed / Printed Hebrew (טקסט מודפס)", "language_mode": "he", "high_accuracy": None, "clean_bleedthrough": False, "enhance_contrast": None, "doc_mode": "printed"},
+    "typed_en": {"label": "Typed / Printed English (Print)", "language_mode": "en", "high_accuracy": None, "clean_bleedthrough": False, "enhance_contrast": None, "doc_mode": "printed"},
+    "he_cursive": {"label": "Hebrew Cursive (כתב יד)", "language_mode": "he", "high_accuracy": True, "clean_bleedthrough": False, "enhance_contrast": None, "doc_mode": "handwriting"},
+    "he_block": {"label": "Hebrew Block / Print (כתיבה מרובעת)", "language_mode": "he", "high_accuracy": False, "clean_bleedthrough": False, "enhance_contrast": None, "doc_mode": "handwriting"},
+    "en_print": {"label": "English Block Print", "language_mode": "en", "high_accuracy": True, "clean_bleedthrough": False, "enhance_contrast": None, "doc_mode": "handwriting"},
+    "en_cursive": {"label": "English Cursive", "language_mode": "en", "high_accuracy": True, "clean_bleedthrough": False, "enhance_contrast": None, "doc_mode": "handwriting"},
+    "faint_pencil": {"label": "Faint Pencil / Thin Paper", "language_mode": None, "high_accuracy": True, "clean_bleedthrough": True, "enhance_contrast": True, "doc_mode": "handwriting"},
 }
 
 
@@ -326,6 +329,7 @@ class OCREngine:
         self._word_lm_lock = threading.Lock()
         self._recognizer = None
         self._english_recognizer = None
+        self._printed_recognizer = None
         self._hebrew_lexicon = None
         self._word_lm = None
         self._word_lm_loaded_attempted = False
@@ -516,6 +520,24 @@ class OCREngine:
 
     def is_english_ready(self) -> bool:
         return self._english_recognizer is not None and self._english_recognizer.is_ready()
+
+    def load_printed_model(self):
+        """Thread-safely loads the offline printed/typed Hebrew & English ONNX recognizer."""
+        if self._printed_recognizer is not None and self._printed_recognizer.is_ready():
+            return
+        with self._load_lock:
+            if self._printed_recognizer is not None and self._printed_recognizer.is_ready():
+                return
+            from core.printed_ocr import PrintedRecognizer, resolve_printed_model_path
+
+            if self._printed_recognizer is None:
+                pr_path = resolve_printed_model_path(self.model_dir)
+                self._printed_recognizer = PrintedRecognizer(model_path=pr_path)
+            self._ensure_hebrew_lexicon()
+            self._printed_recognizer.load()
+
+    def is_printed_ready(self) -> bool:
+        return self._printed_recognizer is not None and self._printed_recognizer.is_ready()
 
     def is_ready(self) -> bool:
         return self._is_loaded and self._recognizer is not None
@@ -1386,10 +1408,42 @@ class OCREngine:
             pass
         return img, False
 
-    def _score_orientation_crops(self, sample: List[Image.Image], mode: str) -> float:
-        """Scores a small sample of line crops for uprightness across 'he', 'en', or 'he+en'."""
+    def _score_printed_line(self, text: str, conf: float, lex) -> Tuple[float, float]:
+        """Scores a printed/typed OCR hypothesis using model confidence + Hebrew/English lexicon validity."""
+        stripped = (text or "").strip()
+        if not stripped:
+            return 0.0, 0.0
+        from core.bilingual_ocr import _is_plausible_english_token, score_english_hypothesis, score_hebrew_hypothesis
+
+        has_h = bool(re.search(r"[\u0590-\u05FF]", stripped))
+        has_l = bool(re.search(r"[A-Za-z]", stripped))
+        if has_h and not has_l:
+            return score_hebrew_hypothesis(stripped, conf, lex)
+        if has_l and not has_h:
+            return score_english_hypothesis(stripped, conf)
+        if has_h and has_l:
+            tokens = [tok for tok in re.split(r"\s+", stripped) if tok]
+            heb_toks = [t for t in tokens if re.search(r"[\u0590-\u05FF]", t)]
+            en_toks = [t for t in tokens if re.search(r"[A-Za-z]", t) and not re.search(r"[\u0590-\u05FF]", t)]
+            total_scored = max(1, len(heb_toks) + len(en_toks))
+            valid_hits = sum(1 for t in heb_toks if lex.is_valid_word(t))
+            valid_hits += sum(1 for t in en_toks if _is_plausible_english_token(t)[1])
+            valid_ratio = valid_hits / float(total_scored)
+            return 0.56 * conf + 0.44 * valid_ratio, valid_ratio
+        # Pure digits/punctuation
+        return conf * 0.70, 0.5
+
+    def _score_orientation_crops(self, sample: List[Image.Image], mode: str, doc_mode: Optional[str] = None) -> float:
+        """Scores a small sample of line crops for uprightness across 'he', 'en', or 'he+en' (handwritten or printed)."""
         if not sample:
             return 0.0
+        if doc_mode == "printed" and self.is_printed_ready():
+            lex = self._ensure_hebrew_lexicon()
+            texts, confs, _ = self._printed_recognizer.read(
+                sample, language_mode=mode, return_confidence=True, return_languages=True
+            )
+            scores = [self._score_printed_line(t, c, lex)[0] for t, c in zip(texts, confs)]
+            return float(np.mean(scores)) if scores else 0.0
         if mode == "en":
             if not self.is_english_ready():
                 return 0.0
@@ -1434,9 +1488,10 @@ class OCREngine:
         self,
         img: Image.Image,
         language_mode: Optional[str] = None,
+        doc_mode: Optional[str] = None,
     ) -> Tuple[Image.Image, bool, Optional[Tuple[Any, Any, float]]]:
         """
-        Checks if a page is upside-down (180°) across 'he', 'en', or 'he+en', AND returns the
+        Checks if a page is upside-down (180°) across 'he', 'en', or 'he+en' (handwritten or printed), AND returns the
         initial `segment_page()` tuple when upright so `recognize_page()` never runs segmentation twice!
         Returns (img, was_flipped_180, cached_seg_or_None).
         """
@@ -1445,14 +1500,17 @@ class OCREngine:
             from core.hebocr.page.segment import segment_page
 
             mode = normalize_language_mode(language_mode or self.language_mode)
-            if mode == "he" and not self.is_ready():
+            if doc_mode == "printed":
+                if not self.is_printed_ready():
+                    return img, False, None
+            elif mode == "he" and not self.is_ready():
                 return img, False, None
-            if mode == "en" and not self.is_english_ready():
+            elif mode == "en" and not self.is_english_ready():
                 return img, False, None
-            if mode == "he+en" and not (self.is_ready() or self.is_english_ready()):
+            elif mode == "he+en" and not (self.is_ready() or self.is_english_ready()):
                 return img, False, None
 
-            seg = segment_page(img)
+            seg = segment_page(img, rtl=(mode != "en"))
             crops = seg[0]
             if not crops:
                 return img, False, seg
@@ -1476,12 +1534,12 @@ class OCREngine:
             if not sample:
                 return img, False, seg
 
-            avg_up = self._score_orientation_crops(sample, mode)
+            avg_up = self._score_orientation_crops(sample, mode, doc_mode=doc_mode)
             if avg_up >= 0.72:
                 return img, False, seg
 
             sample_flipped = [c.rotate(180) for c in sample]
-            avg_flip = self._score_orientation_crops(sample_flipped, mode)
+            avg_flip = self._score_orientation_crops(sample_flipped, mode, doc_mode=doc_mode)
 
             # Require a meaningful minimum confidence bar before flipping so noisy low-confidence crops never invert upright pages
             if avg_flip >= 0.45 and avg_flip > avg_up + 0.12:
@@ -1606,10 +1664,12 @@ class OCREngine:
         clean_looseleaf: Optional[bool] = None,
         clean_shadows_lines: Optional[bool] = None,
         high_accuracy: Optional[bool] = None,
+        handwriting_preset: Optional[str] = None,
+        doc_mode: Optional[str] = None,
         cancel_event: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """
-        Recognizes handwriting strictly inside a user-drawn selection box (x, y, w, h).
+        Recognizes handwriting or typed/printed text strictly inside a user-drawn selection box (x, y, w, h).
         Ideal for margin notes (hagahos) or re-scanning a single paragraph.
         """
         if isinstance(image_or_path, (str, Path)):
@@ -1636,6 +1696,8 @@ class OCREngine:
             clean_looseleaf=clean_looseleaf,
             clean_shadows_lines=clean_shadows_lines,
             high_accuracy=high_accuracy,
+            handwriting_preset=handwriting_preset,
+            doc_mode=doc_mode,
             cancel_event=cancel_event,
             filter_margin_noise=False,
         )
@@ -1644,14 +1706,12 @@ class OCREngine:
             try:
                 from core.bilingual_ocr import normalize_language_mode, recognize_lines_bilingual
 
-                active_lang = normalize_language_mode(language_mode or self.language_mode)
+                preset_key = str(handwriting_preset or self.handwriting_preset or "auto").strip().lower()
+                preset_cfg = HANDWRITING_PRESETS.get(preset_key, HANDWRITING_PRESETS["auto"])
+                eff_doc_mode = doc_mode or preset_cfg.get("doc_mode")
+                eff_lang_input = language_mode if language_mode is not None else (preset_cfg.get("language_mode") or self.language_mode)
+                active_lang = normalize_language_mode(eff_lang_input)
                 eff_high_acc = self.high_accuracy_mode if high_accuracy is None else bool(high_accuracy)
-                if active_lang in ("he", "he+en"):
-                    self.load_model()
-                if active_lang == "en":
-                    self.load_english_model()
-                elif active_lang == "he+en":
-                    self._ensure_english_recognizer_stub()
 
                 proc_crop, _ = self.preprocess_image_with_meta(
                     crop,
@@ -1660,24 +1720,42 @@ class OCREngine:
                     clean_shadows_lines=clean_shadows_lines,
                     clean_looseleaf=clean_looseleaf,
                 )
-                hebrew_read_kwargs: Dict[str, Any] = {"beam_width": 0, "word_lm": None, "word_weight": 0.0}
-                if eff_high_acc and active_lang in ("he", "he+en"):
-                    word_lm = self._sync_word_lm_with_learning(learning_engine)
-                    hebrew_read_kwargs = {
-                        "beam_width": self.HIGH_ACC_BEAM_WIDTH,
-                        "word_lm": word_lm,
-                        "word_weight": self.HIGH_ACC_WORD_WEIGHT if word_lm is not None else 0.0,
-                    }
-                texts, confs, langs = recognize_lines_bilingual(
-                    crops=[proc_crop],
-                    hebrew_recognizer=self._recognizer,
-                    english_recognizer=self._english_recognizer,
-                    lexicon=self._ensure_hebrew_lexicon(),
-                    language_mode=active_lang,
-                    hebrew_read_kwargs=hebrew_read_kwargs,
-                    english_read_kwargs={"num_beams": 3 if eff_high_acc else 1},
-                    cancel_event=cancel_event,
-                )
+
+                if eff_doc_mode == "printed":
+                    self.load_printed_model()
+                    texts, confs, langs = self._printed_recognizer.read(
+                        [proc_crop],
+                        language_mode=active_lang,
+                        return_confidence=True,
+                        return_languages=True,
+                        cancel_event=cancel_event,
+                    )
+                else:
+                    if active_lang in ("he", "he+en"):
+                        self.load_model()
+                    if active_lang == "en":
+                        self.load_english_model()
+                    elif active_lang == "he+en":
+                        self._ensure_english_recognizer_stub()
+
+                    hebrew_read_kwargs: Dict[str, Any] = {"beam_width": 0, "word_lm": None, "word_weight": 0.0}
+                    if eff_high_acc and active_lang in ("he", "he+en"):
+                        word_lm = self._sync_word_lm_with_learning(learning_engine)
+                        hebrew_read_kwargs = {
+                            "beam_width": self.HIGH_ACC_BEAM_WIDTH,
+                            "word_lm": word_lm,
+                            "word_weight": self.HIGH_ACC_WORD_WEIGHT if word_lm is not None else 0.0,
+                        }
+                    texts, confs, langs = recognize_lines_bilingual(
+                        crops=[proc_crop],
+                        hebrew_recognizer=self._recognizer,
+                        english_recognizer=self._english_recognizer,
+                        lexicon=self._ensure_hebrew_lexicon(),
+                        language_mode=active_lang,
+                        hebrew_read_kwargs=hebrew_read_kwargs,
+                        english_read_kwargs={"num_beams": 3 if eff_high_acc else 1},
+                        cancel_event=cancel_event,
+                    )
                 raw_txt = (texts[0] or "").strip() if texts else ""
                 conf = float(confs[0]) if confs else 0.0
                 lang = langs[0] if langs else active_lang
@@ -1717,6 +1795,105 @@ class OCREngine:
             and cancel_event.is_set()
         )
 
+    def _maybe_upgrade_lines_with_printed(
+        self,
+        crops_by_idx: Dict[int, Image.Image],
+        line_records: List[Dict[str, Any]],
+        active_lang: str,
+        cancel_event: Optional[Any] = None,
+    ) -> int:
+        """Auto-detects typed/printed Hebrew or English lines when preset='auto'.
+
+        Mishkefet-v1 was trained on cursive handwriting and emits gibberish with near-0%
+        lexicon validity (at high raw confidence!) on typed Hebrew fonts. When a notable
+        share of lines have low lexicon validity, probes the fast local ONNX printed reader
+        and replaces individual lines ONLY when printed confidence >= 0.90 and lexicon
+        validity improves dramatically — leaving real handwriting untouched.
+        """
+        from core.printed_ocr import PRINTED_MIN_CONFIDENCE, printed_model_exists
+
+        if not line_records or not crops_by_idx or not printed_model_exists(self.model_dir):
+            return 0
+
+        lex = self._ensure_hebrew_lexicon()
+        non_empty_indices: List[int] = []
+        suspect_indices: List[int] = []
+        orig_scores: Dict[int, float] = {}
+
+        for idx, rec in enumerate(line_records):
+            if not isinstance(rec, dict) or idx not in crops_by_idx:
+                continue
+            txt = str(rec.get("text", "")).strip()
+            if not txt:
+                continue
+            conf = float(rec.get("confidence", 0.0))
+            non_empty_indices.append(idx)
+            s_val, v_ratio = self._score_printed_line(txt, conf, lex)
+            orig_scores[idx] = s_val
+            if v_ratio < 0.50:
+                suspect_indices.append(idx)
+
+        if not suspect_indices or not non_empty_indices:
+            return 0
+        # Require either small snippet (<= 2 lines) OR >= 35% suspect lines to avoid loading ONNX on clean handwriting
+        if len(non_empty_indices) > 2 and (len(suspect_indices) / float(len(non_empty_indices))) < 0.35:
+            return 0
+
+        try:
+            self.load_printed_model()
+        except Exception:
+            return 0
+
+        upgraded = 0
+        probe_crops = [crops_by_idx[i] for i in suspect_indices]
+        p_texts, p_confs, p_langs = self._printed_recognizer.read(
+            probe_crops,
+            language_mode=active_lang,
+            return_confidence=True,
+            return_languages=True,
+            cancel_event=cancel_event,
+        )
+        for idx, pt, pc, pl in zip(suspect_indices, p_texts, p_confs, p_langs):
+            if not pt or pc < PRINTED_MIN_CONFIDENCE:
+                continue
+            p_score, p_valid = self._score_printed_line(pt, pc, lex)
+            min_valid = 0.70 if pl == "en" else 0.65
+            if p_valid >= min_valid and p_score >= (orig_scores.get(idx, 0.0) + 0.14):
+                line_records[idx]["text"] = pt
+                line_records[idx]["confidence"] = float(pc)
+                line_records[idx]["language"] = pl
+                line_records[idx]["engine"] = "printed"
+                upgraded += 1
+
+        # If a majority of lines on the page were confirmed as printed/typed, also check the remaining
+        # lines so a gibberish handwriting line that accidentally hit ~50% dictionary words gets rescued too.
+        if upgraded > 0 and (upgraded / float(len(non_empty_indices))) >= 0.50:
+            remaining_indices = [
+                i for i in non_empty_indices
+                if i not in suspect_indices and line_records[i].get("engine") != "printed"
+            ]
+            if remaining_indices:
+                r_crops = [crops_by_idx[i] for i in remaining_indices]
+                r_texts, r_confs, r_langs = self._printed_recognizer.read(
+                    r_crops,
+                    language_mode=active_lang,
+                    return_confidence=True,
+                    return_languages=True,
+                    cancel_event=cancel_event,
+                )
+                for idx, pt, pc, pl in zip(remaining_indices, r_texts, r_confs, r_langs):
+                    if not pt or pc < PRINTED_MIN_CONFIDENCE:
+                        continue
+                    p_score, p_valid = self._score_printed_line(pt, pc, lex)
+                    min_valid = 0.70 if pl == "en" else 0.65
+                    if p_valid >= min_valid and p_score >= (orig_scores.get(idx, 0.0) + 0.05):
+                        line_records[idx]["text"] = pt
+                        line_records[idx]["confidence"] = float(pc)
+                        line_records[idx]["language"] = pl
+                        line_records[idx]["engine"] = "printed"
+                        upgraded += 1
+        return upgraded
+
     def recognize_page(
         self,
         image_or_path: Any,
@@ -1731,6 +1908,7 @@ class OCREngine:
         clean_bleedthrough: Optional[bool] = None,
         high_accuracy: Optional[bool] = None,
         handwriting_preset: Optional[str] = None,
+        doc_mode: Optional[str] = None,
         use_local_vlm: Optional[bool] = None,
         cancel_event: Optional[Any] = None,
         filter_margin_noise: bool = True,
@@ -1739,14 +1917,18 @@ class OCREngine:
         Runs full-page segmentation and OCR recognition on an image,
         filtering looseleaf margin noise and mapping line bounding boxes
         back into exact displayed-image coordinates.
-        Supports per-call overrides (`clean_looseleaf`, `clean_shadows_lines`, `clean_bleedthrough`,
-        `high_accuracy`, `handwriting_preset`, `use_local_vlm`, `language_mode`, `cancel_event`)
-        without mutating shared engine state.
+        Supports handwritten notes, typed/printed Hebrew & English notes (`typed_print`,
+        `typed_he`, `typed_en`, or `doc_mode="printed"`), and automatic printed fallback
+        when preset is `"auto"`.
         """
         from core.bilingual_ocr import normalize_language_mode
 
         preset_key = str(handwriting_preset or self.handwriting_preset or "auto").strip().lower()
         preset_cfg = HANDWRITING_PRESETS.get(preset_key, HANDWRITING_PRESETS["auto"])
+
+        eff_doc_mode = str(doc_mode).strip().lower() if doc_mode is not None else preset_cfg.get("doc_mode")
+        if eff_doc_mode not in ("printed", "handwriting"):
+            eff_doc_mode = None
 
         eff_lang_input = language_mode if language_mode is not None else (preset_cfg.get("language_mode") or self.language_mode)
         active_lang = normalize_language_mode(eff_lang_input)
@@ -1777,15 +1959,20 @@ class OCREngine:
         if self._is_cancelled(cancel_event):
             return _cancelled_result()
 
-        if active_lang in ("he", "he+en"):
-            self.load_model()
-        if active_lang == "en":
+        if eff_doc_mode == "printed":
             if progress_callback:
-                progress_callback(3, 100, "Loading offline English OCR engine...")
-            self.load_english_model()
-        elif active_lang == "he+en":
-            # Prepare lightweight lazy wrapper — weights load on-demand ONLY if a line needs English OCR!
-            self._ensure_english_recognizer_stub()
+                progress_callback(3, 100, "Loading offline typed/printed OCR engine...")
+            self.load_printed_model()
+        else:
+            if active_lang in ("he", "he+en"):
+                self.load_model()
+            if active_lang == "en":
+                if progress_callback:
+                    progress_callback(3, 100, "Loading offline English OCR engine...")
+                self.load_english_model()
+            elif active_lang == "he+en":
+                # Prepare lightweight lazy wrapper — weights load on-demand ONLY if a line needs English OCR!
+                self._ensure_english_recognizer_stub()
 
         if self._is_cancelled(cancel_event):
             return _cancelled_result()
@@ -1821,7 +2008,7 @@ class OCREngine:
             if progress_callback:
                 progress_callback(5, 100, "Checking page orientation...")
             img, flipped_180, cached_seg = self.verify_upright_orientation_with_seg(
-                img, language_mode=active_lang
+                img, language_mode=active_lang, doc_mode=eff_doc_mode
             )
             if flipped_180 and red_margin_x is not None:
                 red_margin_x = proc_w - red_margin_x
@@ -1847,10 +2034,47 @@ class OCREngine:
                 "word_weight": 0.0,
             }
 
-        if active_lang == "he":
+        if eff_doc_mode == "printed":
+            from core.hebocr.page.segment import segment_page
+
+            if cached_seg is not None and not flipped_180:
+                crops, boxes, angle = cached_seg
+            else:
+                crops, boxes, angle = segment_page(img, rtl=(active_lang != "en"))
+
+            vlm_crops_by_idx = {i: c for i, c in enumerate(crops)}
+            if not crops:
+                line_records = []
+            else:
+                p_texts, p_confs, p_langs = self._printed_recognizer.read(
+                    crops,
+                    language_mode=active_lang,
+                    return_confidence=True,
+                    return_languages=True,
+                    progress_callback=progress_callback,
+                    cancel_event=cancel_event,
+                )
+                line_records = [
+                    {
+                        "text": t,
+                        "confidence": c,
+                        "box": {"x": b.x, "y": b.y, "w": b.w, "h": b.h},
+                        "skew": angle,
+                        "language": lang,
+                        "engine": "printed",
+                    }
+                    for t, c, b, lang in zip(p_texts, p_confs, boxes, p_langs)
+                ]
+        elif active_lang == "he":
+            if cached_seg is not None and not flipped_180:
+                seg_for_he = cached_seg
+            else:
+                from core.hebocr.page.segment import segment_page
+                seg_for_he = segment_page(img)
+
             raw_results = self._recognizer.read_page(
                 img,
-                pre_segmented=cached_seg if not flipped_180 else None,
+                pre_segmented=seg_for_he,
                 cancel_event=cancel_event,
                 progress_callback=progress_callback,
                 **hebrew_read_kwargs,
@@ -1862,7 +2086,7 @@ class OCREngine:
                 line_records = raw_results
             else:
                 line_records = [raw_results]
-            vlm_crops_by_idx: Dict[int, Image.Image] = {}
+            vlm_crops_by_idx = {i: c for i, c in enumerate(seg_for_he[0])} if seg_for_he and seg_for_he[0] else {}
         else:
             from core.bilingual_ocr import recognize_lines_bilingual
             from core.hebocr.page.segment import segment_page
@@ -1900,6 +2124,15 @@ class OCREngine:
                     }
                     for t, c, b, lang in zip(texts, confs, boxes, langs)
                 ]
+
+        # When preset='auto', transparently rescue typed/printed Hebrew or English lines
+        if eff_doc_mode is None and preset_key == "auto" and line_records and not self._is_cancelled(cancel_event):
+            self._maybe_upgrade_lines_with_printed(
+                vlm_crops_by_idx,
+                line_records,
+                active_lang=active_lang,
+                cancel_event=cancel_event,
+            )
 
         # Optional strictly-local Ollama VLM refinement for uncertain (<0.65) or mixed lines
         vlm_refined_count = 0
@@ -1962,12 +2195,14 @@ class OCREngine:
                 box = line_item.get("box", None)
                 skew = float(line_item.get("skew", 0.0))
                 line_lang = str(line_item.get("language", active_lang if active_lang != "he+en" else "he"))
+                line_engine = str(line_item.get("engine", "handwriting"))
             else:
                 raw_line_text = getattr(line_item, "text", str(line_item)).strip()
                 confidence = getattr(line_item, "confidence", 1.0)
                 box = getattr(line_item, "box", None)
                 skew = getattr(line_item, "skew", 0.0)
                 line_lang = active_lang if active_lang != "he+en" else "he"
+                line_engine = "handwriting"
 
             if not raw_line_text or raw_line_text.startswith("{'text'") or raw_line_text.startswith("[{'text'"):
                 continue
@@ -2001,8 +2236,8 @@ class OCREngine:
                 if clean_len <= 1 and (bx < proc_w * 0.06 or (bx + bw) > proc_w * 0.96) and bw < proc_w * 0.08:
                     continue
 
-            # Strip single isolated phantom Hebrew edge letters caused by thin paper border strokes
-            if line_lang != "en":
+            # Strip single isolated phantom Hebrew edge letters caused by thin paper border strokes (handwriting only)
+            if line_lang != "en" and line_engine != "printed":
                 raw_line_text = re.sub(r"^[ןך]\s+", "", raw_line_text)
                 raw_line_text = re.sub(r"\s+[ןך]$", "", raw_line_text)
             raw_line_text = raw_line_text.strip()
@@ -2051,6 +2286,7 @@ class OCREngine:
                 "box": mapped_box,
                 "skew": skew,
                 "language": line_lang,
+                "engine": line_engine,
                 "applied": applied,
             })
             if clean_text:
@@ -2066,6 +2302,7 @@ class OCREngine:
             "image_size": (orig_w, orig_h),
             "language_mode": active_lang,
             "handwriting_preset": preset_key,
+            "doc_mode": eff_doc_mode or ("printed" if lines_data and all(ln.get("engine") == "printed" for ln in lines_data) else "handwriting"),
             "vlm_refined_count": vlm_refined_count,
             "was_auto_oriented_90": bool(meta.get("was_auto_oriented_90", False)),
             "flipped_180": bool(flipped_180),

@@ -622,6 +622,33 @@ class InstallWorker(QThread):
             print(f"Notice: Windows uninstall registration: {err}")
 
 
+class _TermsWelcomePage(QWizardPage):
+    """Welcome page whose Next button strictly mirrors the license acceptance checkbox.
+
+    Qt's `registerField("name*", checkbox)` captures the widget's initial checked state
+    and treats *unchanged* as incomplete — inverting Next when the box starts checked.
+    Overriding `isComplete()` explicitly guarantees Next is enabled iff checked.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._terms_checkbox: QCheckBox | None = None
+
+    def set_terms_checkbox(self, checkbox: QCheckBox) -> None:
+        self._terms_checkbox = checkbox
+        checkbox.toggled.connect(lambda _checked: self.completeChanged.emit())
+
+    def isComplete(self) -> bool:
+        if self._terms_checkbox is None:
+            return super().isComplete()
+        return bool(self._terms_checkbox.isChecked())
+
+    def validatePage(self) -> bool:
+        if self._terms_checkbox is None:
+            return super().validatePage()
+        return bool(self._terms_checkbox.isChecked())
+
+
 class ModernSetupWizard(QWizard):
     def __init__(self, source_app_dir: str):
         super().__init__()
@@ -773,7 +800,7 @@ class ModernSetupWizard(QWizard):
             """)
 
     def _create_welcome_page(self) -> QWizardPage:
-        page = QWizardPage()
+        page = _TermsWelcomePage()
         page.setTitle("")
         page.setSubTitle("")
         layout = QHBoxLayout(page)
@@ -838,7 +865,8 @@ class ModernSetupWizard(QWizard):
         )
         self.chk_accept_terms.setChecked(True)
         self.chk_accept_terms.setStyleSheet("font-weight: 600; color: #0f172a; font-size: 12px;")
-        page.registerField("accept_terms*", self.chk_accept_terms)
+        page.registerField("accept_terms", self.chk_accept_terms)
+        page.set_terms_checkbox(self.chk_accept_terms)
         right_box.addWidget(self.chk_accept_terms)
 
         right_box.addStretch()
