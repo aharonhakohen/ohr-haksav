@@ -246,7 +246,7 @@ def build(force_rebuild: bool = False):
         if os.path.exists(app_output):
             shutil.rmtree(app_output, ignore_errors=True)
         excluded_modules = [
-            "matplotlib", "pandas", "onnx", "onnxruntime", "av",
+            "matplotlib", "pandas", "onnx", "av",
             "jedi", "IPython", "notebook", "pytest", "_pytest", "redis",
             "torchvision", "tkinter", "_tkinter",
             "cryptography", "hf_xet", "networkx",
@@ -277,12 +277,15 @@ def build(force_rebuild: bool = False):
             "--hidden-import", "core.english_vocab",
             "--hidden-import", "core.local_vlm",
             "--hidden-import", "core.bilingual_ocr",
+            "--hidden-import", "core.printed_ocr",
             "--hidden-import", "core.exporters",
             "--hidden-import", "core.page_sorter",
             "--hidden-import", "core.dataset_exporter",
             "--hidden-import", "core.image_loader",
             "--hidden-import", "core.hebocr.recognize",
             "--hidden-import", "core.hebocr.wordlm",
+            "--hidden-import", "onnxruntime",
+            "--collect-binaries", "onnxruntime",
             "--hidden-import", "transformers",
             "--hidden-import", "tokenizers",
             "--hidden-import", "sentencepiece",

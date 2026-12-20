@@ -3856,9 +3856,13 @@ class MainWindow(QMainWindow):
             act.blockSignals(True)
             act.setChecked(pk == active)
             act.blockSignals(False)
+        if active in ("typed_en", "en_print", "en_cursive") and hasattr(self, "editor"):
+            self.editor.set_text_direction(ltr=True)
+        elif active in ("typed_he", "he_cursive", "he_block") and hasattr(self, "editor"):
+            self.editor.set_text_direction(ltr=False)
         self._persist_ui_setting("handwriting_preset", active)
         self.lbl_status.setText(f"{t('menu_scan_preset')}: {t(f'preset_{active}')}")
-        log.info(f"Handwriting preset changed to: {active}")
+        log.info(f"Handwriting/text preset changed to: {active}")
 
     def _set_ocr_language(self, mode: str):
         active = self.ocr_engine.set_language_mode(mode)

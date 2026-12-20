@@ -152,10 +152,13 @@
             <input type="checkbox" id="optBleedthrough">
             <span data-i18n="opt_bleedthrough">Bleed-Through Cleaner</span>
           </label>
-          <label class="opt-check" style="gap:8px;" title="Optimizes OCR settings for cursive Hebrew, block Hebrew, block-print English, or faint pencil">
-            <span data-i18n="opt_preset">✍ Style:</span>
-            <select id="optPreset" class="styled-select" aria-label="Handwriting Style">
-              <option value="auto" selected>Auto (Default)</option>
+          <label class="opt-check" style="gap:8px;" title="Optimizes OCR settings for handwritten notes (cursive/block Hebrew or English), typed/printed Hebrew &amp; English sheets, or faint pencil">
+            <span data-i18n="opt_preset">✍ / 🖨 Style:</span>
+            <select id="optPreset" class="styled-select" aria-label="Text and Handwriting Style">
+              <option value="auto" selected>Auto (Handwriting &amp; Typed)</option>
+              <option value="typed_print">🖨 Typed / Printed (Hebrew &amp; English)</option>
+              <option value="typed_he">🖨 Typed / Printed Hebrew</option>
+              <option value="typed_en">🖨 Typed / Printed English</option>
               <option value="he_cursive">Hebrew Cursive</option>
               <option value="he_block">Hebrew Block</option>
               <option value="en_print">English Block Print</option>
