@@ -26,3 +26,5 @@ LICENSE
 !model_assets/mishkefet-v1.pt
 !model_assets/trocr-small-handwritten/
 !model_assets/trocr-small-handwritten/**
+!model_assets/heocr-reader-modern/
+!model_assets/heocr-reader-modern/**
