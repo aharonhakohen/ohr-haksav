@@ -618,6 +618,10 @@ class MainWindow(QMainWindow):
         self._saved_show_stats = False
         self._saved_high_accuracy = False
         self._saved_clean_shadows = False
+        self._saved_clean_bleedthrough = False
+        self._saved_auto_crop_desk = True
+        self._saved_handwriting_preset = "auto"
+        self._saved_use_local_vlm = False
         self._load_ui_settings()
 
         self.active_worker: Optional[OCRWorker] = None
@@ -724,6 +728,10 @@ class MainWindow(QMainWindow):
         self.act_file_clear.triggered.connect(self.clear_all_pages)
         self.m_file.addAction(self.act_file_clear)
 
+        self.act_file_auto_sort = QAction(t("menu_file_auto_sort"), self)
+        self.act_file_auto_sort.triggered.connect(self.auto_sort_pages_by_number)
+        self.m_file.addAction(self.act_file_auto_sort)
+
         self.m_file.addSeparator()
 
         self.act_file_open_proj = QAction(t("menu_file_open_proj"), self)
@@ -751,6 +759,18 @@ class MainWindow(QMainWindow):
         self.act_file_exp_txt.setStatusTip(t("menu_file_export_txt_tooltip"))
         self.act_file_exp_txt.triggered.connect(self.export_to_txt_dialog)
         self.m_file.addAction(self.act_file_exp_txt)
+
+        self.act_file_exp_md = QAction(t("menu_file_export_md"), self)
+        self.act_file_exp_md.triggered.connect(lambda: self.export_alternate_format("md"))
+        self.m_file.addAction(self.act_file_exp_md)
+
+        self.act_file_exp_html = QAction(t("menu_file_export_html"), self)
+        self.act_file_exp_html.triggered.connect(lambda: self.export_alternate_format("html"))
+        self.m_file.addAction(self.act_file_exp_html)
+
+        self.act_file_exp_pdf = QAction(t("menu_file_export_pdf"), self)
+        self.act_file_exp_pdf.triggered.connect(lambda: self.export_alternate_format("pdf"))
+        self.m_file.addAction(self.act_file_exp_pdf)
 
         self.m_file.addSeparator()
 
@@ -800,6 +820,36 @@ class MainWindow(QMainWindow):
         self.act_scan_clean_bg.setCheckable(True)
         self.act_scan_clean_bg.triggered.connect(self._toggle_clean_shadows)
         self.m_scan.addAction(self.act_scan_clean_bg)
+
+        self.act_scan_bleedthrough = QAction(t("menu_scan_bleedthrough"), self)
+        self.act_scan_bleedthrough.setCheckable(True)
+        self.act_scan_bleedthrough.triggered.connect(self._toggle_clean_bleedthrough)
+        self.m_scan.addAction(self.act_scan_bleedthrough)
+
+        self.act_scan_auto_crop = QAction(t("menu_scan_auto_crop"), self)
+        self.act_scan_auto_crop.setCheckable(True)
+        self.act_scan_auto_crop.setChecked(True)
+        self.act_scan_auto_crop.triggered.connect(self._toggle_auto_crop_desk)
+        self.m_scan.addAction(self.act_scan_auto_crop)
+
+        self.act_scan_local_vlm = QAction(t("menu_scan_local_vlm"), self)
+        self.act_scan_local_vlm.setCheckable(True)
+        self.act_scan_local_vlm.triggered.connect(self._toggle_local_vlm)
+        self.m_scan.addAction(self.act_scan_local_vlm)
+
+        self.m_ocr_preset = self.m_scan.addMenu(t("menu_scan_preset"))
+        self.ocr_preset_group = QActionGroup(self)
+        self.ocr_preset_group.setExclusive(True)
+        self.ocr_preset_actions = {}
+        from core.ocr_engine import HANDWRITING_PRESETS
+        for preset_key in HANDWRITING_PRESETS.keys():
+            act = QAction(t(f"preset_{preset_key}"), self)
+            act.setCheckable(True)
+            act.setChecked(self.ocr_engine.handwriting_preset == preset_key)
+            act.triggered.connect(lambda checked, pk=preset_key: checked and self._set_handwriting_preset(pk))
+            self.ocr_preset_group.addAction(act)
+            self.m_ocr_preset.addAction(act)
+            self.ocr_preset_actions[preset_key] = act
 
         self.m_ocr_lang = self.m_scan.addMenu(t("menu_ocr_lang"))
         self.ocr_lang_group = QActionGroup(self)
@@ -857,6 +907,12 @@ class MainWindow(QMainWindow):
         self.act_learn_new_prof = QAction(t("menu_learning_new_profile"), self)
         self.act_learn_new_prof.triggered.connect(self._quick_new_profile)
         self.m_learn.addAction(self.act_learn_new_prof)
+
+        self.m_learn.addSeparator()
+
+        self.act_learn_export_dataset = QAction(t("menu_learning_export_dataset"), self)
+        self.act_learn_export_dataset.triggered.connect(self.export_active_learning_dataset)
+        self.m_learn.addAction(self.act_learn_export_dataset)
 
         # View Menu
         self.m_view = mb.addMenu(t("menu_view"))
@@ -1014,6 +1070,12 @@ class MainWindow(QMainWindow):
         self.act_exp_dropdown_docx.triggered.connect(self.export_to_docx_dialog)
         self.act_exp_dropdown_txt = self.export_menu.addAction(t("btn_export_txt_opt"))
         self.act_exp_dropdown_txt.triggered.connect(self.export_to_txt_dialog)
+        self.act_exp_dropdown_md = self.export_menu.addAction(t("btn_export_md_opt"))
+        self.act_exp_dropdown_md.triggered.connect(lambda: self.export_alternate_format("md"))
+        self.act_exp_dropdown_html = self.export_menu.addAction(t("btn_export_html_opt"))
+        self.act_exp_dropdown_html.triggered.connect(lambda: self.export_alternate_format("html"))
+        self.act_exp_dropdown_pdf = self.export_menu.addAction(t("btn_export_pdf_opt"))
+        self.act_exp_dropdown_pdf.triggered.connect(lambda: self.export_alternate_format("pdf"))
         self.btn_export.setMenu(self.export_menu)
         bar.addWidget(self.btn_export)
 
@@ -1297,6 +1359,7 @@ class MainWindow(QMainWindow):
         self.act_file_add.setText(t("menu_file_add"))
         self.act_file_remove.setText(t("menu_file_remove"))
         self.act_file_clear.setText(t("menu_file_clear"))
+        self.act_file_auto_sort.setText(t("menu_file_auto_sort"))
         self.act_file_open_proj.setText(t("menu_file_open_proj"))
         self.act_file_save_proj.setText(t("menu_file_save_proj"))
         self.act_file_save_proj.setToolTip(t("menu_file_save_proj_tooltip"))
@@ -1305,6 +1368,9 @@ class MainWindow(QMainWindow):
         self.act_file_exp_txt.setText(t("menu_file_export_txt"))
         self.act_file_exp_txt.setToolTip(t("menu_file_export_txt_tooltip"))
         self.act_file_exp_txt.setStatusTip(t("menu_file_export_txt_tooltip"))
+        self.act_file_exp_md.setText(t("menu_file_export_md"))
+        self.act_file_exp_html.setText(t("menu_file_export_html"))
+        self.act_file_exp_pdf.setText(t("menu_file_export_pdf"))
         self.act_file_privacy.setText(t("menu_file_privacy"))
         self.act_file_exit.setText(t("menu_file_exit"))
 
@@ -1317,6 +1383,12 @@ class MainWindow(QMainWindow):
         self.act_scan_split.setText(t("menu_scan_split"))
         self.act_scan_high_acc.setText(t("menu_scan_high_acc"))
         self.act_scan_clean_bg.setText(t("menu_scan_clean_bg"))
+        self.act_scan_bleedthrough.setText(t("menu_scan_bleedthrough"))
+        self.act_scan_auto_crop.setText(t("menu_scan_auto_crop"))
+        self.act_scan_local_vlm.setText(t("menu_scan_local_vlm"))
+        self.m_ocr_preset.setTitle(t("menu_scan_preset"))
+        for pk, act in self.ocr_preset_actions.items():
+            act.setText(t(f"preset_{pk}"))
         self.m_ocr_lang.setTitle(t("menu_ocr_lang"))
         for mk, key in (("he", "ocr_lang_he"), ("he+en", "ocr_lang_he_en"), ("en", "ocr_lang_en")):
             if mk in self.ocr_lang_actions:
@@ -1331,6 +1403,7 @@ class MainWindow(QMainWindow):
         self.act_learn_save.setText(t("menu_learning_save"))
         self.act_learn_studio.setText(t("menu_learning_studio"))
         self.act_learn_new_prof.setText(t("menu_learning_new_profile"))
+        self.act_learn_export_dataset.setText(t("menu_learning_export_dataset"))
 
         self.m_view.setTitle(t("menu_view"))
         self.act_view_cw.setText(t("menu_view_rotate_cw"))
@@ -1378,6 +1451,9 @@ class MainWindow(QMainWindow):
         self.btn_export.setToolTip(t("btn_export_tooltip"))
         self.act_exp_dropdown_docx.setText(t("btn_export_word_opt"))
         self.act_exp_dropdown_txt.setText(t("btn_export_txt_opt"))
+        self.act_exp_dropdown_md.setText(t("btn_export_md_opt"))
+        self.act_exp_dropdown_html.setText(t("btn_export_html_opt"))
+        self.act_exp_dropdown_pdf.setText(t("btn_export_pdf_opt"))
 
         self.btn_dict.setText(f"🧠 {t('btn_memory_short')}")
         self.btn_dict.setToolTip(t("btn_memory_tooltip"))
@@ -1857,7 +1933,7 @@ class MainWindow(QMainWindow):
                 img = img.rotate(-rot, expand=True)
             cleaned, _ = self.ocr_engine.preprocess_image_with_meta(
                 img,
-                auto_crop_desk=True,
+                auto_crop_desk=None,
                 auto_orient=False,
             )
             self.viewer.set_selection_mode(False)
@@ -2927,6 +3003,146 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "Export Error", f"Error saving text document:\n{e}\n\n{get_support_error_hint()}")
 
+    def export_alternate_format(self, fmt: str):
+        fmt = (fmt or "").strip().lower()
+        if fmt not in ("md", "html", "pdf"):
+            return
+        if not self.pages:
+            QMessageBox.information(self, t("notice_title"), "Please attach and edit pages before exporting.")
+            return
+
+        if 0 <= self.current_page_idx < len(self.pages):
+            self.pages[self.current_page_idx]["edited_text"] = self.editor.get_text()
+
+        from core.exporters import (
+            export_notes_to_html,
+            export_notes_to_markdown,
+            export_notes_to_pdf,
+            find_libreoffice_soffice,
+        )
+        if fmt == "pdf" and not find_libreoffice_soffice():
+            QMessageBox.information(self, t("notice_title"), t("pdf_requires_libreoffice"))
+            return
+
+        docs_dir = _get_windows_documents_dir()
+        ext_meta = {
+            "md": (t("menu_file_export_md"), "TorahNotes_Export.md", "Markdown Files (*.md);;All Files (*)"),
+            "html": (t("menu_file_export_html"), "TorahNotes_Export.html", "HTML Files (*.html *.htm);;All Files (*)"),
+            "pdf": (t("menu_file_export_pdf"), "TorahNotes_Export.pdf", "PDF Documents (*.pdf);;All Files (*)"),
+        }
+        dlg_title, default_name, file_filter = ext_meta[fmt]
+        out_path, _ = QFileDialog.getSaveFileName(
+            self, dlg_title, os.path.join(docs_dir, default_name), file_filter
+        )
+        if not out_path:
+            return
+
+        if not self._maybe_review_learning_on_export():
+            return
+
+        from core.docx_exporter import detect_dominant_direction
+        all_texts = "\n".join(
+            (p.get("edited_text") or "").strip() or (p.get("raw_text") or "").strip()
+            for p in self.pages
+        )
+        english_primary = bool(all_texts.strip() and not detect_dominant_direction(all_texts, default_rtl=True))
+        base_dir = "ltr" if english_primary else "auto"
+
+        pages_to_export = []
+        for i, p in enumerate(self.pages):
+            text = (p.get("edited_text") or "").strip() or (p.get("raw_text") or "").strip()
+            if text:
+                pg_lbl = f"Page {i + 1} ({p['filename']})" if english_primary else f"עמוד {i + 1} ({p['filename']})"
+                pages_to_export.append({
+                    "page_num": i + 1,
+                    "title": pg_lbl,
+                    "text": text,
+                })
+
+        if not pages_to_export:
+            QMessageBox.warning(self, t("notice_title"), "No text has been recognized or transcribed yet.")
+            return
+
+        default_title = os.path.splitext(os.path.basename(out_path))[0] or t("export_default_title")
+        try:
+            if fmt == "md":
+                export_notes_to_markdown(
+                    pages_to_export, out_path, document_title=default_title, base_direction=base_dir
+                )
+            elif fmt == "html":
+                export_notes_to_html(
+                    pages_to_export, out_path, document_title=default_title, base_direction=base_dir
+                )
+            else:
+                export_notes_to_pdf(
+                    pages_to_export, out_path, document_title=default_title, base_direction=base_dir
+                )
+            resp = QMessageBox.question(
+                self,
+                t("export_success_title"),
+                t("export_success_msg", path=out_path),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if resp == QMessageBox.StandardButton.Yes:
+                os.startfile(out_path)
+        except Exception as e:
+            QMessageBox.critical(self, "Export Error", f"Error saving {fmt.upper()} file:\n{e}\n\n{get_support_error_hint()}")
+
+    def auto_sort_pages_by_number(self):
+        if len(self.pages) < 2:
+            QMessageBox.information(self, t("notice_title"), t("auto_sort_min_pages"))
+            return
+        if 0 <= self.current_page_idx < len(self.pages):
+            self.pages[self.current_page_idx]["edited_text"] = self.editor.get_text()
+        active_page_ref = self.pages[self.current_page_idx] if 0 <= self.current_page_idx < len(self.pages) else None
+        from core.page_sorter import sort_pages_by_detected_number
+        sorted_pages, detected_count = sort_pages_by_detected_number(self.pages)
+        if detected_count == 0:
+            self.lbl_status.setText(t("auto_sort_none"))
+            QMessageBox.information(self, t("notice_title"), t("auto_sort_none"))
+            return
+        self.pages = sorted_pages
+        new_row = 0
+        if active_page_ref is not None:
+            for idx, pg in enumerate(self.pages):
+                if pg is active_page_ref:
+                    new_row = idx
+                    break
+        self._rebuild_sidebar_list(new_row)
+        self.save_session_state(immediate=True)
+        self.lbl_status.setText(t("auto_sort_done", count=detected_count))
+
+    def export_active_learning_dataset(self):
+        if not self.pages:
+            QMessageBox.information(self, t("notice_title"), t("dataset_export_empty"))
+            return
+        if 0 <= self.current_page_idx < len(self.pages):
+            self.pages[self.current_page_idx]["edited_text"] = self.editor.get_text()
+        out_dir = QFileDialog.getExistingDirectory(
+            self, t("dataset_export_title"), _get_windows_documents_dir()
+        )
+        if not out_dir:
+            return
+        from core.dataset_exporter import export_corrected_line_crops
+        try:
+            summary = export_corrected_line_crops(self.pages, out_dir, only_edited=True)
+            if summary["exported_lines"] == 0:
+                QMessageBox.information(self, t("dataset_export_title"), t("dataset_export_empty"))
+                return
+            QMessageBox.information(
+                self,
+                t("export_success_title"),
+                t(
+                    "dataset_export_done",
+                    exported=summary["exported_lines"],
+                    skipped=summary["skipped_lines"],
+                    out_dir=summary["output_dir"],
+                    manifest=summary["manifest_path"],
+                ),
+            )
+        except Exception as e:
+            QMessageBox.critical(self, "Export Error", f"Failed to export dataset:\n{e}\n\n{get_support_error_hint()}")
+
     # =========================================================================
     # Dialogs & Background Update Checks
     # =========================================================================
@@ -2998,6 +3214,10 @@ class MainWindow(QMainWindow):
                 self._saved_show_stats = bool(cfg.get("show_editor_stats", False))
                 self._saved_high_accuracy = bool(cfg.get("high_accuracy", False))
                 self._saved_clean_shadows = bool(cfg.get("clean_shadows", False))
+                self._saved_clean_bleedthrough = bool(cfg.get("clean_bleedthrough", False))
+                self._saved_auto_crop_desk = bool(cfg.get("auto_crop_desk", True))
+                self._saved_handwriting_preset = str(cfg.get("handwriting_preset", "auto") or "auto")
+                self._saved_use_local_vlm = bool(cfg.get("use_local_vlm", False))
         except Exception:
             self.is_dark_theme = False
 
@@ -3019,6 +3239,31 @@ class MainWindow(QMainWindow):
         self.act_scan_clean_bg.setChecked(self._saved_clean_shadows)
         self.act_scan_clean_bg.blockSignals(False)
         self.ocr_engine.clean_shadows_lines = self._saved_clean_shadows
+
+        # Restore Bleed-Through Cleaner
+        self.act_scan_bleedthrough.blockSignals(True)
+        self.act_scan_bleedthrough.setChecked(self._saved_clean_bleedthrough)
+        self.act_scan_bleedthrough.blockSignals(False)
+        self.ocr_engine.clean_bleedthrough = self._saved_clean_bleedthrough
+
+        # Restore Auto-Crop & Flatten Desk
+        self.act_scan_auto_crop.blockSignals(True)
+        self.act_scan_auto_crop.setChecked(self._saved_auto_crop_desk)
+        self.act_scan_auto_crop.blockSignals(False)
+        self.ocr_engine.auto_crop_desk = self._saved_auto_crop_desk
+
+        # Restore Handwriting Preset
+        active_preset = self.ocr_engine.set_handwriting_preset(self._saved_handwriting_preset)
+        for pk, act in self.ocr_preset_actions.items():
+            act.blockSignals(True)
+            act.setChecked(pk == active_preset)
+            act.blockSignals(False)
+
+        # Restore Local Ollama VLM preference (no blocking startup HTTP probe)
+        self.act_scan_local_vlm.blockSignals(True)
+        self.act_scan_local_vlm.setChecked(self._saved_use_local_vlm)
+        self.act_scan_local_vlm.blockSignals(False)
+        self.ocr_engine.use_local_vlm = self._saved_use_local_vlm
 
         # Restore Editor RTL/LTR direction for persisted OCR language
         self.editor.set_text_direction(ltr=(self.ocr_engine.language_mode == "en"))
@@ -3569,6 +3814,51 @@ class MainWindow(QMainWindow):
         state = "Enabled" if checked else "Disabled"
         self.lbl_status.setText(f"Shadow Removal & Pale Blue Ruled-Line Suppression: {state}")
         log.info(f"Shadow & ruled-line suppression: {state}")
+
+    def _toggle_clean_bleedthrough(self, checked: bool):
+        self.ocr_engine.clean_bleedthrough = bool(checked)
+        self._persist_ui_setting("clean_bleedthrough", bool(checked))
+        state = "Enabled" if checked else "Disabled"
+        self.lbl_status.setText(f"Bleed-Through Cleaner (Thin Paper): {state}")
+        log.info(f"Bleed-through cleaner: {state}")
+
+    def _toggle_auto_crop_desk(self, checked: bool):
+        self.ocr_engine.auto_crop_desk = bool(checked)
+        self._persist_ui_setting("auto_crop_desk", bool(checked))
+        state = "Enabled" if checked else "Disabled"
+        self.lbl_status.setText(f"Auto-Crop & Flatten Desk: {state}")
+        log.info(f"Auto-crop desk flatten: {state}")
+
+    def _toggle_local_vlm(self, checked: bool):
+        if checked:
+            from core.local_vlm import is_local_vlm_available
+            if not is_local_vlm_available():
+                self.act_scan_local_vlm.blockSignals(True)
+                self.act_scan_local_vlm.setChecked(False)
+                self.act_scan_local_vlm.blockSignals(False)
+                self.ocr_engine.use_local_vlm = False
+                self._persist_ui_setting("use_local_vlm", False)
+                QMessageBox.information(
+                    self,
+                    t("local_vlm_unavailable_title"),
+                    t("local_vlm_unavailable_msg"),
+                )
+                return
+        self.ocr_engine.use_local_vlm = bool(checked)
+        self._persist_ui_setting("use_local_vlm", bool(checked))
+        state = "Enabled (loopback-only)" if checked else "Disabled"
+        self.lbl_status.setText(f"Local Ollama VLM Refinement: {state}")
+        log.info(f"Local Ollama VLM refinement: {state}")
+
+    def _set_handwriting_preset(self, preset_key: str):
+        active = self.ocr_engine.set_handwriting_preset(preset_key)
+        for pk, act in self.ocr_preset_actions.items():
+            act.blockSignals(True)
+            act.setChecked(pk == active)
+            act.blockSignals(False)
+        self._persist_ui_setting("handwriting_preset", active)
+        self.lbl_status.setText(f"{t('menu_scan_preset')}: {t(f'preset_{active}')}")
+        log.info(f"Handwriting preset changed to: {active}")
 
     def _set_ocr_language(self, mode: str):
         active = self.ocr_engine.set_language_mode(mode)

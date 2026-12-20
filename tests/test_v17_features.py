@@ -171,3 +171,46 @@ def test_web_new_export_endpoints_and_health_fields():
     assert md_res.status_code == 200 and "<u>" in md_res.text
     html_res = client.post("/api/ocr/export-html", json=payload)
     assert html_res.status_code == 200 and '<bdi dir="rtl">' in html_res.text
+
+
+def test_desktop_auto_crop_attribute_and_i18n_menu_keys():
+    from ui.i18n import STRINGS
+
+    eng = OCREngine()
+    assert eng.auto_crop_desk is True
+    eng.auto_crop_desk = False
+    sample = Image.new("RGB", (300, 300), "white")
+    with patch.object(eng, "crop_document_if_desk_with_map") as mock_crop:
+        eng.preprocess_image_with_meta(sample, auto_crop_desk=None, auto_orient=False, clean_looseleaf=False)
+        mock_crop.assert_not_called()
+    eng.auto_crop_desk = True
+    with patch.object(eng, "crop_document_if_desk_with_map", return_value=(sample, {"mode": "identity"})) as mock_crop:
+        eng.preprocess_image_with_meta(sample, auto_crop_desk=None, auto_orient=False, clean_looseleaf=False)
+        mock_crop.assert_called_once()
+
+    required_keys = [
+        "menu_file_auto_sort",
+        "menu_file_export_md",
+        "menu_file_export_html",
+        "menu_file_export_pdf",
+        "btn_export_md_opt",
+        "btn_export_html_opt",
+        "btn_export_pdf_opt",
+        "menu_scan_bleedthrough",
+        "menu_scan_auto_crop",
+        "menu_scan_local_vlm",
+        "menu_scan_preset",
+        "menu_learning_export_dataset",
+        "auto_sort_min_pages",
+        "auto_sort_done",
+        "auto_sort_none",
+        "dataset_export_title",
+        "dataset_export_done",
+        "dataset_export_empty",
+        "pdf_requires_libreoffice",
+        "local_vlm_unavailable_title",
+        "local_vlm_unavailable_msg",
+    ] + [f"preset_{k}" for k in HANDWRITING_PRESETS]
+    for lang in ("en", "he"):
+        missing = [k for k in required_keys if k not in STRINGS[lang]]
+        assert not missing, f"Missing i18n keys in '{lang}': {missing}"

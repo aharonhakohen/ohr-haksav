@@ -337,6 +337,7 @@ class OCREngine:
         self.clean_shadows_lines = False
         self.clean_looseleaf = True  # Auto-remove binder holes, red margin line & pale blue ruled lines
         self.clean_bleedthrough = False  # Gentle opt-in reverse-side bleed-through suppression
+        self.auto_crop_desk = True  # Safe ink-preserving desk crop & perspective flatten
         self.handwriting_preset = "auto"
         self.use_local_vlm = False  # Opt-in loopback-only local Ollama VLM refinement for uncertain/mixed lines
         self.check_upside_down = True
@@ -1510,7 +1511,7 @@ class OCREngine:
         self,
         img: Image.Image,
         enhance_contrast: Optional[bool] = None,
-        auto_crop_desk: bool = True,
+        auto_crop_desk: Optional[bool] = None,
         auto_orient: bool = True,
         clean_shadows_lines: Optional[bool] = None,
         clean_looseleaf: Optional[bool] = None,
@@ -1535,7 +1536,8 @@ class OCREngine:
             orig_w, orig_h = img.size
 
         coord_info = {"mode": "identity", "inset_x": 0, "inset_y": 0}
-        if auto_crop_desk:
+        use_crop = self.auto_crop_desk if auto_crop_desk is None else bool(auto_crop_desk)
+        if use_crop:
             img, coord_info = self.crop_document_if_desk_with_map(img)
 
         use_looseleaf = self.clean_looseleaf if clean_looseleaf is None else bool(clean_looseleaf)
@@ -1579,7 +1581,7 @@ class OCREngine:
         self,
         img: Image.Image,
         enhance_contrast: Optional[bool] = None,
-        auto_crop_desk: bool = True,
+        auto_crop_desk: Optional[bool] = None,
         auto_orient: bool = True,
         clean_shadows_lines: Optional[bool] = None,
         clean_looseleaf: Optional[bool] = None,
@@ -1720,7 +1722,7 @@ class OCREngine:
         image_or_path: Any,
         learning_engine=None,
         progress_callback: Optional[Callable[[int, int, str], None]] = None,
-        auto_crop_desk: bool = True,
+        auto_crop_desk: Optional[bool] = None,
         auto_orient: bool = True,
         verify_180: Optional[bool] = None,
         language_mode: Optional[str] = None,
@@ -1794,10 +1796,11 @@ class OCREngine:
         else:
             img = image_or_path
 
+        eff_crop = self.auto_crop_desk if auto_crop_desk is None else bool(auto_crop_desk)
         img, meta = self.preprocess_image_with_meta(
             img,
             enhance_contrast=eff_enhance,
-            auto_crop_desk=auto_crop_desk,
+            auto_crop_desk=eff_crop,
             auto_orient=auto_orient,
             clean_shadows_lines=clean_shadows_lines,
             clean_looseleaf=clean_looseleaf,
