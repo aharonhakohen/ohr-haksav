@@ -85,6 +85,7 @@ _KNOWN_HEBREW_ABBREVIATIONS = frozenset({
     'תרי"ג', 'צה"ל', 'ארה"ב', 'ח"כ', 'מנכ"ל', 'ש"ח', 'ד"ר', 'עו"ד', 'רו"ח',
     'כ"י', 'ב"י', 'ש"ע', 'שמו"ע', 'מ"ח', 'בי"כ', 'ביהכ"נ', 'ביה"מ', 'בה"מ', 'ש"ק',
     'ע"ז', 'ק"ש', 'ר"ע', 'ר"י', 'ת"א', 'א"א', 'כ"א', 'ה"ה',
+    'אה"נ', 'צ"ל', 'אח"כ', 'עמ"ב', 'הרשב"א', 'הרי"ף',
     # Geresh abbreviations
     "תוס'", "גמ'", "מתנ'", "מתני'", "וכו'", "וגו'", "פר'", "סי'", "עמ'", "מס'",
     "לכאו'", "אפ'", "אפי'", "שמ'", "בר'", "שמו'", "ויק'", "במד'", "דב'", "תה'",
@@ -827,7 +828,8 @@ def score_hebrew_hypothesis(text: str, confidence: float, lexicon: HebrewLexicon
 
 
 def _is_degenerate_repetition(text: str) -> bool:
-    """Detects TrOCR autoregressive repetition loops (e.g. '000 000 000 000 ...')."""
+    """Detects TrOCR autoregressive repetition loops and alphabet-sequence hallucinations
+    (e.g. '000 000 000 ...' or 'a b c d e f g h / k. I want to know')."""
     stripped = (text or "").strip()
     if not stripped:
         return False
@@ -839,6 +841,21 @@ def _is_degenerate_repetition(text: str) -> bool:
     tokens = [tok.lower() for tok in re.split(r"\s+", stripped) if tok]
     if len(tokens) < 3:
         return False
+
+    # Ascending single-letter alphabet hallucination run (e.g. 'a b c d e f g h')
+    single_letters = [
+        tok.strip(".,:;!?/\\()[]\"'-") if len(tok.strip(".,:;!?/\\()[]\"'-")) == 1 and tok.strip(".,:;!?/\\()[]\"'-").isascii() and tok.strip(".,:;!?/\\()[]\"'-").isalpha() else ""
+        for tok in tokens
+    ]
+    alpha_run = 1
+    for i in range(1, len(single_letters)):
+        prev_c, cur_c = single_letters[i - 1], single_letters[i]
+        if prev_c and cur_c and (ord(cur_c) - ord(prev_c) == 1):
+            alpha_run += 1
+            if alpha_run >= 4:
+                return True
+        else:
+            alpha_run = 1
 
     # Consecutive identical token runs: >= 4 of any token, or >= 3 all-zero tokens ('000 000 000')
     run_len = 1
@@ -1563,5 +1580,58 @@ def recognize_lines_bilingual(
                     final_texts[line_idx] = heb_texts[line_idx]
                     final_confs[line_idx] = heb_confs[line_idx]
                     final_langs[line_idx] = "he"
+
+    # Page-level majority-Hebrew sliver guard: when a page is overwhelmingly confident Hebrew
+    # with zero confident English lines, drop stray short/low-confidence TrOCR English hallucinations
+    # (such as 'it' on an inter-line ascender or hallucinated fragments on a descender sliver).
+    strong_he_lines = sum(
+        1
+        for i in range(total)
+        if final_langs[i] == "he"
+        and len(_HEBREW_CHAR_RE.findall(final_texts[i] or "")) >= 8
+        and (final_confs[i] >= 0.60 or h_valids[i] >= 0.40)
+    )
+    strong_en_lines = sum(
+        1
+        for i in range(total)
+        if (
+            final_langs[i] == "en"
+            and len(_LATIN_CHAR_RE.findall(final_texts[i] or "")) >= 10
+            and final_confs[i] >= 0.72
+            and e_valids[i] >= 0.60
+        )
+        or (
+            final_langs[i] == "mixed"
+            and len(_LATIN_CHAR_RE.findall(final_texts[i] or "")) >= 4
+            and final_confs[i] >= 0.78
+        )
+    )
+    non_empty_total = sum(1 for t in final_texts if (t or "").strip())
+    if (
+        strong_he_lines >= 4
+        and strong_en_lines == 0
+        and non_empty_total > 0
+        and (strong_he_lines / float(non_empty_total)) >= 0.70
+    ):
+        for i in range(total):
+            if final_langs[i] != "en":
+                continue
+            cand_en = (final_texts[i] or "").strip()
+            alnum_only = re.sub(r"[^A-Za-z0-9]", "", cand_en)
+            has_digits = any(ch.isdigit() for ch in alnum_only)
+            heb_len = len(_HEBREW_CHAR_RE.findall(heb_texts[i] or ""))
+            if not has_digits and len(alnum_only) <= 3 and final_confs[i] < 0.85:
+                if heb_len >= 3 and h_valids[i] > 0.0:
+                    final_texts[i] = heb_texts[i]
+                    final_confs[i] = heb_confs[i]
+                    final_langs[i] = "he"
+                else:
+                    final_texts[i] = ""
+                    final_confs[i] = 0.0
+                    final_langs[i] = "he"
+            elif heb_len <= 2 and final_confs[i] < 0.72 and e_valids[i] < 0.85:
+                final_texts[i] = ""
+                final_confs[i] = 0.0
+                final_langs[i] = "he"
 
     return final_texts, final_confs, final_langs
