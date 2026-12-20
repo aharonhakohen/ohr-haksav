@@ -1,5 +1,46 @@
 # Release Notes — Ohr HaKsav (אור הכתב)
 
+## [v1.6.7] — 2026-12-19
+
+### Explanatory Title:
+**Ink-Safe Desk Cropping, Mixed Hebrew/English BiDi Fixes, Handwriting Presets, Dual-Font Smart Word/MD/HTML/PDF Exports & Desktop Tools**
+
+### Summary in Plain English:
+Version `v1.6.7` resolves real-world scanning issues found on looseleaf notebook photos containing mixed English and Hebrew/Aramaic notes, prevents perspective dewarping from wiping out or clipping lines, keeps English-primary mixed notes reading smoothly left-to-right across the editor and exported files, and adds major usability upgrades for different handwriting styles, thin paper, and multi-format exports — available across both the Windows Desktop App and Online Web Studio.
+
+### What Changed & How to Use It:
+1. **Ink-Safe Desk Cropping, Margin Cleaning & Safer Orientation (`core/ocr_engine.py`, `core/hebocr/page/segment.py`)**:
+   - Rejects blank or skewed perspective warps and protects ink near the page rim (maximum 3% stroke loss, ignoring dark desk background pixels), so bottom and edge lines are never clipped or blanked out.
+   - Detects both white-balance-shifted red margin lines and shadowed/desaturated gray margin lines, suppresses thin pale-blue horizontal ruled lines without erasing leading `1` digits, guards against line-pitch doubling, and checks the 4 widest central lines before rotating a page 180°.
+   - **Auto-Crop & Flatten Desk (Ink-Safe)** is now toggleable and persisted under **Scan & OCR** (Desktop) and the Web Studio scan panel, and the Desktop **Cleaned** preview honors it.
+2. **Accurate Mixed Hebrew/English Recognition & BiDi Ordering (`core/bilingual_ocr.py`, `core/english_vocab.py`, `core/rule_engine.py`)**:
+   - English-primary mixed lines (including numbered lines starting with markers like `13) from the פסוק...`) stay Left-to-Right while inline Hebrew spans stay isolated Right-to-Left.
+   - Expands Torah/Aramaic abbreviations (`כ"י`, `ש"ע`, `שמו"ע`, `בי"כ`, `ע"ז`, `ק"ש`, 1-letter abbreviations like `ה'`/`ר'`), English shorthand (`bef.`, `bec.`, `prob.`, `w/o`, `s/o`), Yeshivish transliterations (`daven`, `shul`, `chazan`, `minyan`), and Yiddish vocabulary (`ערלייכער`, `דאווענען`, `שול`, `אידן`), plus protects high-confidence Hebrew words from English TrOCR hallucinations.
+   - Adds read-only `suggest_fuzzy_rule_matches()` in the rule engine for surfacing potential typo fixes.
+3. **Handwriting Style Presets, Bleed-Through Cleaner & Opt-In Local Ollama VLM (`core/ocr_engine.py`, `core/local_vlm.py`)**:
+   - Choose among 6 presets (**Auto**, **Hebrew Cursive**, **Hebrew Block / Print**, **English Block Print**, **English Cursive**, **Faint Pencil / Thin Paper**) from **Scan & OCR > Handwriting Style Preset** or the Web Studio scan options.
+   - Toggle **Bleed-Through Cleaner (Thin Paper)** to gently lift faint reverse-side ghost ink without fading dark pen strokes.
+   - Optionally enable **Local Ollama VLM Refinement** (strictly disabled by default and restricted to `127.0.0.1` / `localhost` / `::1` loopback only so note images never leave your PC). The Desktop toggle probes Ollama before enabling without slowing down startup.
+4. **Dual-Font Smart Word (`.docx`) & Markdown / BiDi HTML / PDF Exports (`core/docx_exporter.py`, `core/exporters.py`, `ui/export_dialog.py`)**:
+   - Word exports now support **Text Direction** (`Auto`, `English-base LTR`, `Hebrew-base RTL`), separate **Hebrew Font** (`w:cs`) and **English Font** (`w:ascii`/`w:hAnsi`) pairing, and **Smart formatting** (centered `##`/`###` headings, bold item numbers, `__underline__`, amber `[unclear]`/`[Wite-Out]` highlights, and indented sub-lists).
+   - Export directly to **Markdown (`.md`)**, **BiDi HTML / Google Docs (`.html`)** with `<bdi dir="rtl">` isolation, or **Print-Ready PDF (`.pdf`)** (requires LibreOffice installed locally; otherwise a clear tip guides you to export `.docx`/`.html` and Print → Save as PDF).
+5. **Auto-Sort, Active-Learning Dataset Export & HEIC Guard (`core/page_sorter.py`, `core/dataset_exporter.py`, `core/image_loader.py`, `ui/main_window.py`, `ui/i18n.py`)**:
+   - **File > Auto-Sort Pages by Page #** orders out-of-order photos using detected corner numbers, headers, or filenames while preserving your selected page.
+   - **Learning & Profiles > Export Corrected Line Crops (Dataset)...** exports aligned local `crops/` images and `manifest.jsonl` for future fine-tuning.
+   - Includes a 1-click **RTL ⇄ LTR** toggle in the Desktop editor, optional `pillow-heif` HEIC/HEIF image loading with a helpful message when missing, and full English & Hebrew localization plus `ui_settings.json` persistence for every new Desktop toggle and menu item.
+
+---
+
+## [v1.6.6] — 2026-12-19
+
+### Explanatory Title:
+**Safe JSON Lexicon (Zero Pickle), IndexedDB Draft Autosave, Full-Res Region Rescan, Responsive Async Desktop Loading & Strict Web CSP**
+
+### Summary in Plain English:
+Ohr HaKsav (אור הכתב) v1.6.6 replaces the legacy pickle lexicon with a safe UTF-8 JSON dictionary (216,108 entries, zero pickle loading left anywhere), lazy-loads PyTorch for faster startup, extracts Web Studio scripts and styles to static files to enforce strict `script-src 'self'` CSP, adds IndexedDB draft autosave and full-resolution client-side crops for Region Rescan, moves Windows Desktop PDF/orientation/thumbnail loading onto cancellable background workers, clarifies `Ctrl+S` vs `Ctrl+Alt+S` shortcuts, adds Linux CI checks, and syncs documentation.
+
+---
+
 ## [v1.6.5] — 2026-12-18
 
 ### Explanatory Title:
