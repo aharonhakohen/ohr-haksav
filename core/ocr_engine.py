@@ -310,6 +310,7 @@ HANDWRITING_PRESETS: Dict[str, Dict[str, Any]] = {
     "typed_print": {"label": "Typed / Printed (Hebrew & English)", "language_mode": None, "high_accuracy": None, "clean_bleedthrough": False, "enhance_contrast": None, "doc_mode": "printed"},
     "typed_he": {"label": "Typed / Printed Hebrew (טקסט מודפס)", "language_mode": "he", "high_accuracy": None, "clean_bleedthrough": False, "enhance_contrast": None, "doc_mode": "printed"},
     "typed_en": {"label": "Typed / Printed English (Print)", "language_mode": "en", "high_accuracy": None, "clean_bleedthrough": False, "enhance_contrast": None, "doc_mode": "printed"},
+    "sefer_rashi_niqqud": {"label": "Sefer / Rashi / Niqqud (ספרים, רש\"י וניקוד)", "language_mode": "he", "high_accuracy": None, "clean_bleedthrough": False, "enhance_contrast": None, "doc_mode": "sefer"},
     "he_cursive": {"label": "Hebrew Cursive (כתב יד)", "language_mode": "he", "high_accuracy": True, "clean_bleedthrough": False, "enhance_contrast": None, "doc_mode": "handwriting"},
     "he_block": {"label": "Hebrew Block / Print (כתיבה מרובעת)", "language_mode": "he", "high_accuracy": False, "clean_bleedthrough": False, "enhance_contrast": None, "doc_mode": "handwriting"},
     "en_print": {"label": "English Block Print", "language_mode": "en", "high_accuracy": True, "clean_bleedthrough": False, "enhance_contrast": None, "doc_mode": "handwriting"},
@@ -330,6 +331,7 @@ class OCREngine:
         self._recognizer = None
         self._english_recognizer = None
         self._printed_recognizer = None
+        self._sefer_recognizer = None
         self._hebrew_lexicon = None
         self._word_lm = None
         self._word_lm_loaded_attempted = False
@@ -342,6 +344,7 @@ class OCREngine:
         self.clean_looseleaf = True  # Auto-remove binder holes, red margin line & pale blue ruled lines
         self.clean_bleedthrough = False  # Gentle opt-in reverse-side bleed-through suppression
         self.auto_crop_desk = True  # Safe ink-preserving desk crop & perspective flatten
+        self.prefer_digital_pdf = False  # Opt-in fast Unicode text extraction for born-digital PDFs
         self.handwriting_preset = "auto"
         self.use_local_vlm = False  # Opt-in loopback-only local Ollama VLM refinement for uncertain/mixed lines
         self.check_upside_down = True
@@ -538,6 +541,24 @@ class OCREngine:
 
     def is_printed_ready(self) -> bool:
         return self._printed_recognizer is not None and self._printed_recognizer.is_ready()
+
+    def load_sefer_model(self):
+        """Thread-safely loads the offline Rashi script, older print & niqqud ONNX recognizer."""
+        if self._sefer_recognizer is not None and self._sefer_recognizer.is_ready():
+            return
+        with self._load_lock:
+            if self._sefer_recognizer is not None and self._sefer_recognizer.is_ready():
+                return
+            from core.printed_ocr import PrintedRecognizer, resolve_sefer_model_path
+
+            if self._sefer_recognizer is None:
+                sf_path = resolve_sefer_model_path(self.model_dir)
+                self._sefer_recognizer = PrintedRecognizer(model_path=sf_path)
+            self._ensure_hebrew_lexicon()
+            self._sefer_recognizer.load()
+
+    def is_sefer_ready(self) -> bool:
+        return self._sefer_recognizer is not None and self._sefer_recognizer.is_ready()
 
     def is_ready(self) -> bool:
         return self._is_loaded and self._recognizer is not None
@@ -1444,6 +1465,13 @@ class OCREngine:
             )
             scores = [self._score_printed_line(t, c, lex)[0] for t, c in zip(texts, confs)]
             return float(np.mean(scores)) if scores else 0.0
+        if doc_mode == "sefer" and self.is_sefer_ready():
+            lex = self._ensure_hebrew_lexicon()
+            texts, confs, _ = self._sefer_recognizer.read(
+                sample, language_mode=mode, return_confidence=True, return_languages=True
+            )
+            scores = [self._score_printed_line(t, c, lex)[0] for t, c in zip(texts, confs)]
+            return float(np.mean(scores)) if scores else 0.0
         if mode == "en":
             if not self.is_english_ready():
                 return 0.0
@@ -1502,6 +1530,9 @@ class OCREngine:
             mode = normalize_language_mode(language_mode or self.language_mode)
             if doc_mode == "printed":
                 if not self.is_printed_ready():
+                    return img, False, None
+            elif doc_mode == "sefer":
+                if not self.is_sefer_ready():
                     return img, False, None
             elif mode == "he" and not self.is_ready():
                 return img, False, None
@@ -1721,9 +1752,14 @@ class OCREngine:
                     clean_looseleaf=clean_looseleaf,
                 )
 
-                if eff_doc_mode == "printed":
-                    self.load_printed_model()
-                    texts, confs, langs = self._printed_recognizer.read(
+                if eff_doc_mode in ("printed", "sefer"):
+                    if eff_doc_mode == "sefer":
+                        self.load_sefer_model()
+                        active_rec = self._sefer_recognizer
+                    else:
+                        self.load_printed_model()
+                        active_rec = self._printed_recognizer
+                    texts, confs, langs = active_rec.read(
                         [proc_crop],
                         language_mode=active_lang,
                         return_confidence=True,
@@ -1927,7 +1963,7 @@ class OCREngine:
         preset_cfg = HANDWRITING_PRESETS.get(preset_key, HANDWRITING_PRESETS["auto"])
 
         eff_doc_mode = str(doc_mode).strip().lower() if doc_mode is not None else preset_cfg.get("doc_mode")
-        if eff_doc_mode not in ("printed", "handwriting"):
+        if eff_doc_mode not in ("printed", "sefer", "handwriting"):
             eff_doc_mode = None
 
         eff_lang_input = language_mode if language_mode is not None else (preset_cfg.get("language_mode") or self.language_mode)
@@ -1959,7 +1995,11 @@ class OCREngine:
         if self._is_cancelled(cancel_event):
             return _cancelled_result()
 
-        if eff_doc_mode == "printed":
+        if eff_doc_mode == "sefer":
+            if progress_callback:
+                progress_callback(3, 100, "Loading offline Sefer / Rashi / Niqqud OCR engine...")
+            self.load_sefer_model()
+        elif eff_doc_mode == "printed":
             if progress_callback:
                 progress_callback(3, 100, "Loading offline typed/printed OCR engine...")
             self.load_printed_model()
@@ -2034,7 +2074,7 @@ class OCREngine:
                 "word_weight": 0.0,
             }
 
-        if eff_doc_mode == "printed":
+        if eff_doc_mode in ("printed", "sefer"):
             from core.hebocr.page.segment import segment_page
 
             if cached_seg is not None and not flipped_180:
@@ -2046,7 +2086,8 @@ class OCREngine:
             if not crops:
                 line_records = []
             else:
-                p_texts, p_confs, p_langs = self._printed_recognizer.read(
+                active_rec = self._sefer_recognizer if eff_doc_mode == "sefer" else self._printed_recognizer
+                p_texts, p_confs, p_langs = active_rec.read(
                     crops,
                     language_mode=active_lang,
                     return_confidence=True,

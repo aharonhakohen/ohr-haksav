@@ -28,3 +28,5 @@ LICENSE
 !model_assets/trocr-small-handwritten/**
 !model_assets/heocr-reader-modern/
 !model_assets/heocr-reader-modern/**
+!model_assets/heocr-reader-print/
+!model_assets/heocr-reader-print/**

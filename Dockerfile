@@ -11,6 +11,14 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Install LibreOffice headless + Hebrew/Unicode fonts for direct BiDi PDF export parity
+RUN apt-get update -qq \
+    && apt-get install -y -qq --no-install-recommends \
+        libreoffice-writer-nogui \
+        fonts-culmus \
+        fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/*
+
 # Install CPU-only PyTorch explicitly via --index-url so pip never pulls ~3 GB CUDA wheels from PyPI
 RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch>=2.2.0
 
@@ -27,6 +35,7 @@ RUN test -s /app/model_assets/mishkefet-v1.pt \
     && test -s /app/model_assets/hebrew_words.json \
     && test -s /app/model_assets/trocr-small-handwritten/model.safetensors \
     && test -s /app/model_assets/heocr-reader-modern/heocr_lines_modern.onnx \
+    && test -s /app/model_assets/heocr-reader-print/heocr-reader-print-v1.1.onnx \
     && test -s /app/assets/ohr_haksav.ico \
     && useradd --create-home --shell /bin/bash appuser \
     && chown -R appuser:appuser /app

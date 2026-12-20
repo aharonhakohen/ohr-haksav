@@ -29,7 +29,7 @@ jobs:
 
     - name: Download Offline OCR Models
       run: |
-        python scripts/download_model.py --english --printed
+        python scripts/download_model.py --english --printed --sefer
 
     - name: Run Full Test Suite
       run: |
@@ -78,7 +78,7 @@ jobs:
 
     - name: Download Offline OCR Models
       run: |
-        python scripts/download_model.py --english --printed
+        python scripts/download_model.py --english --printed --sefer
 
     - name: Run Web & Security Hardening Tests
       env:

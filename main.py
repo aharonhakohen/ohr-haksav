@@ -103,9 +103,11 @@ def _run_frozen_self_test() -> int:
         eng = OCREngine()
         eng.load_model()
         eng.load_english_model()
-        from core.printed_ocr import printed_model_exists
+        from core.printed_ocr import printed_model_exists, sefer_model_exists
         if printed_model_exists(eng.model_dir):
             eng.load_printed_model()
+        if sefer_model_exists(eng.model_dir):
+            eng.load_sefer_model()
         eng.set_language_mode("he+en")
 
         img = Image.new("RGB", (400, 120), "white")
