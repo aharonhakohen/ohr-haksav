@@ -1,5 +1,31 @@
 # Release Notes — Ohr HaKsav (אור הכתב)
 
+## [v1.6.9] — 2026-12-19
+
+### Explanatory Title:
+**Sefer / Rashi / Niqqud OCR Preset, Opt-In Digital PDF Fast-Extract & Web Studio HEIC/PDF Parity**
+
+### Summary in Plain English:
+Version `v1.6.9` adds offline OCR support for classic Hebrew sefarim, Vilna Talmud, Rashi script, and pointed (*niqqud*) text, adds an opt-in fast text extractor for born-digital Word/Google Docs/Sefaria PDFs across both Desktop and Web Studio, and brings iPhone `.heic`/`.heif` uploads and direct `.pdf` export to Web Studio.
+
+> **Upgrade Note:** Please install **`OhrHaKsav_Setup_v1.6.9.exe`** (rather than a code-only delta patch) if you are upgrading from `v1.6.7` or older, or to receive the newly bundled `heocr-reader-print-v1.1.onnx` model and `pillow-heif` HEIC support. Your profiles, mistake memory bank, and settings in `%APPDATA%` are preserved automatically.
+
+### What Changed & How to Use It:
+1. **Sefer / Rashi / Niqqud OCR Preset (`core/printed_ocr.py`, `core/ocr_engine.py`, `ui/main_window.py`, `web/templates/index.html`)**:
+   - Bundles HeOCR's quantized Apache-2.0 `heocr-reader-print-v1.1.onnx` (~16.6 MB) for older Hebrew print, Vilna Talmud, Rashi commentary, and voweled Hebrew text.
+   - Select **📜 Sefer / Rashi / Niqqud** under **Scan & OCR → Text & Style Preset** (Desktop) or the **Style** dropdown (Web Studio).
+   - Uses combining-mark-safe BiDi reversal so Hebrew vowel points (*niqqud*), *dagesh*, and *shin/sin* dots stay attached *after* their base letter.
+2. **Opt-In Fast-Extract Text from Digital PDFs (`core/digital_pdf.py`, `ui/main_window.py`, `web/app.py`)**:
+   - Enable **📄 Fast-Extract Text from Digital PDFs (Opt-In)** under **Scan & OCR** (Desktop, saved in `ui_settings.json`) or in Web Studio's scan options.
+   - When a PDF already has clean embedded Unicode text (exported directly from Word, Google Docs, or Sefaria), Ohr HaKsav reads it instantaneously with pixel-accurate line highlight boxes, handles legacy visually reversed Hebrew PDFs, applies your correction rules, and automatically falls back to normal OCR for scanned/image-only pages.
+3. **Web Studio HEIC Upload & Direct PDF Export Parity (`web/app.py`, `web/templates/index.html`, `web/static/app.js`, `Dockerfile`)**:
+   - Adds `pillow-heif>=0.16.0` and `.heic`/`.heif` upload support via `core.image_loader.open_image_safe()` so iPhone photos upload directly without converting to JPG first.
+   - Adds `POST /api/ocr/export-pdf` and a **PDF (.pdf)** button in the Web Studio Export modal, backed by headless LibreOffice + Culmus/DejaVu Hebrew fonts in Docker (returning a clear tip if LibreOffice is absent locally).
+4. **Build, Download Script & CI Parity (`scripts/download_model.py`, `build_exe.py`, `main.py`, `.gcloudignore`, `.github/workflows/ci.yml`)**:
+   - Adds `--sefer`/`--sefer-only` with SHA-256 verification and Apache-2.0 `LICENSE`/`NOTICE`/`CREDITS` downloads, updates `build_exe.py` and `OhrHaKsav.exe --self-test` to verify all four models, updates `.gcloudignore` for Cloud Run uploads, and updates CI.
+
+---
+
 ## [v1.6.8] — 2026-12-19
 
 ### Explanatory Title:
