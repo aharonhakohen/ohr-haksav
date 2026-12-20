@@ -11,6 +11,7 @@ tests/
 scripts/
 assets/*
 !assets/ohr_haksav.ico
+!assets/ohr_haksav.png
 public/
 *.exe
 *.spec

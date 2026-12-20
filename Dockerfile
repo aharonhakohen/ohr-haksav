@@ -29,6 +29,7 @@ COPY core/ ./core/
 COPY web/ ./web/
 COPY model_assets/ ./model_assets/
 COPY assets/ohr_haksav.ico ./assets/ohr_haksav.ico
+COPY assets/ohr_haksav.png ./assets/ohr_haksav.png
 COPY version.json .
 
 RUN test -s /app/model_assets/mishkefet-v1.pt \
@@ -37,6 +38,7 @@ RUN test -s /app/model_assets/mishkefet-v1.pt \
     && test -s /app/model_assets/heocr-reader-modern/heocr_lines_modern.onnx \
     && test -s /app/model_assets/heocr-reader-print/heocr-reader-print-v1.1.onnx \
     && test -s /app/assets/ohr_haksav.ico \
+    && test -s /app/assets/ohr_haksav.png \
     && useradd --create-home --shell /bin/bash appuser \
     && chown -R appuser:appuser /app
 

@@ -76,8 +76,12 @@ ASSET_HASH = _compute_static_asset_hash()
 APP_VERSION = get_app_version()
 TORAH_TOOLS_HUB_URL = os.environ.get(
     "TORAH_TOOLS_HUB_URL",
-    "https://davka-converter-dp5en5zirq-ue.a.run.app/",
+    "https://davka-converter-805981380730.us-east1.run.app/",
 ).strip()
+OHR_HAKSAV_PUBLIC_URL = os.environ.get(
+    "OHR_HAKSAV_PUBLIC_URL",
+    "https://ohr-haksav-web-805981380730.us-east1.run.app",
+).strip().rstrip("/")
 OHR_HAKSAV_WINDOWS_URL = os.environ.get(
     "OHR_HAKSAV_WINDOWS_URL",
     "https://github.com/aharonhakohen/ohr-haksav/releases/latest",
@@ -692,6 +696,28 @@ async def favicon() -> Response:
     return Response(status_code=204)
 
 
+@app.get("/assets/ohr_haksav.png", include_in_schema=False)
+async def brand_png() -> Response:
+    png_path = ROOT_DIR / "assets" / "ohr_haksav.png"
+    if png_path.is_file():
+        return FileResponse(
+            str(png_path),
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+    return Response(status_code=404)
+
+
+@app.get("/robots.txt", include_in_schema=False)
+async def robots_txt() -> Response:
+    body = "User-agent: *\nAllow: /\nDisallow: /api/\n"
+    return Response(
+        content=body,
+        media_type="text/plain; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request) -> HTMLResponse:
     model_avail = _model_checkpoint_exists()
@@ -707,6 +733,7 @@ async def index(request: Request) -> HTMLResponse:
         {
             "version": APP_VERSION,
             "hub_url": TORAH_TOOLS_HUB_URL,
+            "public_url": OHR_HAKSAV_PUBLIC_URL,
             "windows_download_url": OHR_HAKSAV_WINDOWS_URL,
             "model_available": model_avail,
             "asset_hash": ASSET_HASH,
