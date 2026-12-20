@@ -309,12 +309,13 @@ def _build_recognize_kwargs(
     clean_shadows: bool,
     high_accuracy: bool,
     cancel_event: threading.Event,
+    auto_crop_desk: bool = True,
 ) -> Dict[str, Any]:
     """Build per-request kwargs for engine.recognize_page with inspect.signature fallback for mocks."""
     kwargs: Dict[str, Any] = {
         "learning_engine": stateless_le,
         "progress_callback": progress_callback,
-        "auto_crop_desk": True,
+        "auto_crop_desk": bool(auto_crop_desk),
         "auto_orient": False,
         "verify_180": True,
         "language_mode": active_lang,
@@ -492,6 +493,7 @@ def _build_docx_bytes(
     font_name: str,
     layout_mode: str,
     include_page_headers: bool,
+    base_direction: str = "auto",
 ) -> bytes:
     with tempfile.TemporaryDirectory() as tmpdir:
         out_path = Path(tmpdir) / "OhrHaKsav_Notes.docx"
@@ -504,6 +506,7 @@ def _build_docx_bytes(
             font_name=font_name,
             layout_mode=layout_mode,
             include_page_headers=include_page_headers,
+            base_direction=base_direction,
         )
         return out_path.read_bytes()
 
@@ -594,6 +597,7 @@ class ExportDocxRequest(BaseModel):
     font_name: str = "David"
     layout_mode: Literal["standard", "continuous", "two_column"] = "standard"
     include_page_headers: bool = True
+    base_direction: Literal["auto", "ltr", "rtl"] = "auto"
 
 
 @app.get("/favicon.ico", include_in_schema=False)
@@ -776,6 +780,7 @@ async def api_export_docx(payload: ExportDocxRequest) -> StreamingResponse:
             safe_font,
             payload.layout_mode,
             payload.include_page_headers,
+            payload.base_direction,
         )
     except Exception:
         log.exception("Failed to export Word document")
@@ -807,6 +812,7 @@ async def scan_stream(
     high_accuracy: bool = Form(False),
     split_spread: bool = Form(False),
     auto_orient: bool = Form(True),
+    auto_crop_desk: bool = Form(True),
     ocr_language: str = Form("he+en"),
     user_rules: str = Form("[]"),
 ) -> StreamingResponse:
@@ -985,6 +991,7 @@ async def scan_stream(
                                 clean_shadows=clean_shadows,
                                 high_accuracy=high_accuracy,
                                 cancel_event=cancel_event,
+                                auto_crop_desk=auto_crop_desk,
                             )
                             result = engine.recognize_page(pil_img, **rec_kwargs)
                             if cancel_event.is_set() or not isinstance(result, dict):

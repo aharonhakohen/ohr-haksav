@@ -83,12 +83,23 @@ _KNOWN_HEBREW_ABBREVIATIONS = frozenset({
     'למ"ד', 'כמ"ד', 'המ"ד', 'הנ"ל', 'כנ"ל', 'לע"ד', 'לענ"ד', 'י"א', 'איכ"ל',
     'א"צ', 'ל"צ', 'ב"נ', 'י"ט', 'חוה"מ', 'מוצ"ש', 'ער"ש', 'בע"ש', 'י"ג', 'כ"ד',
     'תרי"ג', 'צה"ל', 'ארה"ב', 'ח"כ', 'מנכ"ל', 'ש"ח', 'ד"ר', 'עו"ד', 'רו"ח',
+    'כ"י', 'ב"י', 'ש"ע', 'שמו"ע', 'מ"ח', 'בי"כ', 'ביהכ"נ', 'ביה"מ', 'בה"מ', 'ש"ק',
+    'ע"ז', 'ק"ש', 'ר"ע', 'ר"י', 'ת"א', 'א"א', 'כ"א', 'ה"ה',
     # Geresh abbreviations
     "תוס'", "גמ'", "מתנ'", "מתני'", "וכו'", "וגו'", "פר'", "סי'", "עמ'", "מס'",
     "לכאו'", "אפ'", "אפי'", "שמ'", "בר'", "שמו'", "ויק'", "במד'", "דב'", "תה'",
     "מש'", "ישע'", "ירמ'", "יחז'", "שבו'", "כתו'", "קיד'", "סנה'", "גיט'", "חול'",
     "יבמ'", "נד'", "פסח'", "עירו'", "סוכ'", "ביצ'", "מגי'", "תענ'", "חגי'", "זבח'",
     "מנח'", "בכור'", "ערכ'", "תמור'", "כרית'", "מעיל'", "יומ'", "מקו'", "טומ'", "טהר'",
+    "מח'", "לכא'", "ביה'", "ביהמ'",
+    # Slash-style shorthand occasionally handwritten in Torah notes
+    "ע/ז", "ב/ה", "ב/ש", "ק/ש",
+})
+
+# Valid single-letter Hebrew geresh/quote abbreviations (e.g. ה' / "ה = Hashem, ר' = Rebbi, א' = Alef)
+_VALID_1_LETTER_HEBREW_ABBREVS = frozenset({
+    "ה'", 'ה"', '"ה', "ר'", 'ר"',
+    "א'", "ב'", "ג'", "ד'", "ו'", "ז'", "ח'", "ט'", "י'", "כ'", "ל'", "מ'", "נ'", "ס'", "ע'", "פ'", "צ'", "ק'", "ש'", "ת'",
 })
 
 # Common English dotted abbreviations & citation forms
@@ -100,6 +111,9 @@ _COMMON_ENGLISH_ABBREVS = frozenset({
     "b.k", "b.k.", "b.m", "b.m.", "b.b", "b.b.", "s.a", "s.a.", "o.c", "o.c.",
     "y.d", "y.d.", "c.m", "c.m.", "e.h", "e.h.", "d.h", "d.h.", "r", "r.",
     "a.m", "a.m.", "p.m", "p.m.", "u.s", "u.s.", "u.s.a", "u.s.a.",
+    "bef", "bef.", "bec", "bec.", "prob", "prob.", "diff", "diff.", "cont", "cont.",
+    "min", "min.", "hr", "hr.", "hrs", "hrs.", "yr", "yr.", "yrs", "yrs.", "approx", "approx.",
+    "w/", "w/o", "s/o", "b/c", "c/o", "n/a", "y/n",
 })
 
 # English & Torah-transliteration word set loaded from core.english_vocab as _COMMON_ENGLISH_WORDS
@@ -391,9 +405,13 @@ class HebrewLexicon:
 
         # Normalize Unicode Hebrew geresh/gershayim to ASCII ' / "
         norm_clean = clean.replace("״", '"').replace("׳", "'")
+        if norm_clean in _VALID_1_LETTER_HEBREW_ABBREVS:
+            return True
+        if norm_clean in _KNOWN_HEBREW_ABBREVIATIONS:
+            return True
         letters_only = "".join(_HEBREW_CHAR_RE.findall(norm_clean))
         if len(letters_only) < 2:
-            # Never treat 1-letter tokens (or isolated final forms) as valid Hebrew words
+            # Never treat bare 1-letter tokens (or isolated final forms) as valid Hebrew words
             return False
 
         # Reject any illegal mid-word final letter form (ך, ם, ן, ף, ץ)
@@ -846,8 +864,13 @@ def _clean_english_output(text: str, conf: float) -> Tuple[str, float]:
 def _is_plausible_english_token(token: str) -> Tuple[bool, bool]:
     """
     Returns (is_known_word, is_plausible_english_or_number).
-    Recognizes standard dotted abbreviations (e.g., cf., Dr., Mr., Mrs., p., pp., vs., ch., B.K., B.M., B.B.).
+    Recognizes standard dotted abbreviations (e.g., cf., Dr., Mr., Mrs., p., pp., vs., ch., B.K., B.M., B.B.)
+    and slash shorthand (e.g., s/o, w/o, w/, b/c).
     """
+    clean_keep_slash = token.strip(",:;!?()[]{}\"'–—-")
+    if clean_keep_slash and clean_keep_slash.lower() in _COMMON_ENGLISH_ABBREVS:
+        return True, True
+
     clean_keep_dots = token.strip(",:;!?()[]{}\"'/-–—")
     if not clean_keep_dots:
         return False, False
@@ -1068,13 +1091,13 @@ def split_line_into_word_crops(line_img: Image.Image) -> List[Tuple[int, int, Im
     return crops
 
 
-def _reassemble_bidi_spans(spans: List[Tuple[str, str]]) -> str:
+def _reassemble_bidi_spans(spans: List[Tuple[str, str]], base_dir: str = "auto") -> str:
     """
     Reassembles visually left-to-right spans [(lang, text), ...] into logical Unicode BiDi order.
     - Pure-digit / punctuation spans are treated neutrally (inheriting neighbor script).
-    - Uses character-count dominance PLUS right-edge / framing heuristics so a Hebrew line
-      quoting a longer English phrase stays in RTL base order, while English lines ending with
-      a single Hebrew word keep LTR order.
+    - Respects explicit `base_dir` ('ltr' or 'rtl') when provided, or uses character-count dominance
+      PLUS framing/list-marker heuristics so Hebrew lines quoting English stay RTL while English
+      numbered notes containing inline Hebrew phrases keep LTR order.
     """
     non_empty = [(lang, txt.strip()) for lang, txt in spans if txt and txt.strip()]
     if not non_empty:
@@ -1127,14 +1150,16 @@ def _reassemble_bidi_spans(spans: List[Tuple[str, str]]) -> str:
     heb_chars = sum(len(_HEBREW_CHAR_RE.findall(txt)) for _, txt in resolved)
     lat_chars = sum(len(_LATIN_CHAR_RE.findall(txt)) for _, txt in resolved)
 
-    if heb_chars == 0:
+    norm_dir = (base_dir or "auto").strip().lower()
+    if norm_dir == "ltr":
+        is_rtl = False
+    elif norm_dir == "rtl":
+        is_rtl = True
+    elif heb_chars == 0:
         is_rtl = False
     elif lat_chars == 0:
         is_rtl = True
-    elif heb_chars >= lat_chars:
-        is_rtl = True
     else:
-        # Check right-edge / first-span heuristic for Hebrew lines quoting longer English phrases
         meaningful = [
             (lg, txt) for lg, txt in resolved
             if _HEBREW_CHAR_RE.search(txt) or _LATIN_CHAR_RE.search(txt)
@@ -1143,11 +1168,21 @@ def _reassemble_bidi_spans(spans: List[Tuple[str, str]]) -> str:
         rightmost_lang, rightmost_txt = meaningful[-1] if meaningful else resolved[-1]
         heb_span_count = sum(1 for lg, _ in meaningful if lg == "he")
         rightmost_heb_words = len([w for w in rightmost_txt.split() if _HEBREW_CHAR_RE.search(w)])
+        starts_with_ltr_marker = bool(
+            re.match(r"^(?:\d+[)\].:]|#\d+|[•\-*])\s*", resolved[0][1])
+            and leftmost_lang == "en"
+        )
 
-        if rightmost_lang == "he" and (
+        if starts_with_ltr_marker:
+            # English numbered note line (e.g. "13) from the פסוק of חצות לילה אקום...") stays LTR
+            # even when it quotes a long Hebrew pasuk on the right half
+            is_rtl = False
+        elif heb_chars >= lat_chars:
+            is_rtl = True
+        elif rightmost_lang == "he" and (
             leftmost_lang == "he"
             or heb_span_count >= 2
-            or rightmost_heb_words >= 2
+            or (rightmost_heb_words >= 2 and leftmost_lang != "en")
             or rightmost_txt.rstrip().endswith((":", "-", "–", "—"))
         ):
             is_rtl = True
@@ -1206,6 +1241,7 @@ def recognize_lines_bilingual(
     hebrew_read_kwargs: Optional[Dict[str, Any]] = None,
     english_read_kwargs: Optional[Dict[str, Any]] = None,
     cancel_event: Optional[Any] = None,
+    base_dir: str = "auto",
 ) -> Tuple[List[str], List[float], List[str]]:
     """
     Recognizes segmented line crops according to `language_mode`:
@@ -1271,8 +1307,8 @@ def recognize_lines_bilingual(
         h_scores.append(hs)
         h_valids.append(hv)
         confident_heb = (
-            heb_confs[idx] >= 0.84
-            and hv >= 0.70
+            heb_confs[idx] >= 0.90
+            and hv >= 0.80
             and bool(_HEBREW_CHAR_RE.search(heb_texts[idx]))
         )
         skip_english.append(confident_heb)
@@ -1396,9 +1432,13 @@ def recognize_lines_bilingual(
                     if _is_pure_digit_or_punct(wh_t) and _is_pure_digit_or_punct(we_t):
                         raw_word_langs.append("neutral")
                     else:
-                        wh_s, _ = score_hebrew_hypothesis(wh_t, wh_c, lexicon)
+                        wh_s, wh_v = score_hebrew_hypothesis(wh_t, wh_c, lexicon)
                         we_s, _ = score_english_hypothesis(we_t, we_c)
-                        raw_word_langs.append("en" if we_s > wh_s else "he")
+                        # Guard valid Hebrew words (e.g. quoted Torah terms) from low/mid-confidence TrOCR hallucinations
+                        if wh_v >= 0.99 and wh_c >= 0.58 and we_c < 0.88:
+                            raw_word_langs.append("he")
+                        else:
+                            raw_word_langs.append("en" if we_s > wh_s else "he")
 
                 # Resolve neutral digit tokens to inherit neighbor script
                 word_langs: List[str] = list(raw_word_langs)
@@ -1471,7 +1511,7 @@ def recognize_lines_bilingual(
             for line_idx, plan in mixed_line_plans.items():
                 span_results = [(slang, stxt or "") for slang, stxt, _ in plan]
                 span_confs = [sconf for _, stxt, sconf in plan if (stxt or "").strip()]
-                combined_text = _reassemble_bidi_spans(span_results)
+                combined_text = _reassemble_bidi_spans(span_results, base_dir=base_dir)
                 if combined_text:
                     final_texts[line_idx] = combined_text
                     final_confs[line_idx] = float(sum(span_confs) / max(1, len(span_confs)))

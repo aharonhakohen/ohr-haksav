@@ -251,6 +251,60 @@ def _contours_share_page(a_box: Tuple[int, int, int, int], b_box: Tuple[int, int
     )
 
 
+def _compute_crisp_stroke_mask(small_gray: np.ndarray) -> np.ndarray:
+    """High-pass mask identifying sharp dark handwriting/text strokes (ignoring flat table borders & soft shadows)."""
+    if small_gray.size == 0 or min(small_gray.shape[:2]) < 8:
+        return np.zeros_like(small_gray, dtype=bool)
+    f = small_gray.astype(np.float32)
+    bg = cv2.GaussianBlur(f, (0, 0), sigmaX=5.0)
+    return (bg - f) > 18.0
+
+
+def _quad_angles_sane(rect: np.ndarray, min_deg: float = 50.0, max_deg: float = 130.0) -> bool:
+    """Returns True when all four interior angles of an ordered quad lie within [min_deg, max_deg]."""
+    pts = rect.reshape(4, 2).astype(np.float64)
+    for i in range(4):
+        p_prev = pts[(i - 1) % 4]
+        p_cur = pts[i]
+        p_next = pts[(i + 1) % 4]
+        v1 = p_prev - p_cur
+        v2 = p_next - p_cur
+        n1 = float(np.linalg.norm(v1))
+        n2 = float(np.linalg.norm(v2))
+        if n1 < 1e-3 or n2 < 1e-3:
+            return False
+        cos_a = float(np.clip(np.dot(v1, v2) / (n1 * n2), -1.0, 1.0))
+        ang = float(np.degrees(np.arccos(cos_a)))
+        if ang < min_deg or ang > max_deg:
+            return False
+    return True
+
+
+def _quad_discards_too_much_ink(
+    small_gray: np.ndarray,
+    keep_mask: np.ndarray,
+    max_loss_ratio: float = 0.03,
+) -> bool:
+    """Returns True if cropping/warping to `keep_mask` would discard even a single line of crisp text strokes.
+    Excludes the immediate paper-to-desk step-edge rim around `keep_mask` and very dark desk pixels so a
+    clean white page photographed on a dark table never triggers a false ink-loss rejection."""
+    strokes = _compute_crisp_stroke_mask(small_gray)
+    # Only count crisp ink inside the quad OR clearly outside its border rim (away from the desk step edge)
+    rim_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
+    keep_dilated = cv2.dilate(keep_mask.astype(np.uint8), rim_k) > 0
+    outside_strokes = strokes & (~keep_dilated)
+    # Ignore very dark background wood/desk textures where paper shadow step is huge
+    outside_strokes = outside_strokes & (small_gray > 75)
+    kept_strokes = strokes & keep_mask
+    kept_count = int(np.count_nonzero(kept_strokes))
+    lost_count = int(np.count_nonzero(outside_strokes))
+    # If the quad contains almost zero ink while real ink sits outside, definitely reject!
+    if kept_count + lost_count < 80:
+        return False
+    lost_ratio = lost_count / float(kept_count + lost_count)
+    return lost_ratio > max_loss_ratio
+
+
 class OCREngine:
     HIGH_ACC_BEAM_WIDTH = 10
     HIGH_ACC_WORD_WEIGHT = 0.12
@@ -523,7 +577,7 @@ class OCREngine:
                         else largest
                     )
                     c_area = cv2.contourArea(doc_contour)
-                    if c_area > 0.22 * small_area:
+                    if c_area > 0.35 * small_area:
                         peri = cv2.arcLength(doc_contour, True)
                         approx = cv2.approxPolyDP(doc_contour, 0.025 * peri, True)
                         if len(approx) == 4 and cv2.isContourConvex(approx):
@@ -540,9 +594,25 @@ class OCREngine:
                             height_b = np.linalg.norm(tl - bl)
                             max_h = int(max(height_a, height_b))
 
+                            orig_ar = w / max(1.0, float(h))
+                            new_ar = max_w / max(1.0, float(max_h))
+                            ar_ratio = new_ar / max(1e-3, orig_ar)
+
                             top_tilt = abs(tr[1] - tl[1]) / max(1.0, max_w)
                             side_tilt = abs(br[0] - tr[0]) / max(1.0, max_h)
-                            if max_w > 0.35 * w and max_h > 0.35 * h and (top_tilt > 0.02 or side_tilt > 0.02):
+
+                            # Guard against bogus interior shadow quads that chop pages or warp blank borders
+                            quad_mask = np.zeros((sh, sw), dtype=np.uint8)
+                            cv2.fillConvexPoly(quad_mask, rect_small.astype(np.int32), 1)
+                            quad_ok = (
+                                max_w > 0.55 * w
+                                and max_h > 0.55 * h
+                                and 0.48 <= ar_ratio <= 2.10
+                                and (top_tilt > 0.02 or side_tilt > 0.02)
+                                and _quad_angles_sane(rect_small, 50.0, 130.0)
+                                and not _quad_discards_too_much_ink(small_gray, quad_mask > 0)
+                            )
+                            if quad_ok:
                                 dst = np.array(
                                     [
                                         [0, 0],
@@ -558,38 +628,51 @@ class OCREngine:
                                     arr, M, (max_w, max_h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
                                 )
 
-                                # Trim safety border inset so dark desk edges never bleed into OCR,
-                                # using a tiny top inset (0.3%) to preserve top-corner "בס\"ד" headers
-                                ix = max(4, int(max_w * 0.012))
-                                iy_top = max(2, int(max_h * 0.003))
-                                iy_bot = max(4, int(max_h * 0.010))
-                                if max_w - 2 * ix > 100 and max_h - (iy_top + iy_bot) > 100:
-                                    warped = warped[iy_top : max_h - iy_bot, ix : max_w - ix]
-                                else:
-                                    ix, iy_top = 0, 0
+                                # Reject degenerate blank/flat warps (e.g., locked onto a solid table patch)
+                                # when the original image itself actually contains content/contrast
+                                warped_gray_chk = cv2.cvtColor(warped, cv2.COLOR_RGB2GRAY)
+                                center_roi_chk = gray[int(h * 0.20) : int(h * 0.80), int(w * 0.20) : int(w * 0.80)]
+                                orig_has_content = float(np.std(center_roi_chk)) >= 12.0 if center_roi_chk.size > 0 else False
+                                warp_not_blank = (not orig_has_content) or (float(np.std(warped_gray_chk)) >= 12.0)
+                                if warp_not_blank:
+                                    # Trim safety border inset so dark desk edges never bleed into OCR,
+                                    # using a tiny top inset (0.3%) to preserve top-corner "בס\"ד" headers
+                                    ix = max(4, int(max_w * 0.012))
+                                    iy_top = max(2, int(max_h * 0.003))
+                                    iy_bot = max(4, int(max_h * 0.010))
+                                    if max_w - 2 * ix > 100 and max_h - (iy_top + iy_bot) > 100:
+                                        warped = warped[iy_top : max_h - iy_bot, ix : max_w - ix]
+                                    else:
+                                        ix, iy_top = 0, 0
 
-                                coord_info = {
-                                    "mode": "perspective",
-                                    "M_inv": M_inv,
-                                    "inset_x": ix,
-                                    "inset_y": iy_top,
-                                }
-                                try:
-                                    from core.logger import log
-                                    log.info(
-                                        f"Perspective dewarp applied: flattened {w}x{h} -> {warped.shape[1]}x{warped.shape[0]}"
-                                    )
-                                except Exception:
-                                    pass
-                                return Image.fromarray(warped), coord_info
+                                    coord_info = {
+                                        "mode": "perspective",
+                                        "M_inv": M_inv,
+                                        "inset_x": ix,
+                                        "inset_y": iy_top,
+                                    }
+                                    try:
+                                        from core.logger import log
+                                        log.info(
+                                            f"Perspective dewarp applied: flattened {w}x{h} -> {warped.shape[1]}x{warped.shape[0]}"
+                                        )
+                                    except Exception:
+                                        pass
+                                    return Image.fromarray(warped), coord_info
 
                         # Fallback: clean bounding-box crop with 1% inward trim against dark edges
                         x, y, cw, ch = cv2.boundingRect(doc_contour)
+                        bbox_mask = np.zeros((sh, sw), dtype=bool)
+                        bbox_mask[max(0, y) : min(sh, y + ch), max(0, x) : min(sw, x + cw)] = True
                         orig_x = max(0, int(x / scale))
                         orig_y = max(0, int(y / scale))
                         orig_w = min(w - orig_x, int(cw / scale))
                         orig_h = min(h - orig_y, int(ch / scale))
-                        if orig_w > 0.3 * w and orig_h > 0.3 * h:
+                        if (
+                            orig_w > 0.45 * w
+                            and orig_h > 0.45 * h
+                            and not _quad_discards_too_much_ink(small_gray, bbox_mask)
+                        ):
                             ix = max(2, int(orig_w * 0.008))
                             iy = max(2, int(orig_h * 0.008))
                             ix_l = ix if orig_x > 2 else 0
@@ -728,33 +811,48 @@ class OCREngine:
         s_b = b_f[:, x_start:x_end]
         s_gray = gray[:, x_start:x_end]
 
-        red_px = (s_red > 10.0) & ((s_r - s_b) > 8.0) & ((s_r - s_g) > 6.0)
-        if int(np.count_nonzero(red_px)) < int(h * 0.45):
+        # Local paper-relative redness handles cool/blue phone white balance (where paper B > R!)
+        # and dim shadows where absolute R-B drops below zero even on a clear vertical red margin line.
+        local_bg_red = cv2.GaussianBlur(s_red, (31, 1), 0)
+        local_red = s_red - local_bg_red
+        red_px = (
+            ((s_red > 7.5) & ((s_r - s_b) > 6.0) & ((s_r - s_g) > 4.0))
+            | ((local_red > 4.0) & ((s_r - s_g) > 3.5) & (s_gray > 75))
+        )
+        if int(np.count_nonzero(red_px)) < int(h * 0.35):
             return None, None, 0.0
 
         red_u8 = (red_px.astype(np.uint8) * 255)
-        # Exclude wide red regions (width > 8px) such as thick red pen drawings/highlights
-        thick_red = cv2.morphologyEx(red_u8, cv2.MORPH_OPEN, np.ones((1, 9), np.uint8))
+        # Exclude wide red regions (width > 10px) such as thick red pen drawings/highlights
+        thick_red = cv2.morphologyEx(red_u8, cv2.MORPH_OPEN, np.ones((1, 11), np.uint8))
         thin_red = cv2.subtract(red_u8, thick_red)
-        if int(np.count_nonzero(thin_red.any(axis=1))) < int(h * 0.40):
+        if int(np.count_nonzero(thin_red.any(axis=1))) < int(h * 0.30):
             return None, None, 0.0
 
         # Bridge tiny vertical crossings where dark handwriting crosses the red margin line
-        thin_closed = cv2.morphologyEx(thin_red, cv2.MORPH_CLOSE, np.ones((7, 3), np.uint8))
+        thin_closed = cv2.morphologyEx(thin_red, cv2.MORPH_CLOSE, np.ones((11, 3), np.uint8))
 
-        # Require genuine vertical morphological continuity across a small slant fan (±2°)
-        seg_len = max(40, int(round(h * 0.08)))
+        # Fit straight vertical track using column-wise band peaks (robust to slight lens wobble/breaks)
+        seg_len = max(32, int(round(h * 0.045)))
         vert_runs = np.zeros_like(thin_red)
-        for ang in (-2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0):
+        for ang in (-4.0, -3.0, -2.0, -1.0, -0.5, 0.0, 0.5, 1.0, 2.0, 3.0, 4.0):
             vk = _oriented_line_kernel(seg_len, ang, vertical=True)
             vert_runs = cv2.bitwise_or(vert_runs, cv2.morphologyEx(thin_closed, cv2.MORPH_OPEN, vk))
 
         thin_dil = cv2.dilate(thin_red, np.ones((1, 3), np.uint8))
         vert_thin = cv2.bitwise_and(vert_runs, thin_dil)
-        if int(np.count_nonzero(vert_thin.any(axis=1))) < int(h * 0.45):
-            return None, None, 0.0
+        if int(np.count_nonzero(vert_thin.any(axis=1))) < int(h * 0.32):
+            # Fallback: if morphological 1px kernel broke on a slightly curved/faded line, check thin_red bands
+            # (still strictly requires >= 40% straight-line band coverage within ±8px!)
+            if int(np.count_nonzero(thin_red.any(axis=1))) < int(h * 0.48):
+                return None, None, 0.0
+            fit_mask = thin_red
+            min_cov_req = 0.40
+        else:
+            fit_mask = vert_thin
+            min_cov_req = 0.36
 
-        # Fit linear track x(y) across 12 vertical bands on the surviving thin vertical line mask
+        # Fit linear track x(y) across 12 vertical bands using per-band peak column (ignoring stray margin marks)
         n_bands = 12
         band_h = max(1, h // n_bands)
         band_ys: List[float] = []
@@ -762,38 +860,50 @@ class OCREngine:
         for b_idx in range(n_bands):
             by1 = b_idx * band_h
             by2 = h if b_idx == n_bands - 1 else (b_idx + 1) * band_h
-            sub = vert_thin[by1:by2, :]
-            row_hits = np.where(sub.any(axis=1))[0]
-            if len(row_hits) >= max(4, int((by2 - by1) * 0.15)):
-                _, xs_b = np.where(sub > 0)
-                band_ys.append(0.5 * (by1 + by2))
-                band_xs.append(float(np.median(xs_b)))
+            sub = fit_mask[by1:by2, :]
+            col_counts = np.count_nonzero(sub, axis=0)
+            if int(col_counts.max()) >= max(4, int((by2 - by1) * 0.14)):
+                peak_x = int(np.argmax(col_counts))
+                near = sub[:, max(0, peak_x - 3) : min(strip_w, peak_x + 4)]
+                _, xs_b = np.where(near > 0)
+                if xs_b.size > 0:
+                    band_ys.append(0.5 * (by1 + by2))
+                    band_xs.append(float(max(0, peak_x - 3)) + float(np.median(xs_b)))
 
-        if len(band_ys) < 3:
+        if len(band_ys) < 4:
             return None, None, 0.0
 
-        slope, intercept = np.polyfit(band_ys, band_xs, 1)
-        # Reject diagonal strokes (> ~4.5 deg slant)
-        if abs(float(slope)) > 0.08:
+        # Robust consensus line fit: drop outlier bands that don't agree with the dominant vertical slope/position
+        ys_arr = np.array(band_ys, dtype=np.float64)
+        xs_arr = np.array(band_xs, dtype=np.float64)
+        med_x = float(np.median(xs_arr))
+        inliers = np.abs(xs_arr - med_x) <= max(28.0, strip_w * 0.12)
+        if int(np.count_nonzero(inliers)) >= 4:
+            ys_arr = ys_arr[inliers]
+            xs_arr = xs_arr[inliers]
+
+        slope, intercept = np.polyfit(ys_arr, xs_arr, 1)
+        # Reject diagonal strokes (> ~5 deg slant)
+        if abs(float(slope)) > 0.09:
             return None, None, 0.0
 
         ys = np.arange(h, dtype=np.float32)
         track_local = np.clip(float(slope) * ys + float(intercept), 0.0, float(strip_w - 1))
 
-        # Verify >= 45% vertical height continuity strictly along the fitted thin vertical track
-        ys_hit, xs_hit = np.where(vert_thin > 0)
-        on_track = np.abs(xs_hit.astype(np.float32) - track_local[ys_hit]) <= 5.5
+        # Verify straight-line vertical height continuity strictly along the fitted thin vertical track
+        ys_hit, xs_hit = np.where(fit_mask > 0)
+        on_track = np.abs(xs_hit.astype(np.float32) - track_local[ys_hit]) <= 8.0
         covered_rows = int(np.unique(ys_hit[on_track]).size)
         coverage = covered_rows / float(h)
-        if coverage < 0.45:
+        if coverage < min_cov_req:
             return None, None, coverage
 
-        # Build surgical thin-line mask: ONLY pixels within ±4.5px of track_local AND in thin_red (dilated ±1px)
+        # Build surgical thin-line mask: ONLY pixels within ±5.5px of track_local AND in thin_red (dilated ±1px)
         # This guarantees nearby red pen handwriting is never erased!
         col_grid = np.arange(strip_w, dtype=np.float32)[None, :]
-        near_track = np.abs(col_grid - track_local[:, None]) <= 4.5
+        near_track = np.abs(col_grid - track_local[:, None]) <= 5.5
         # Protect dark blue/black handwriting ink crossing the line (low redness), while erasing dark-red in shadows
-        dark_ink = (s_gray < 115) & (s_red < 15.0)
+        dark_ink = (s_gray < 120) & (local_red < 8.0) & (s_red < 15.0)
         erase_mask = near_track & (thin_dil > 0) & (~dark_ink)
 
         if np.any(erase_mask):
@@ -965,6 +1075,49 @@ class OCREngine:
                             else paper_rgb
                         )
                         chunk_rgb[erase_blue] = local_fill
+
+            # 4. Gently suppress long, thin, pale-blue horizontal ruled lines across the writing area
+            #    while protecting dark/curved blue pen handwriting (gray >= 132 & rule length >= 10% width).
+            if w >= 300 and h >= 300:
+                hsv_full = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+                hf, sf, vf = cv2.split(hsv_full)
+                pale_blue = (
+                    (hf >= 85)
+                    & (hf <= 138)
+                    & (sf >= 12)
+                    & (sf <= 145)
+                    & (vf >= 140)
+                    & (blue_excess >= 4.0)
+                    & (gray >= 132)
+                )
+                if np.any(pale_blue):
+                    pb_u8 = pale_blue.astype(np.uint8) * 255
+                    rule_len = max(40, int(round(w * 0.10)))
+                    horiz_pb = np.zeros_like(pb_u8)
+                    for ang in (-2.5, -1.5, -0.75, 0.0, 0.75, 1.5, 2.5):
+                        hk = _oriented_line_kernel(rule_len, ang, vertical=False)
+                        horiz_pb = cv2.bitwise_or(horiz_pb, cv2.morphologyEx(pb_u8, cv2.MORPH_OPEN, hk))
+                    thick_k = max(4, int(round(h * 0.006)))
+                    thick_pb = cv2.morphologyEx(horiz_pb, cv2.MORPH_OPEN, np.ones((thick_k, 1), np.uint8))
+                    thin_pb = cv2.subtract(horiz_pb, thick_pb)
+                    erase_pb = (thin_pb > 0) & pale_blue
+                    if np.any(erase_pb):
+                        # Blend line pixels gently toward local paper tone in horizontal strips
+                        band_h = 128
+                        for by1 in range(0, h, band_h):
+                            by2 = min(h, by1 + band_h)
+                            sub_erase = erase_pb[by1:by2, :]
+                            if not np.any(sub_erase):
+                                continue
+                            sub_rgb = rgb[by1:by2, :]
+                            sub_gray = gray[by1:by2, :]
+                            clean_px = sub_rgb[(~sub_erase) & (sub_gray >= 145)]
+                            fill = (
+                                np.percentile(clean_px, 65, axis=0).astype(np.uint8)
+                                if len(clean_px) >= 120
+                                else paper_rgb
+                            )
+                            sub_rgb[sub_erase] = fill
 
             if holes_removed > 0 or red_margin_x is not None:
                 try:
@@ -1165,8 +1318,22 @@ class OCREngine:
             if not crops:
                 return img, False, seg
 
-            mid = len(crops) // 2
-            sample = crops[max(0, mid - 1) : min(len(crops), mid + 1)]
+            # Sample up to 4 widest non-junk lines from the central region so narrow fragments never trigger bogus 180° flips
+            iw = max(1, img.size[0])
+            boxes = seg[1] if len(seg) > 1 else []
+            scored_indices = list(range(len(crops)))
+            if len(boxes) == len(crops):
+                mid_y = img.size[1] * 0.5
+                wide_indices = [
+                    i for i, b in enumerate(boxes)
+                    if b.w >= iw * 0.20 and b.h >= 12
+                ]
+                pool = wide_indices if wide_indices else scored_indices
+                pool.sort(key=lambda i: (abs((boxes[i].y + boxes[i].h * 0.5) - mid_y), -boxes[i].w))
+                sample = [crops[i] for i in pool[:4]]
+            else:
+                mid = len(crops) // 2
+                sample = crops[max(0, mid - 2) : min(len(crops), mid + 2)]
             if not sample:
                 return img, False, seg
 
@@ -1177,7 +1344,8 @@ class OCREngine:
             sample_flipped = [c.rotate(180) for c in sample]
             avg_flip = self._score_orientation_crops(sample_flipped, mode)
 
-            if avg_flip > avg_up + 0.09:
+            # Require a meaningful minimum confidence bar before flipping so noisy low-confidence crops never invert upright pages
+            if avg_flip >= 0.45 and avg_flip > avg_up + 0.12:
                 try:
                     from core.logger import log
                     log.info(
@@ -1533,7 +1701,7 @@ class OCREngine:
             if cached_seg is not None and not flipped_180:
                 crops, boxes, angle = cached_seg
             else:
-                crops, boxes, angle = segment_page(img)
+                crops, boxes, angle = segment_page(img, rtl=(active_lang != "en"))
 
             if not crops:
                 line_records = []

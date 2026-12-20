@@ -325,9 +325,11 @@ class HebrewTextEditor(QWidget):
                 menu.addAction(act_teach)
         menu.exec(self.text_edit.mapToGlobal(pos))
 
-    def set_text_direction(self, ltr: bool):
-        """Switches editor & Find/Replace text direction between LTR (English) and RTL (Hebrew/Mixed)."""
+    def set_text_direction(self, ltr: bool, hide_hebrew_abbr: Optional[bool] = None):
+        """Switches editor & Find/Replace text direction between LTR (English) and RTL (Hebrew/Mixed).
+        Pass `hide_hebrew_abbr=False` on English-primary bilingual pages to keep Torah chips visible."""
         self._is_ltr = bool(ltr)
+        hide_abbr = self._is_ltr if hide_hebrew_abbr is None else bool(hide_hebrew_abbr)
         direction = Qt.LayoutDirection.LeftToRight if self._is_ltr else Qt.LayoutDirection.RightToLeft
         align = Qt.AlignmentFlag.AlignLeft if self._is_ltr else Qt.AlignmentFlag.AlignRight
 
@@ -340,9 +342,9 @@ class HebrewTextEditor(QWidget):
         opt.setAlignment(align)
         self.text_edit.document().setDefaultTextOption(opt)
 
-        # Hide Hebrew-only Torah abbreviation buttons when editing in English-only (LTR) mode
+        # Hide Hebrew-only Torah abbreviation buttons only in English-only mode (not mixed LTR notes)
         for w in getattr(self, "_hebrew_abbr_widgets", ()):
-            w.setVisible(not self._is_ltr)
+            w.setVisible(not hide_abbr)
 
     def retranslate_ui(self):
         self.lbl_quick.setText(t("editor_quick_abbr"))
