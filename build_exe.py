@@ -278,6 +278,7 @@ def build(force_rebuild: bool = False):
             "--hidden-import", "core.local_vlm",
             "--hidden-import", "core.bilingual_ocr",
             "--hidden-import", "core.printed_ocr",
+            "--hidden-import", "core.digital_pdf",
             "--hidden-import", "core.exporters",
             "--hidden-import", "core.page_sorter",
             "--hidden-import", "core.dataset_exporter",

@@ -38,12 +38,13 @@ from core.bilingual_ocr import (
     get_english_model_variant,
     normalize_language_mode,
 )
+from core.digital_pdf import extract_digital_pdf_page
 from core.docx_exporter import export_notes_to_docx
-from core.exporters import export_notes_to_html, export_notes_to_markdown, find_libreoffice_soffice
-from core.image_loader import is_heif_supported
+from core.exporters import export_notes_to_html, export_notes_to_markdown, export_notes_to_pdf, find_libreoffice_soffice
+from core.image_loader import is_heif_supported, open_image_safe
 from core.logger import log
 from core.ocr_engine import HANDWRITING_PRESETS, OCREngine, to_rgb_white_bg
-from core.printed_ocr import printed_model_exists
+from core.printed_ocr import printed_model_exists, sefer_model_exists
 from core.resources import get_app_version
 from web.rules import (
     MAX_USER_RULES_JSON_CHARS,
@@ -92,7 +93,7 @@ MAX_EXTRACT_TEXT_CHARS = 250_000
 MAX_EXPORT_PAGES = 100
 UPLOAD_CHUNK_BYTES = 1024 * 1024  # 1 MB streaming read chunks
 
-ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
+ALLOWED_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".heif"}
 ALLOWED_UPLOAD_EXTS = ALLOWED_IMAGE_EXTS | {".pdf"}
 ALLOWED_EXPORT_FONTS = frozenset(
     {
@@ -357,6 +358,9 @@ def _prepare_pages_from_uploads(
     split_spread: bool,
     auto_orient: bool,
     meta_out: Optional[List[Dict[str, Any]]] = None,
+    prefer_digital_pdf: bool = False,
+    stateless_le: Any = None,
+    active_lang: str = "he+en",
 ) -> List[Tuple[str, Image.Image]]:
     """Decode uploaded images/PDFs, enforce pixel/page caps, rotate, optionally split spreads, and orient."""
     pages: List[Tuple[str, Image.Image]] = []
@@ -368,6 +372,7 @@ def _prepare_pages_from_uploads(
         is_pdf: bool,
         base_rot_deg: int,
         is_spread_split: bool,
+        digital_result: Optional[Dict[str, Any]] = None,
     ) -> None:
         if len(pages) >= MAX_TOTAL_PAGES:
             raise HTTPException(
@@ -376,7 +381,7 @@ def _prepare_pages_from_uploads(
             )
         img_out = _downscale_if_oversized(pil_img)
         rotated_90 = False
-        if auto_orient:
+        if auto_orient and digital_result is None:
             img_out, rotated_90 = engine.auto_orient_if_sideways(img_out)
         pages.append((title, img_out))
         if meta_out is not None:
@@ -386,6 +391,7 @@ def _prepare_pages_from_uploads(
                     "source_is_pdf": is_pdf,
                     "source_rotation": (int(base_rot_deg) + (90 if rotated_90 else 0)) % 360,
                     "is_spread_split": is_spread_split,
+                    "digital_result": digital_result,
                 }
             )
 
@@ -439,6 +445,15 @@ def _prepare_pages_from_uploads(
                         base_title = f"Page {len(pages) + 1}" if is_generic_stem else f"{stem} (Page {p_idx + 1})"
                     else:
                         base_title = stem
+                    digital_res = None
+                    if prefer_digital_pdf and (rot_deg % 360 == 0) and not split_spread:
+                        digital_res = extract_digital_pdf_page(
+                            page_obj,
+                            render_scale=render_scale,
+                            img_size=img.size,
+                            learning_engine=stateless_le,
+                            language_mode=active_lang,
+                        )
                     if split_spread:
                         spread = engine.detect_and_split_two_page_spread(img, force=False)
                         if spread is not None:
@@ -446,7 +461,7 @@ def _prepare_pages_from_uploads(
                             _enqueue_oriented(f"{base_title} (Right)", right_pg, upload_idx, True, rot_deg, True)
                             _enqueue_oriented(f"{base_title} (Left)", left_pg, upload_idx, True, rot_deg, True)
                             continue
-                    _enqueue_oriented(base_title, img, upload_idx, True, rot_deg, False)
+                    _enqueue_oriented(base_title, img, upload_idx, True, rot_deg, False, digital_result=digital_res)
             except HTTPException:
                 raise
             except Exception:
@@ -459,18 +474,28 @@ def _prepare_pages_from_uploads(
                 pdf_doc.close()
         else:
             try:
-                with Image.open(io.BytesIO(raw)) as opened:
-                    w, h = opened.size
-                    if w <= 0 or h <= 0:
-                        raise ValueError("Invalid image dimensions")
-                    if (w * h) > MAX_DECODE_PIXELS:
-                        raise HTTPException(
-                            status_code=400,
-                            detail=f"Image '{safe_name}' resolution is too large to process safely.",
-                        )
-                    img = to_rgb_white_bg(ImageOps.exif_transpose(opened))
+                if ext in (".heic", ".heif"):
+                    img = to_rgb_white_bg(open_image_safe(raw, filename=safe_name))
+                else:
+                    with Image.open(io.BytesIO(raw)) as opened:
+                        w, h = opened.size
+                        if w <= 0 or h <= 0:
+                            raise ValueError("Invalid image dimensions")
+                        if (w * h) > MAX_DECODE_PIXELS:
+                            raise HTTPException(
+                                status_code=400,
+                                detail=f"Image '{safe_name}' resolution is too large to process safely.",
+                            )
+                        img = to_rgb_white_bg(ImageOps.exif_transpose(opened))
+                if (img.size[0] * img.size[1]) > MAX_DECODE_PIXELS:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Image '{safe_name}' resolution is too large to process safely.",
+                    )
             except HTTPException:
                 raise
+            except RuntimeError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
             except Image.DecompressionBombError:
                 log.warning("Rejected decompression-bomb image '%s'", safe_name)
                 raise HTTPException(
@@ -481,7 +506,7 @@ def _prepare_pages_from_uploads(
                 log.exception("Failed to read uploaded image '%s'", safe_name)
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Could not read image '{safe_name}'. Please upload a valid JPG, PNG, WebP, BMP, or TIFF file.",
+                    detail=f"Could not read image '{safe_name}'. Please upload a valid JPG, PNG, WebP, HEIC, BMP, or TIFF file.",
                 )
 
             img = _downscale_if_oversized(img)
@@ -664,6 +689,7 @@ async def health() -> JSONResponse:
             "english_model_variant": en_status.get("active_variant"),
             "english_installed_variants": en_status.get("installed_variants", []),
             "printed_model_available": printed_model_exists(),
+            "sefer_model_available": sefer_model_exists(),
             "heif_supported": is_heif_supported(),
             "pdf_export_available": find_libreoffice_soffice() is not None,
         }
@@ -684,13 +710,14 @@ def _scan_region_sync(payload: ScanRegionRequest) -> Dict[str, Any]:
     engine = _get_ocr_engine()
 
     preset_key = str(payload.handwriting_preset or "auto").strip().lower()
-    is_printed_mode = (
-        HANDWRITING_PRESETS.get(preset_key, {}).get("doc_mode") == "printed"
-        and printed_model_exists()
-    )
+    preset_doc_mode = HANDWRITING_PRESETS.get(preset_key, {}).get("doc_mode")
+    is_sefer_mode = (preset_doc_mode == "sefer") and sefer_model_exists()
+    is_printed_mode = (preset_doc_mode == "printed") and printed_model_exists()
 
     with _ocr_run_lock:
-        if is_printed_mode:
+        if is_sefer_mode:
+            engine.load_sefer_model()
+        elif is_printed_mode:
             engine.load_printed_model()
         else:
             if active_lang in ("he", "he+en"):
@@ -907,6 +934,56 @@ async def api_export_html(payload: ExportDocxRequest) -> StreamingResponse:
     )
 
 
+@app.post("/api/ocr/export-pdf")
+async def api_export_pdf(payload: ExportDocxRequest) -> StreamingResponse:
+    safe_font = payload.font_name if payload.font_name in ALLOWED_EXPORT_FONTS else "David"
+    safe_en_font = (
+        payload.english_font_name
+        if payload.english_font_name and payload.english_font_name in ALLOWED_EXPORT_FONTS
+        else None
+    )
+    pages_dicts = [p.model_dump() for p in payload.pages]
+    if find_libreoffice_soffice() is None:
+        raise HTTPException(
+            status_code=503,
+            detail="PDF export requires LibreOffice on this server. Export Word (.docx) or HTML (.html) and use Save as PDF.",
+        )
+
+    def _build_pdf() -> bytes:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_p = Path(tmpdir) / "OhrHaKsav_Notes.pdf"
+            export_notes_to_pdf(
+                pages=pages_dicts,
+                output_path=str(out_p),
+                document_title=payload.document_title,
+                document_subtitle=payload.document_subtitle,
+                author_name=payload.author_name,
+                font_name=safe_font,
+                english_font_name=safe_en_font,
+                layout_mode=payload.layout_mode,
+                include_page_headers=payload.include_page_headers,
+                base_direction=payload.base_direction,
+                smart_structure=payload.smart_structure,
+            )
+            return out_p.read_bytes()
+
+    try:
+        pdf_bytes = await asyncio.to_thread(_build_pdf)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception:
+        log.exception("Failed to export PDF document")
+        raise HTTPException(status_code=500, detail="Failed to generate PDF document. Please try again.")
+
+    ascii_clean = re.sub(r"[^A-Za-z0-9._-]+", "_", payload.document_title).strip("_") or "OhrHaKsav_Notes"
+    utf8_title = (payload.document_title.strip() or "OhrHaKsav_Notes").replace('"', "").replace("\r", "").replace("\n", "")
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{ascii_clean}.pdf"; filename*=UTF-8\'\'{quote(utf8_title + ".pdf")}'},
+    )
+
+
 @app.post("/api/ocr/scan-stream")
 async def scan_stream(
     request: Request,
@@ -920,6 +997,7 @@ async def scan_stream(
     split_spread: bool = Form(False),
     auto_orient: bool = Form(True),
     auto_crop_desk: bool = Form(True),
+    prefer_digital_pdf: bool = Form(False),
     ocr_language: str = Form("he+en"),
     user_rules: str = Form("[]"),
 ) -> StreamingResponse:
@@ -967,7 +1045,7 @@ async def scan_stream(
             if ext not in ALLOWED_UPLOAD_EXTS:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Unsupported file '{fname}'. Upload JPG, PNG, WebP, BMP, TIFF, or PDF.",
+                    detail=f"Unsupported file '{fname}'. Upload JPG, PNG, WebP, HEIC, BMP, TIFF, or PDF.",
                 )
 
             chunks: List[bytes] = []
@@ -1012,6 +1090,9 @@ async def scan_stream(
             split_spread,
             auto_orient,
             prepared_meta,
+            bool(prefer_digital_pdf),
+            stateless_le,
+            normalize_language_mode(ocr_language),
         )
         if not prepared_pages:
             raise HTTPException(status_code=400, detail="No pages found in uploaded files")
@@ -1034,18 +1115,28 @@ async def scan_stream(
                     total_pages = len(prepared_pages)
                     active_lang = normalize_language_mode(ocr_language)
                     preset_key = str(handwriting_preset or "auto").strip().lower()
-                    is_printed_mode = (
-                        HANDWRITING_PRESETS.get(preset_key, {}).get("doc_mode") == "printed"
-                        and printed_model_exists()
+                    preset_doc_mode = HANDWRITING_PRESETS.get(preset_key, {}).get("doc_mode")
+                    is_sefer_mode = (preset_doc_mode == "sefer") and sefer_model_exists()
+                    is_printed_mode = (preset_doc_mode == "printed") and printed_model_exists()
+                    all_digital = bool(prepared_meta) and all(
+                        m.get("digital_result") is not None for m in prepared_meta
                     )
                     stage_msg = (
-                        "Loading offline typed/printed Hebrew & English OCR engine..."
-                        if is_printed_mode
-                        else {
-                            "he": "Loading Hebrew handwriting recognition model...",
-                            "he+en": "Loading automatic Hebrew & English OCR engine...",
-                            "en": "Loading offline English OCR model...",
-                        }.get(active_lang, "Loading OCR model...")
+                        "Extracting embedded Unicode text from digital PDF..."
+                        if all_digital
+                        else (
+                            "Loading offline Sefer / Rashi / Niqqud OCR engine..."
+                            if is_sefer_mode
+                            else (
+                                "Loading offline typed/printed Hebrew & English OCR engine..."
+                                if is_printed_mode
+                                else {
+                                    "he": "Loading Hebrew handwriting recognition model...",
+                                    "he+en": "Loading automatic Hebrew & English OCR engine...",
+                                    "en": "Loading offline English OCR model...",
+                                }.get(active_lang, "Loading OCR model...")
+                            )
+                        )
                     )
                     emit(
                         {
@@ -1063,13 +1154,16 @@ async def scan_stream(
                     with _ocr_run_lock:
                         if cancel_event.is_set():
                             return
-                        if is_printed_mode:
-                            engine.load_printed_model()
-                        else:
-                            if active_lang in ("he", "he+en"):
-                                engine.load_model()
-                            if active_lang == "en":
-                                engine.load_english_model()
+                        if not all_digital:
+                            if is_sefer_mode:
+                                engine.load_sefer_model()
+                            elif is_printed_mode:
+                                engine.load_printed_model()
+                            else:
+                                if active_lang in ("he", "he+en"):
+                                    engine.load_model()
+                                if active_lang == "en":
+                                    engine.load_english_model()
                         if hasattr(engine, "set_language_mode"):
                             engine.set_language_mode(active_lang)
                         engine.clean_looseleaf = bool(clean_looseleaf)
@@ -1100,21 +1194,27 @@ async def scan_stream(
                                     }
                                 )
 
-                            on_page_progress(0, 100, "Preparing page...")
-                            rec_kwargs = _build_recognize_kwargs(
-                                engine=engine,
-                                stateless_le=stateless_le,
-                                progress_callback=on_page_progress,
-                                active_lang=active_lang,
-                                clean_looseleaf=clean_looseleaf,
-                                clean_shadows=clean_shadows,
-                                high_accuracy=high_accuracy,
-                                cancel_event=cancel_event,
-                                auto_crop_desk=auto_crop_desk,
-                                clean_bleedthrough=clean_bleedthrough,
-                                handwriting_preset=handwriting_preset,
-                            )
-                            result = engine.recognize_page(pil_img, **rec_kwargs)
+                            page_meta_early = prepared_meta[page_idx] if page_idx < len(prepared_meta) else {}
+                            digital_res = page_meta_early.get("digital_result")
+                            if digital_res is not None:
+                                on_page_progress(100, 100, "Extracted digital PDF text!")
+                                result = digital_res
+                            else:
+                                on_page_progress(0, 100, "Preparing page...")
+                                rec_kwargs = _build_recognize_kwargs(
+                                    engine=engine,
+                                    stateless_le=stateless_le,
+                                    progress_callback=on_page_progress,
+                                    active_lang=active_lang,
+                                    clean_looseleaf=clean_looseleaf,
+                                    clean_shadows=clean_shadows,
+                                    high_accuracy=high_accuracy,
+                                    cancel_event=cancel_event,
+                                    auto_crop_desk=auto_crop_desk,
+                                    clean_bleedthrough=clean_bleedthrough,
+                                    handwriting_preset=handwriting_preset,
+                                )
+                                result = engine.recognize_page(pil_img, **rec_kwargs)
                             if cancel_event.is_set() or not isinstance(result, dict):
                                 break
 

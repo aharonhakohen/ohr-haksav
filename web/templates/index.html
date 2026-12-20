@@ -118,8 +118,8 @@
               </svg>
             </div>
             <p class="dropzone-main" data-i18n-html="drop_main"><strong>Drop notebook photos or PDFs here</strong> or click to browse</p>
-            <p class="dropzone-hint" data-i18n-html="drop_hint">Supports JPG, PNG, WebP, BMP, TIFF, and PDF (max 25 MB per file, 80 MB total)</p>
-            <input id="fileInput" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.pdf" hidden>
+            <p class="dropzone-hint" data-i18n-html="drop_hint">Supports JPG, PNG, WebP, HEIC, BMP, TIFF, and PDF (max 25 MB per file, 80 MB total)</p>
+            <input id="fileInput" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.heic,.heif,.bmp,.tif,.tiff,.pdf" hidden>
           </div>
 
           <div class="camera-card">
@@ -159,6 +159,7 @@
               <option value="typed_print">🖨 Typed / Printed (Hebrew &amp; English)</option>
               <option value="typed_he">🖨 Typed / Printed Hebrew</option>
               <option value="typed_en">🖨 Typed / Printed English</option>
+              <option value="sefer_rashi_niqqud">📜 Sefer / Rashi / Niqqud</option>
               <option value="he_cursive">Hebrew Cursive</option>
               <option value="he_block">Hebrew Block</option>
               <option value="en_print">English Block Print</option>
@@ -173,6 +174,10 @@
           <label class="opt-check" title="Splits open two-page notebook photos in Hebrew Right-to-Left order">
             <input type="checkbox" id="optSpread">
             <span data-i18n="opt_spread">Split Two-Page Spread</span>
+          </label>
+          <label class="opt-check" title="Reads embedded Unicode text directly from Word/Google Docs PDFs (falls back automatically to OCR on scanned PDFs)">
+            <input type="checkbox" id="optDigitalPdf">
+            <span data-i18n="opt_digital_pdf">Fast-Extract Digital PDF Text</span>
           </label>
           <label class="opt-check" title="Uses beam search (beam=10) for higher accuracy; takes longer per page">
             <input type="checkbox" id="optBeam">
@@ -505,6 +510,7 @@
         <button type="button" id="cancelExportBtn" class="btn btn-ghost" data-i18n="cancel_btn">Cancel</button>
         <button type="button" id="exportMdBtn" class="btn btn-ghost btn-sm" title="Download clean UTF-8 Markdown">Markdown (.md)</button>
         <button type="button" id="exportHtmlBtn" class="btn btn-ghost btn-sm" title="Download BiDi HTML for Google Docs or printing to PDF">HTML / Docs</button>
+        <button type="button" id="exportPdfBtn" class="btn btn-ghost btn-sm" title="Download print-ready PDF">PDF (.pdf)</button>
         <button type="button" id="confirmExportBtn" class="btn btn-success" data-i18n-html="download_docx_btn">Download <bdi dir="ltr">.docx</bdi></button>
       </div>
     </div>

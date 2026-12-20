@@ -5,6 +5,7 @@ Helper script to download Ohr HaKsav offline neural OCR model weights:
   - TrOCR-small-handwritten (Fast English handwritten & printed) -> model_assets/trocr-small-handwritten/
   - TrOCR-base-handwritten (Optional Enhanced English accuracy) -> model_assets/trocr-base-handwritten/
   - HeOCR heocr-reader-modern (Typed / printed Hebrew & English, Apache-2.0) -> model_assets/heocr-reader-modern/
+  - HeOCR heocr-reader-print v1.1 (Rashi, older sefarim & niqqud, Apache-2.0) -> model_assets/heocr-reader-print/
 """
 
 import argparse
@@ -26,6 +27,11 @@ TARGET_PATH = os.path.join(BASE_DIR, "model_assets", "mishkefet-v1.pt")
 ENGLISH_TARGET_DIR = os.path.join(BASE_DIR, "model_assets", "trocr-small-handwritten")
 ENGLISH_BASE_TARGET_DIR = os.path.join(BASE_DIR, "model_assets", "trocr-base-handwritten")
 PRINTED_TARGET_DIR = os.path.join(BASE_DIR, "model_assets", "heocr-reader-modern")
+SEFER_MODEL_BASE_URL = "https://huggingface.co/HeOCR/heocr-reader-print/resolve/main"
+SEFER_MODEL_FILENAME = "heocr-reader-print-v1.1.onnx"
+SEFER_MODEL_SHA256 = "5575f751902fc9095c83d5ea8aaff2692ae770585e180a789f901690e8b9796d"
+SEFER_EXTRA_FILES = ("LICENSE", "NOTICE", "CREDITS.heocr_lines_print.txt")
+SEFER_TARGET_DIR = os.path.join(BASE_DIR, "model_assets", "heocr-reader-print")
 
 
 def reporthook(count, block_size, total_size):
@@ -174,6 +180,48 @@ def ensure_printed_model():
         return False
 
 
+def ensure_sefer_model():
+    model_path = os.path.join(SEFER_TARGET_DIR, SEFER_MODEL_FILENAME)
+    if os.path.isfile(model_path) and os.path.getsize(model_path) > 10 * 1024 * 1024:
+        if _sha256_file(model_path) == SEFER_MODEL_SHA256:
+            print(f"Offline Sefer / Rashi / Niqqud OCR model already present at {model_path}")
+            return True
+
+    print(f"Downloading offline Sefer / Rashi / Niqqud OCR model ({SEFER_MODEL_FILENAME}, ~16.6 MB, Apache-2.0)...")
+    print(f"Target: {SEFER_TARGET_DIR}")
+    os.makedirs(SEFER_TARGET_DIR, exist_ok=True)
+    tmp_path = model_path + ".tmp"
+    try:
+        urllib.request.urlretrieve(f"{SEFER_MODEL_BASE_URL}/{SEFER_MODEL_FILENAME}", tmp_path)
+        actual_sha = _sha256_file(tmp_path)
+        if actual_sha != SEFER_MODEL_SHA256:
+            raise ValueError(
+                f"SHA-256 mismatch for {SEFER_MODEL_FILENAME}: expected {SEFER_MODEL_SHA256}, got {actual_sha}"
+            )
+        os.replace(tmp_path, model_path)
+        for extra in SEFER_EXTRA_FILES:
+            extra_dest = os.path.join(SEFER_TARGET_DIR, extra)
+            if not os.path.isfile(extra_dest):
+                extra_tmp = extra_dest + ".tmp"
+                try:
+                    urllib.request.urlretrieve(f"{SEFER_MODEL_BASE_URL}/{extra}", extra_tmp)
+                    os.replace(extra_tmp, extra_dest)
+                except Exception as exc:
+                    print(f"Notice: could not download {extra}: {exc}")
+                    if os.path.exists(extra_tmp):
+                        os.remove(extra_tmp)
+        print("Offline Sefer / Rashi / Niqqud OCR model saved & verified successfully!")
+        return True
+    except Exception as e:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        print(f"Failed to download sefer/Rashi/niqqud OCR model: {e}")
+        return False
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Download Ohr HaKsav offline OCR models.")
     parser.add_argument("--english", action="store_true", help="Also download the fast English TrOCR-small model.")
@@ -198,10 +246,20 @@ if __name__ == "__main__":
         action="store_true",
         help="Download only the typed/printed Hebrew & English HeOCR modern ONNX model.",
     )
+    parser.add_argument(
+        "--sefer",
+        action="store_true",
+        help="Also download the Sefer / Rashi / Niqqud HeOCR print v1.1 ONNX model (~16.6 MB, Apache-2.0).",
+    )
+    parser.add_argument(
+        "--sefer-only",
+        action="store_true",
+        help="Download only the Sefer / Rashi / Niqqud HeOCR print v1.1 ONNX model.",
+    )
     args = parser.parse_args()
 
     ok = True
-    if not args.english_only and not args.english_base_only and not args.printed_only:
+    if not args.english_only and not args.english_base_only and not args.printed_only and not args.sefer_only:
         ok = ensure_model() and ok
     if args.english or args.english_only:
         ok = ensure_english_model() and ok
@@ -209,4 +267,6 @@ if __name__ == "__main__":
         ok = ensure_english_base_model() and ok
     if args.printed or args.printed_only:
         ok = ensure_printed_model() and ok
+    if args.sefer or args.sefer_only:
+        ok = ensure_sefer_model() and ok
     sys.exit(0 if ok else 1)

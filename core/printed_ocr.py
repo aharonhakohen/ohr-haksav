@@ -18,6 +18,7 @@ import os
 import re
 import sys
 import threading
+import unicodedata
 from typing import Any, Callable, List, Optional, Tuple
 
 import cv2
@@ -29,6 +30,12 @@ PRINTED_MODEL_DIRNAME = "heocr-reader-modern"
 PRINTED_MODEL_FILENAME = "heocr_lines_modern.onnx"
 PRINTED_MODEL_SHA256 = "e541e4b3c271e75876200eba6d406a6c955f9ed9206d99d72632ad549f9ebd18"
 PRINTED_MIN_CONFIDENCE = 0.90
+
+SEFER_MODEL_REPO_ID = "HeOCR/heocr-reader-print"
+SEFER_MODEL_DIRNAME = "heocr-reader-print"
+SEFER_MODEL_FILENAME = "heocr-reader-print-v1.1.onnx"
+SEFER_MODEL_SHA256 = "5575f751902fc9095c83d5ea8aaff2692ae770585e180a789f901690e8b9796d"
+SEFER_MIN_CONFIDENCE = 0.80
 
 _HEBREW_CHAR_RE = re.compile(r"[\u0590-\u05FF]")
 _LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
@@ -81,6 +88,58 @@ def resolve_printed_model_path(base_model_dir: Optional[str] = None) -> str:
 def printed_model_exists(base_model_dir: Optional[str] = None) -> bool:
     """Returns True if the local offline printed Hebrew/English ONNX model is present."""
     return os.path.isfile(resolve_printed_model_path(base_model_dir=base_model_dir))
+
+
+def resolve_sefer_model_path(base_model_dir: Optional[str] = None) -> str:
+    """Finds the local offline `heocr-reader-print-v1.1.onnx` model (Rashi, old print & niqqud)."""
+    env_file = os.environ.get("OHR_HAKSAV_SEFER_MODEL_PATH", "").strip()
+    if env_file and os.path.isfile(env_file):
+        return env_file
+
+    candidates: List[str] = []
+    if base_model_dir:
+        candidates.append(os.path.join(base_model_dir, SEFER_MODEL_DIRNAME, SEFER_MODEL_FILENAME))
+        candidates.append(os.path.join(base_model_dir, SEFER_MODEL_FILENAME))
+
+    env_dir = os.environ.get("OHR_HAKSAV_MODEL_DIR", "").strip()
+    if env_dir:
+        candidates.append(os.path.join(env_dir, SEFER_MODEL_DIRNAME, SEFER_MODEL_FILENAME))
+        candidates.append(os.path.join(env_dir, SEFER_MODEL_FILENAME))
+
+    if getattr(sys, "frozen", False):
+        root_dir = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+    else:
+        root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+    candidates.append(os.path.join(root_dir, "model_assets", SEFER_MODEL_DIRNAME, SEFER_MODEL_FILENAME))
+    candidates.append(os.path.join(root_dir, "models", SEFER_MODEL_DIRNAME, SEFER_MODEL_FILENAME))
+
+    for cand in candidates:
+        if os.path.isfile(cand):
+            return cand
+    return candidates[0] if candidates else os.path.join(root_dir, "model_assets", SEFER_MODEL_DIRNAME, SEFER_MODEL_FILENAME)
+
+
+def sefer_model_exists(base_model_dir: Optional[str] = None) -> bool:
+    """Returns True if the local offline Rashi / sefer / niqqud ONNX model is present."""
+    return os.path.isfile(resolve_sefer_model_path(base_model_dir=base_model_dir))
+
+
+def _reverse_preserving_combining(text: str) -> str:
+    """Reverses a string while keeping combining marks (e.g. Hebrew niqqud/dagesh/shin-dot)
+    attached immediately *after* their base character."""
+    if not text:
+        return text
+    if not any(unicodedata.combining(ch) for ch in text):
+        return text[::-1]
+    clusters: List[str] = []
+    for ch in text:
+        if unicodedata.combining(ch) and clusters:
+            clusters[-1] += ch
+        else:
+            clusters.append(ch)
+    clusters.reverse()
+    return "".join(clusters)
 
 
 def _repair_mixed_script_homoglyphs(text: str) -> str:
@@ -148,11 +207,11 @@ def _reverse_hebrew_spans_in_ltr(text: str) -> str:
                 preceded_by_boundary = (start - 1 == 0) or text[start - 2] in " \t([{-–—,"
                 if preceded_by_boundary:
                     parts.append(text[pos : start - 1])
-                    parts.append((text[start - 1] + span)[::-1])
+                    parts.append(_reverse_preserving_combining(text[start - 1] + span))
                     pos = end
                     continue
         parts.append(text[pos:start])
-        parts.append(span[::-1])
+        parts.append(_reverse_preserving_combining(span))
         pos = end
     parts.append(text[pos:])
     return "".join(parts)
@@ -166,8 +225,8 @@ def visual_to_logical_bidi(visual_text: str, base_dir: str = "auto") -> str:
 
     is_rtl = _detect_visual_base_is_rtl(cleaned, base_dir=base_dir)
     if is_rtl:
-        # 1. Reverse whole line and mirror asymmetric brackets for RTL base order
-        rev = cleaned[::-1].translate(_MIRROR_TABLE)
+        # 1. Reverse whole line (preserving combining niqqud clusters!) and mirror brackets for RTL base order
+        rev = _reverse_preserving_combining(cleaned).translate(_MIRROR_TABLE)
         # 2. Restore embedded LTR (English / numeric / date / citation) runs forward
         if re.search(r"[A-Za-z0-9]", rev):
             rev = _EMBEDDED_LTR_RE.sub(_reverse_ltr_embedded_run, rev)

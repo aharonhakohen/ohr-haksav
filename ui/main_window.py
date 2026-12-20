@@ -119,6 +119,9 @@ class OCRWorker(QThread):
         rotation: int = 0,
         page_idx: int = 0,
         cancel_event: Optional[threading.Event] = None,
+        pdf_source_path: str = "",
+        pdf_page_index: int = -1,
+        pdf_render_scale: float = 1.0,
     ):
         super().__init__()
         self.ocr_engine = ocr_engine
@@ -127,6 +130,9 @@ class OCRWorker(QThread):
         self.rotation = rotation
         self.page_idx = page_idx
         self.cancel_event = cancel_event or threading.Event()
+        self.pdf_source_path = pdf_source_path
+        self.pdf_page_index = pdf_page_index
+        self.pdf_render_scale = pdf_render_scale
 
     def run(self):
         try:
@@ -147,18 +153,41 @@ class OCRWorker(QThread):
                 if not self.cancel_event.is_set():
                     self.progress.emit(cur, tot, msg)
 
-            kwargs: Dict[str, Any] = {
-                "learning_engine": self.learning_engine,
-                "progress_callback": progress_callback,
-            }
-            try:
-                sig = inspect.signature(self.ocr_engine.recognize_page)
-                if "cancel_event" in sig.parameters:
-                    kwargs["cancel_event"] = self.cancel_event
-            except Exception:
-                pass
+            raw_result = None
+            if (
+                getattr(self.ocr_engine, "prefer_digital_pdf", False)
+                and self.pdf_source_path
+                and self.pdf_page_index >= 0
+                and (self.rotation % 360 == 0)
+                and os.path.isfile(self.pdf_source_path)
+            ):
+                from core.digital_pdf import extract_digital_pdf_from_file
 
-            raw_result = self.ocr_engine.recognize_page(pil_img, **kwargs)
+                progress_callback(15, 100, "Checking PDF for embedded Unicode text...")
+                raw_result = extract_digital_pdf_from_file(
+                    self.pdf_source_path,
+                    self.pdf_page_index,
+                    render_scale=self.pdf_render_scale,
+                    img_size=pil_img.size,
+                    learning_engine=self.learning_engine,
+                    language_mode=getattr(self.ocr_engine, "language_mode", "he+en"),
+                )
+                if raw_result is not None:
+                    progress_callback(100, 100, "Extracted digital PDF text!")
+
+            if raw_result is None:
+                kwargs: Dict[str, Any] = {
+                    "learning_engine": self.learning_engine,
+                    "progress_callback": progress_callback,
+                }
+                try:
+                    sig = inspect.signature(self.ocr_engine.recognize_page)
+                    if "cancel_event" in sig.parameters:
+                        kwargs["cancel_event"] = self.cancel_event
+                except Exception:
+                    pass
+
+                raw_result = self.ocr_engine.recognize_page(pil_img, **kwargs)
 
             if self.cancel_event.is_set() or self.isInterruptionRequested() or raw_result.get("cancelled"):
                 self.cancelled.emit(self.page_idx)
@@ -221,7 +250,7 @@ class PageImportWorker(QThread):
         self.file_paths = list(file_paths)
 
     def run(self):
-        expanded_paths: List[str] = []
+        expanded_entries: List[Tuple[str, str, int, float]] = []
         total_inputs = max(1, len(self.file_paths))
 
         for in_idx, path in enumerate(self.file_paths):
@@ -254,7 +283,7 @@ class PageImportWorker(QThread):
                             pix = page.get_pixmap(matrix=fitz.Matrix(render_scale, render_scale), alpha=False)
                             out_img = os.path.join(cache_dir, f"{base_name}_p{page_idx + 1:02d}.png")
                             pix.save(out_img)
-                            expanded_paths.append(out_img)
+                            expanded_entries.append((out_img, path, page_idx, render_scale))
                 except Exception as e:
                     log.error(f"Error rendering PDF '{path}': {e}")
                     self.warning.emit(
@@ -262,16 +291,16 @@ class PageImportWorker(QThread):
                         f"Could not extract pages from {fname}:\n{e}",
                     )
             else:
-                expanded_paths.append(path)
+                expanded_entries.append((path, "", -1, 1.0))
 
         added = 0
         spread_detected = False
-        total_out = max(1, len(expanded_paths))
-        for idx, path in enumerate(expanded_paths):
+        total_out = max(1, len(expanded_entries))
+        for idx, (path, pdf_src, pdf_pg_idx, pdf_scale) in enumerate(expanded_entries):
             if self.isInterruptionRequested():
                 break
             fname = os.path.basename(path)
-            self.progress.emit(idx, total_out, f"Preparing {fname} ({idx + 1}/{len(expanded_paths)})...")
+            self.progress.emit(idx, total_out, f"Preparing {fname} ({idx + 1}/{len(expanded_entries)})...")
             init_rot = 0
             page_spread = False
             try:
@@ -297,6 +326,9 @@ class PageImportWorker(QThread):
                 "rotation": init_rot,
                 "spread_detected": page_spread,
                 "thumbnail": thumb_qimg,
+                "pdf_source_path": pdf_src,
+                "pdf_page_index": pdf_pg_idx,
+                "pdf_render_scale": pdf_scale,
             })
             added += 1
 
@@ -622,6 +654,7 @@ class MainWindow(QMainWindow):
         self._saved_auto_crop_desk = True
         self._saved_handwriting_preset = "auto"
         self._saved_use_local_vlm = False
+        self._saved_prefer_digital_pdf = False
         self._load_ui_settings()
 
         self.active_worker: Optional[OCRWorker] = None
@@ -836,6 +869,11 @@ class MainWindow(QMainWindow):
         self.act_scan_local_vlm.setCheckable(True)
         self.act_scan_local_vlm.triggered.connect(self._toggle_local_vlm)
         self.m_scan.addAction(self.act_scan_local_vlm)
+
+        self.act_scan_digital_pdf = QAction(t("menu_scan_digital_pdf"), self)
+        self.act_scan_digital_pdf.setCheckable(True)
+        self.act_scan_digital_pdf.triggered.connect(self._toggle_prefer_digital_pdf)
+        self.m_scan.addAction(self.act_scan_digital_pdf)
 
         self.m_ocr_preset = self.m_scan.addMenu(t("menu_scan_preset"))
         self.ocr_preset_group = QActionGroup(self)
@@ -1386,6 +1424,7 @@ class MainWindow(QMainWindow):
         self.act_scan_bleedthrough.setText(t("menu_scan_bleedthrough"))
         self.act_scan_auto_crop.setText(t("menu_scan_auto_crop"))
         self.act_scan_local_vlm.setText(t("menu_scan_local_vlm"))
+        self.act_scan_digital_pdf.setText(t("menu_scan_digital_pdf"))
         self.m_ocr_preset.setTitle(t("menu_scan_preset"))
         for pk, act in self.ocr_preset_actions.items():
             act.setText(t(f"preset_{pk}"))
@@ -1580,6 +1619,9 @@ class MainWindow(QMainWindow):
             "applied_rules": [],
             "status": t("page_status_ready"),
             "lines_boxes": [],
+            "pdf_source_path": str(payload.get("pdf_source_path") or ""),
+            "pdf_page_index": int(payload.get("pdf_page_index", -1)),
+            "pdf_render_scale": float(payload.get("pdf_render_scale", 1.0)),
         })
 
         item = QListWidgetItem()
@@ -2112,6 +2154,9 @@ class MainWindow(QMainWindow):
             pdata.get("rotation", 0),
             page_idx=target_idx,
             cancel_event=self._ocr_cancel_event,
+            pdf_source_path=str(pdata.get("pdf_source_path") or ""),
+            pdf_page_index=int(pdata.get("pdf_page_index", -1)),
+            pdf_render_scale=float(pdata.get("pdf_render_scale", 1.0)),
         )
         self.active_worker.progress.connect(self._on_ocr_progress)
         self.active_worker.scan_completed.connect(self._on_ocr_finished)
@@ -3218,6 +3263,7 @@ class MainWindow(QMainWindow):
                 self._saved_auto_crop_desk = bool(cfg.get("auto_crop_desk", True))
                 self._saved_handwriting_preset = str(cfg.get("handwriting_preset", "auto") or "auto")
                 self._saved_use_local_vlm = bool(cfg.get("use_local_vlm", False))
+                self._saved_prefer_digital_pdf = bool(cfg.get("prefer_digital_pdf", False))
         except Exception:
             self.is_dark_theme = False
 
@@ -3264,6 +3310,12 @@ class MainWindow(QMainWindow):
         self.act_scan_local_vlm.setChecked(self._saved_use_local_vlm)
         self.act_scan_local_vlm.blockSignals(False)
         self.ocr_engine.use_local_vlm = self._saved_use_local_vlm
+
+        # Restore Digital PDF fast-extract preference
+        self.act_scan_digital_pdf.blockSignals(True)
+        self.act_scan_digital_pdf.setChecked(self._saved_prefer_digital_pdf)
+        self.act_scan_digital_pdf.blockSignals(False)
+        self.ocr_engine.prefer_digital_pdf = self._saved_prefer_digital_pdf
 
         # Restore Editor RTL/LTR direction for persisted OCR language
         self.editor.set_text_direction(ltr=(self.ocr_engine.language_mode == "en"))
@@ -3858,11 +3910,18 @@ class MainWindow(QMainWindow):
             act.blockSignals(False)
         if active in ("typed_en", "en_print", "en_cursive") and hasattr(self, "editor"):
             self.editor.set_text_direction(ltr=True)
-        elif active in ("typed_he", "he_cursive", "he_block") and hasattr(self, "editor"):
+        elif active in ("typed_he", "sefer_rashi_niqqud", "he_cursive", "he_block") and hasattr(self, "editor"):
             self.editor.set_text_direction(ltr=False)
         self._persist_ui_setting("handwriting_preset", active)
         self.lbl_status.setText(f"{t('menu_scan_preset')}: {t(f'preset_{active}')}")
         log.info(f"Handwriting/text preset changed to: {active}")
+
+    def _toggle_prefer_digital_pdf(self, checked: bool):
+        self.ocr_engine.prefer_digital_pdf = bool(checked)
+        self._persist_ui_setting("prefer_digital_pdf", bool(checked))
+        state = "Enabled" if checked else "Disabled"
+        self.lbl_status.setText(f"{t('menu_scan_digital_pdf')}: {state}")
+        log.info(f"Fast-extract digital PDFs: {state}")
 
     def _set_ocr_language(self, mode: str):
         active = self.ocr_engine.set_language_mode(mode)

@@ -26,3 +26,4 @@ scratch/
 model_assets/*.pt
 model_assets/trocr-small-handwritten/
 model_assets/heocr-reader-modern/
+model_assets/heocr-reader-print/

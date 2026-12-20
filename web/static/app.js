@@ -27,7 +27,7 @@
   const MAX_PAGES = 20;
   const MAX_FILE_BYTES = 25 * 1024 * 1024;
   const MAX_TOTAL_BYTES = 80 * 1024 * 1024;
-  const ALLOWED_EXTS = [".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".pdf"];
+  const ALLOWED_EXTS = [".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".bmp", ".tif", ".tiff", ".pdf"];
   const TORAH_CHIPS = ['בס"ד', 'רש"י', "תוס'", 'רמב"ם', "גמ'", 'עיי"ש', 'קמ"ל', 'נפק"מ', 'א"כ', 'עכ"ל'];
 
   // Compact EN / HE UI translations
@@ -44,7 +44,7 @@
       step1_title: "1. Attach Notebook Pages",
       step1_sub: "Upload photos or PDFs (up to 20 pages per scan), rotate if sideways, and choose cleaning options.",
       drop_main: "<strong>Drop notebook photos or PDFs here</strong> or click to browse",
-      drop_hint: "Supports <bdi dir=\"ltr\">.jpg</bdi>, <bdi dir=\"ltr\">.png</bdi>, <bdi dir=\"ltr\">.webp</bdi>, <bdi dir=\"ltr\">.bmp</bdi>, <bdi dir=\"ltr\">.tif</bdi>, <bdi dir=\"ltr\">.tiff</bdi>, and <bdi dir=\"ltr\">.pdf</bdi> (max 25 MB per file, 80 MB total)",
+      drop_hint: "Supports <bdi dir=\"ltr\">.jpg</bdi>, <bdi dir=\"ltr\">.png</bdi>, <bdi dir=\"ltr\">.webp</bdi>, <bdi dir=\"ltr\">.heic</bdi>, <bdi dir=\"ltr\">.bmp</bdi>, <bdi dir=\"ltr\">.tif</bdi>, <bdi dir=\"ltr\">.tiff</bdi>, and <bdi dir=\"ltr\">.pdf</bdi> (max 25 MB per file, 80 MB total)",
       camera_hint: "On a phone or tablet?",
       take_photo: "📷 Take Photo",
       opt_lang: "🌐 OCR Language:",
@@ -62,6 +62,7 @@
       opt_preset: "✍ / 🖨 Style:",
       opt_autocrop: "Auto-Crop & Flatten Desk",
       opt_spread: "Split Two-Page Spread",
+      opt_digital_pdf: "Fast-Extract Digital PDF Text",
       opt_beam: "High-Accuracy Mode",
       opt_slower: "(slower)",
       scan_pages: "⚡ Scan Pages",
@@ -151,7 +152,7 @@
       step1_title: "1. צירוף דפי מחברת",
       step1_sub: "העלו תמונות או קבצי PDF (עד 20 עמודים לסריקה), סובבו בעת הצורך ובחרו אפשרויות ניקוי.",
       drop_main: "<strong>גררו לכאן תמונות מחברת או קבצי <bdi dir=\"ltr\">.pdf</bdi></strong> או לחצו לבחירה",
-      drop_hint: "תומך ב-<bdi dir=\"ltr\">.jpg</bdi>, <bdi dir=\"ltr\">.png</bdi>, <bdi dir=\"ltr\">.webp</bdi>, <bdi dir=\"ltr\">.bmp</bdi>, <bdi dir=\"ltr\">.tif</bdi>, <bdi dir=\"ltr\">.tiff</bdi> ו-<bdi dir=\"ltr\">.pdf</bdi> (עד 25MB לקובץ, 80MB סה\"כ)",
+      drop_hint: "תומך ב-<bdi dir=\"ltr\">.jpg</bdi>, <bdi dir=\"ltr\">.png</bdi>, <bdi dir=\"ltr\">.webp</bdi>, <bdi dir=\"ltr\">.heic</bdi>, <bdi dir=\"ltr\">.bmp</bdi>, <bdi dir=\"ltr\">.tif</bdi>, <bdi dir=\"ltr\">.tiff</bdi> ו-<bdi dir=\"ltr\">.pdf</bdi> (עד 25MB לקובץ, 80MB סה\"כ)",
       camera_hint: "בטלפון או בטאבלט?",
       take_photo: "📷 צלם דף",
       opt_lang: "🌐 שפת סריקה:",
@@ -169,6 +170,7 @@
       opt_preset: "✍ / 🖨 סגנון:",
       opt_autocrop: "חיתוך ויישור רקע שולחן",
       opt_spread: "פיצול כפולת עמודים (ימין-שמאל)",
+      opt_digital_pdf: "חילוץ טקסט מהיר מ-PDF דיגיטלי",
       opt_beam: "מצב דיוק גבוה",
       opt_slower: "(איטי יותר)",
       scan_pages: "⚡ סרוק עמודים",
@@ -283,6 +285,7 @@
   const optPreset = document.getElementById("optPreset");
   const optAutoCrop = document.getElementById("optAutoCrop");
   const optSpread = document.getElementById("optSpread");
+  const optDigitalPdf = document.getElementById("optDigitalPdf");
   const optBeam = document.getElementById("optBeam");
 
   const progressWrap = document.getElementById("progressWrap");
@@ -405,6 +408,7 @@
   const expIncludeHeaders = document.getElementById("expIncludeHeaders");
   const exportMdBtn = document.getElementById("exportMdBtn");
   const exportHtmlBtn = document.getElementById("exportHtmlBtn");
+  const exportPdfBtn = document.getElementById("exportPdfBtn");
   const toastEl = document.getElementById("toastEl");
 
   // State
@@ -2488,6 +2492,7 @@
       fd.append("clean_bleedthrough", String(optBleedthrough ? optBleedthrough.checked : false));
       fd.append("handwriting_preset", optPreset ? optPreset.value : "auto");
       fd.append("auto_crop_desk", String(optAutoCrop ? optAutoCrop.checked : true));
+      fd.append("prefer_digital_pdf", String(optDigitalPdf ? optDigitalPdf.checked : false));
       fd.append("high_accuracy", String(optBeam.checked));
       fd.append("split_spread", String(optSpread.checked));
       fd.append("auto_orient", "true");
@@ -3316,6 +3321,11 @@
   if (exportHtmlBtn) {
     exportHtmlBtn.addEventListener("click", function () {
       downloadAlternateExport("/api/ocr/export-html", "OhrHaKsav_Notes.html", exportHtmlBtn);
+    });
+  }
+  if (exportPdfBtn) {
+    exportPdfBtn.addEventListener("click", function () {
+      downloadAlternateExport("/api/ocr/export-pdf", "OhrHaKsav_Notes.pdf", exportPdfBtn);
     });
   }
 
