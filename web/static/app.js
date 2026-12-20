@@ -58,6 +58,8 @@
       opt_lang_en: "Force English Only",
       opt_looseleaf: "Looseleaf Paper Cleaner",
       opt_shadows: "Shadow & Lighting Cleaner",
+      opt_bleedthrough: "Bleed-Through Cleaner",
+      opt_preset: "✍ Style:",
       opt_autocrop: "Auto-Crop & Flatten Desk",
       opt_spread: "Split Two-Page Spread",
       opt_beam: "High-Accuracy Mode",
@@ -99,6 +101,8 @@
       exp_author_lbl: "Author / Maggid Shiur (optional)",
       exp_author_ph: "Author name",
       exp_font_lbl: "Hebrew Font",
+      exp_en_font_lbl: "English Font",
+      exp_smart_structure: "Smart formatting (headings, bold item #s, underlines, sub-lists)",
       exp_layout_lbl: "Page Layout",
       exp_layout_standard: "Standard (Page Break per Page)",
       exp_layout_continuous: "Continuous Flow",
@@ -161,6 +165,8 @@
       opt_lang_en: "אנגלית בלבד",
       opt_looseleaf: "ניקוי דף שורות וחורי קלסר",
       opt_shadows: "ניקוי צללים ותאורה",
+      opt_bleedthrough: "ניקוי כתב מהצד השני",
+      opt_preset: "✍ סגנון:",
       opt_autocrop: "חיתוך ויישור רקע שולחן",
       opt_spread: "פיצול כפולת עמודים (ימין-שמאל)",
       opt_beam: "מצב דיוק גבוה",
@@ -202,6 +208,8 @@
       exp_author_lbl: "מחבר / מגיד שיעור (לא חובה)",
       exp_author_ph: "שם המחבר",
       exp_font_lbl: "גופן עברי",
+      exp_en_font_lbl: "גופן אנגלי",
+      exp_smart_structure: "עיצוב חכם (כותרות, מספור מודגש, קו תחתון ותתי-רשימות)",
       exp_layout_lbl: "פריסת עמוד",
       exp_layout_standard: "רגילה (מעבר עמוד בין דפים)",
       exp_layout_continuous: "רצף אחד",
@@ -271,6 +279,8 @@
   const optLanguage = document.getElementById("optLanguage");
   const optLooseleaf = document.getElementById("optLooseleaf");
   const optShadows = document.getElementById("optShadows");
+  const optBleedthrough = document.getElementById("optBleedthrough");
+  const optPreset = document.getElementById("optPreset");
   const optAutoCrop = document.getElementById("optAutoCrop");
   const optSpread = document.getElementById("optSpread");
   const optBeam = document.getElementById("optBeam");
@@ -388,9 +398,13 @@
   const expDocSubtitle = document.getElementById("expDocSubtitle");
   const expAuthor = document.getElementById("expAuthor");
   const expFont = document.getElementById("expFont");
+  const expEnglishFont = document.getElementById("expEnglishFont");
   const expLayout = document.getElementById("expLayout");
   const expDirection = document.getElementById("expDirection");
+  const expSmartStructure = document.getElementById("expSmartStructure");
   const expIncludeHeaders = document.getElementById("expIncludeHeaders");
+  const exportMdBtn = document.getElementById("exportMdBtn");
+  const exportHtmlBtn = document.getElementById("exportHtmlBtn");
   const toastEl = document.getElementById("toastEl");
 
   // State
@@ -2470,6 +2484,8 @@
       fd.append("ocr_language", optLanguage ? optLanguage.value : "he");
       fd.append("clean_looseleaf", String(optLooseleaf.checked));
       fd.append("clean_shadows", String(optShadows.checked));
+      fd.append("clean_bleedthrough", String(optBleedthrough ? optBleedthrough.checked : false));
+      fd.append("handwriting_preset", optPreset ? optPreset.value : "auto");
       fd.append("auto_crop_desk", String(optAutoCrop ? optAutoCrop.checked : true));
       fd.append("high_accuracy", String(optBeam.checked));
       fd.append("split_spread", String(optSpread.checked));
@@ -3231,6 +3247,76 @@
   closeExportModal.addEventListener("click", closeExport);
   cancelExportBtn.addEventListener("click", closeExport);
 
+  function buildExportPayload() {
+    const chosenDir = (expDirection && expDirection.value) || "auto";
+    const allTextSample = scannedPages.map(function (pg) { return pg.text || ""; }).join("\n");
+    const hebCount = (allTextSample.match(/[\u0590-\u05FF]/g) || []).length;
+    const latCount = (allTextSample.match(/[A-Za-z]/g) || []).length;
+    const isLtrExport = chosenDir === "ltr" || (chosenDir === "auto" && latCount > hebCount * 1.25);
+    const defaultPagePrefix = isLtrExport ? "Page " : "עמוד ";
+    return {
+      pages: scannedPages.map(function (pg, idx) {
+        return {
+          page_num: idx + 1,
+          title: pg.title || (defaultPagePrefix + (idx + 1)),
+          text: pg.text || "",
+          date: ""
+        };
+      }),
+      document_title: expDocTitle.value || (isLtrExport ? "Handwritten Notes" : "שיעורי תורה וחידושים"),
+      document_subtitle: expDocSubtitle.value || "",
+      author_name: expAuthor.value || "",
+      font_name: expFont.value || "David",
+      english_font_name: (expEnglishFont && expEnglishFont.value) || null,
+      layout_mode: expLayout.value || "standard",
+      include_page_headers: Boolean(expIncludeHeaders.checked),
+      base_direction: chosenDir,
+      smart_structure: Boolean(expSmartStructure && expSmartStructure.checked)
+    };
+  }
+
+  async function downloadAlternateExport(endpoint, fallbackName, btnEl) {
+    if (!scannedPages.length) {
+      showToast(uiLang === "he" ? "אין עמודים לייצוא." : "No pages to export.");
+      return;
+    }
+    if (btnEl) btnEl.disabled = true;
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(buildExportPayload())
+      });
+      if (!res.ok) throw new Error("Export failed (" + res.status + ")");
+      const filename = extractFilenameFromDisposition(res.headers.get("Content-Disposition") || "", fallbackName);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast((uiLang === "he" ? "הקובץ הורד: " : "Downloaded ") + filename);
+    } catch (e) {
+      showToast(e && e.message ? e.message : "Export failed.");
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+    }
+  }
+
+  if (exportMdBtn) {
+    exportMdBtn.addEventListener("click", function () {
+      downloadAlternateExport("/api/ocr/export-markdown", "OhrHaKsav_Notes.md", exportMdBtn);
+    });
+  }
+  if (exportHtmlBtn) {
+    exportHtmlBtn.addEventListener("click", function () {
+      downloadAlternateExport("/api/ocr/export-html", "OhrHaKsav_Notes.html", exportHtmlBtn);
+    });
+  }
+
   confirmExportBtn.addEventListener("click", async function () {
     if (!scannedPages.length) return;
     confirmExportBtn.disabled = true;
@@ -3238,29 +3324,7 @@
       ? 'מייצר <bdi dir="ltr">.docx</bdi>...'
       : 'Generating <bdi dir="ltr">.docx</bdi>...';
     try {
-      const chosenDir = (expDirection && expDirection.value) || "auto";
-      const allTextSample = scannedPages.map(function (pg) { return pg.text || ""; }).join("\n");
-      const hebCount = (allTextSample.match(/[\u0590-\u05FF]/g) || []).length;
-      const latCount = (allTextSample.match(/[A-Za-z]/g) || []).length;
-      const isLtrExport = chosenDir === "ltr" || (chosenDir === "auto" && latCount > hebCount * 1.25);
-      const defaultPagePrefix = isLtrExport ? "Page " : "עמוד ";
-      const payload = {
-        pages: scannedPages.map(function (pg, idx) {
-          return {
-            page_num: idx + 1,
-            title: pg.title || (defaultPagePrefix + (idx + 1)),
-            text: pg.text || "",
-            date: ""
-          };
-        }),
-        document_title: expDocTitle.value || (isLtrExport ? "Handwritten Notes" : "שיעורי תורה וחידושים"),
-        document_subtitle: expDocSubtitle.value || "",
-        author_name: expAuthor.value || "",
-        font_name: expFont.value || "David",
-        layout_mode: expLayout.value || "standard",
-        include_page_headers: Boolean(expIncludeHeaders.checked),
-        base_direction: chosenDir
-      };
+      const payload = buildExportPayload();
       const res = await fetch("/api/ocr/export-docx", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import difflib
 import re
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 _HEBREW_RE = re.compile(r"[\u0590-\u05FF]")
 _LATIN_RE = re.compile(r"[A-Za-z]")
@@ -272,6 +272,7 @@ TORAH_ARAMAIC_DOMAIN_VOCAB: Tuple[str, ...] = (
     "אמאי", "תיובתא", "קשיא", "תיקו", "מסתברא", "איתמר", "איבעיא", "פשיטא",
     "דחי", "ליכא", "איכא", "היכא", "כדאמר", "כדאמרינן", "תאנא", "תנינא",
     "מינה", "שמע", "למימרא", "במאי", "עסקינן", "דכולי", "עלמא", "מיהו",
+    "ערלייכער", "ערליכער", "דאווענען", "דאווען", "שול", "איד", "אידן", "לערנען",
     "השתא", "מעיקרא", "לבתר", "אפילו", "דלמא", "דילמא", "מדאורייתא", "מדרבנן",
     "אסמכתא", "גזירה", "היקש", "סברא", "חילוק", "מיגו", "חזקה", "רובא",
     "ספק", "טומאה", "טהרה", "איסור", "היתר", "מוקצה", "מלאכה", "תולדה",
@@ -430,6 +431,53 @@ def extract_corrections(raw_text: str, corrected_text: str, max_span: int = 3) -
         (item["raw_text"], item["corrected_text"])
         for item in extract_corrections_with_context(raw_text, corrected_text, max_span=max_span)
     ]
+
+
+def suggest_fuzzy_rule_matches(
+    text: str,
+    rules: Iterable[Tuple[str, str]],
+    cutoff: float = 0.78,
+    max_suggestions: int = 20,
+) -> List[Dict[str, Any]]:
+    """Finds read-only fuzzy/phonetic candidate matches between tokens in `text` and existing correction rules.
+    Useful for catching recurring spelling variants (e.g. 'laighn' -> 'lain', 'shull' -> 'shul') without
+    auto-mutating valid words."""
+    if not text:
+        return []
+    rule_list = [(str(r).strip(), str(c).strip()) for r, c in rules if str(r).strip() and str(c).strip()]
+    if not rule_list:
+        return []
+    raw_keys = [r for r, _ in rule_list]
+    raw_to_corr = dict(rule_list)
+    seen: Set[Tuple[str, str]] = set()
+    suggestions: List[Dict[str, Any]] = []
+    for tok in tokenize_for_diff(text):
+        if len(tok) < 3 or tok in raw_to_corr:
+            continue
+        low_tok = tok.lower()
+        matches = difflib.get_close_matches(low_tok, [k.lower() for k in raw_keys], n=1, cutoff=cutoff)
+        if not matches:
+            continue
+        best_raw = next((k for k in raw_keys if k.lower() == matches[0]), None)
+        if not best_raw:
+            continue
+        corr = raw_to_corr[best_raw]
+        if tok.lower() == corr.lower():
+            continue
+        key = (tok, corr)
+        if key in seen:
+            continue
+        seen.add(key)
+        ratio = difflib.SequenceMatcher(None, low_tok, best_raw.lower()).ratio()
+        suggestions.append({
+            "token": tok,
+            "matched_rule_raw": best_raw,
+            "suggested_correction": corr,
+            "similarity": round(float(ratio), 3),
+        })
+        if len(suggestions) >= max_suggestions:
+            break
+    return suggestions
 
 
 def resolve_cursive_swap(

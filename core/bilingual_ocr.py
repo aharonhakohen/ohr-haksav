@@ -102,6 +102,18 @@ _VALID_1_LETTER_HEBREW_ABBREVS = frozenset({
     "א'", "ב'", "ג'", "ד'", "ו'", "ז'", "ח'", "ט'", "י'", "כ'", "ל'", "מ'", "נ'", "ס'", "ע'", "פ'", "צ'", "ק'", "ש'", "ת'",
 })
 
+# Common Yiddish words appearing in yeshiva/heimish Torah notes
+_KNOWN_YIDDISH_WORDS = frozenset({
+    "ערלייכער", "ערליכער", "דאווענען", "דאווען", "געדאווענט", "שול", "איד", "אידן",
+    "יידיש", "אידיש", "לערנען", "געלערנט", "רעדן", "זאגן", "זאגט", "געזאגט",
+    "מאכן", "מאכט", "געמאכט", "האבן", "האט", "גיין", "גייט", "קומען", "קומט",
+    "געבן", "גיט", "נעמען", "נעמט", "נישט", "ניט", "איז", "זיך", "אין", "מיט",
+    "אויף", "פאר", "ווען", "וואס", "דער", "די", "דאס", "פון", "צו", "ביי",
+    "און", "אבער", "אדער", "ווייל", "אזוי", "גוט", "שלעכט", "גרויס", "קליין",
+    "מענטש", "מענטשן", "קינד", "קינדער", "טאטע", "מאמע", "רבי", "רב", "היים",
+    "לייענען", "געלייענט", "שלאפן", "עסן", "טרינקען", "ארבעט", "געלט", "הארץ",
+})
+
 # Common English dotted abbreviations & citation forms
 _COMMON_ENGLISH_ABBREVS = frozenset({
     "e.g", "e.g.", "i.e", "i.e.", "cf", "cf.", "dr", "dr.", "mr", "mr.", "mrs", "mrs.",
@@ -310,6 +322,31 @@ def get_english_model_variant(base_model_dir: Optional[str] = None) -> Optional[
     return _detect_trocr_variant(d)
 
 
+def get_english_model_status(base_model_dir: Optional[str] = None) -> Dict[str, Any]:
+    """Reports installed English TrOCR variants, preferred selection, and active variant."""
+    root_dir = (
+        getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+        if getattr(sys, "frozen", False)
+        else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    )
+    search_bases = [base_model_dir] if base_model_dir else []
+    search_bases.extend([os.path.join(root_dir, "model_assets"), os.path.join(root_dir, "models")])
+    installed: List[str] = []
+    for base in search_bases:
+        if not base:
+            continue
+        if _is_valid_trocr_dir(os.path.join(base, ENGLISH_MODEL_DIRNAME)) and "small" not in installed:
+            installed.append("small")
+        if _is_valid_trocr_dir(os.path.join(base, ENHANCED_ENGLISH_MODEL_DIRNAME)) and "base" not in installed:
+            installed.append("base")
+    return {
+        "available": len(installed) > 0,
+        "installed_variants": installed,
+        "preferred_variant": _get_preferred_english_variant(),
+        "active_variant": get_english_model_variant(base_model_dir=base_model_dir),
+    }
+
+
 class HebrewLexicon:
     """Fast O(1) Hebrew word frequency lookup backed by model_assets/hebrew_words.json."""
 
@@ -408,6 +445,8 @@ class HebrewLexicon:
         if norm_clean in _VALID_1_LETTER_HEBREW_ABBREVS:
             return True
         if norm_clean in _KNOWN_HEBREW_ABBREVIATIONS:
+            return True
+        if norm_clean in _KNOWN_YIDDISH_WORDS:
             return True
         letters_only = "".join(_HEBREW_CHAR_RE.findall(norm_clean))
         if len(letters_only) < 2:
