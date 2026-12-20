@@ -72,16 +72,30 @@ class WordExportDialog(QDialog):
         self.cmb_font = QComboBox()
         self.cmb_font.addItems(["David", "FrankRuehl", "Miriam", "Narkisim", "Times New Roman"])
         if self.english_mode:
-            idx = self.cmb_font.findText("Times New Roman")
+            idx = self.cmb_font.findText("David")
             if idx >= 0:
                 self.cmb_font.setCurrentIndex(idx)
         fmt_form.addRow(t("export_lbl_font"), self.cmb_font)
+
+        self.cmb_en_font = QComboBox()
+        self.cmb_en_font.addItem(t("export_en_font_match"), "")
+        for ef in ("Calibri", "Times New Roman", "Arial", "Georgia"):
+            self.cmb_en_font.addItem(ef, ef)
+        if self.english_mode:
+            idx_e = self.cmb_en_font.findData("Calibri")
+            if idx_e >= 0:
+                self.cmb_en_font.setCurrentIndex(idx_e)
+        fmt_form.addRow(t("export_lbl_en_font"), self.cmb_en_font)
 
         self.cmb_direction = QComboBox()
         self.cmb_direction.addItem(t("export_dir_auto"), "auto")
         self.cmb_direction.addItem(t("export_dir_ltr"), "ltr")
         self.cmb_direction.addItem(t("export_dir_rtl"), "rtl")
         fmt_form.addRow(t("export_lbl_direction"), self.cmb_direction)
+
+        self.chk_smart_structure = QCheckBox(t("export_chk_smart_structure"))
+        self.chk_smart_structure.setChecked(True)
+        fmt_form.addRow("", self.chk_smart_structure)
 
         self.chk_headers = QCheckBox(t("export_chk_headers"))
         self.chk_headers.setChecked(True)
@@ -108,6 +122,8 @@ class WordExportDialog(QDialog):
             "author": self.inp_author.text().strip(),
             "layout_mode": self.cmb_layout.currentData(),
             "font_name": self.cmb_font.currentText(),
+            "english_font_name": self.cmb_en_font.currentData() or None,
             "base_direction": self.cmb_direction.currentData() or "auto",
+            "smart_structure": self.chk_smart_structure.isChecked(),
             "include_page_headers": self.chk_headers.isChecked(),
         }

@@ -305,6 +305,16 @@ def _quad_discards_too_much_ink(
     return lost_ratio > max_loss_ratio
 
 
+HANDWRITING_PRESETS: Dict[str, Dict[str, Any]] = {
+    "auto": {"label": "Auto (Default)", "language_mode": None, "high_accuracy": None, "clean_bleedthrough": None, "enhance_contrast": None},
+    "he_cursive": {"label": "Hebrew Cursive (כתב יד)", "language_mode": "he", "high_accuracy": True, "clean_bleedthrough": False, "enhance_contrast": None},
+    "he_block": {"label": "Hebrew Block / Print (כתיבה מרובעת)", "language_mode": "he", "high_accuracy": False, "clean_bleedthrough": False, "enhance_contrast": None},
+    "en_print": {"label": "English Block Print", "language_mode": "en", "high_accuracy": True, "clean_bleedthrough": False, "enhance_contrast": None},
+    "en_cursive": {"label": "English Cursive", "language_mode": "en", "high_accuracy": True, "clean_bleedthrough": False, "enhance_contrast": None},
+    "faint_pencil": {"label": "Faint Pencil / Thin Paper", "language_mode": None, "high_accuracy": True, "clean_bleedthrough": True, "enhance_contrast": True},
+}
+
+
 class OCREngine:
     HIGH_ACC_BEAM_WIDTH = 10
     HIGH_ACC_WORD_WEIGHT = 0.12
@@ -326,6 +336,9 @@ class OCREngine:
         self.high_accuracy_mode = False
         self.clean_shadows_lines = False
         self.clean_looseleaf = True  # Auto-remove binder holes, red margin line & pale blue ruled lines
+        self.clean_bleedthrough = False  # Gentle opt-in reverse-side bleed-through suppression
+        self.handwriting_preset = "auto"
+        self.use_local_vlm = False  # Opt-in loopback-only local Ollama VLM refinement for uncertain/mixed lines
         self.check_upside_down = True
 
     def _resolve_model_dir(self) -> str:
@@ -933,6 +946,121 @@ class OCREngine:
         red_margin_x = int(round(float(np.median(track_global))))
         return red_margin_x, track_global, coverage
 
+    def set_handwriting_preset(self, preset: str) -> str:
+        """Sets active handwriting preset ('auto', 'he_cursive', 'he_block', 'en_print', 'en_cursive', 'faint_pencil')."""
+        key = str(preset or "auto").strip().lower()
+        self.handwriting_preset = key if key in HANDWRITING_PRESETS else "auto"
+        return self.handwriting_preset
+
+    def suppress_bleedthrough(self, img: Image.Image) -> Image.Image:
+        """Gently attenuates faint mirrored reverse-side bleed-through on thin looseleaf paper.
+        Only lifts pixels sitting slightly below local paper luminance (ghost ink), preserving darker real pen strokes."""
+        try:
+            rgb = np.array(img.convert("RGB"))
+            gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+            h, w = gray.shape
+            if h < 40 or w < 40:
+                return img
+            # Local paper background estimate using wide dilation + Gaussian blur (tracks paper lighting, ignores text)
+            scale = min(1.0, 480.0 / float(max(h, w)))
+            sw = max(8, int(round(w * scale)))
+            sh = max(8, int(round(h * scale)))
+            small = cv2.resize(gray, (sw, sh), interpolation=cv2.INTER_AREA) if scale < 1.0 else gray
+            dil = cv2.dilate(small, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
+            bg_sm = cv2.GaussianBlur(dil, (0, 0), sigmaX=max(6.0, min(sw, sh) / 18.0))
+            bg = cv2.resize(bg_sm, (w, h), interpolation=cv2.INTER_LINEAR) if scale < 1.0 else bg_sm
+            diff = bg - gray  # positive where darker than local paper
+            # Ghost bleed-through typically sits in [4..28] gray levels below local paper; real pen ink is much darker
+            p_ink = float(np.percentile(diff, 98.5))
+            if p_ink < 35.0:
+                # Faint-pencil page: stay conservative so real light strokes are untouched
+                ghost_max = max(8.0, p_ink * 0.25)
+            else:
+                ghost_max = min(28.0, max(12.0, p_ink * 0.22))
+            ghost_mask = (diff > 2.5) & (diff < ghost_max)
+            if np.any(ghost_mask):
+                out = rgb.astype(np.float32)
+                for ch_idx in range(3):
+                    ch = out[:, :, ch_idx]
+                    ch[ghost_mask] = np.clip(ch[ghost_mask] + diff[ghost_mask] * 0.85, 0.0, 255.0)
+                return Image.fromarray(out.astype(np.uint8))
+            return img
+        except Exception:
+            return img
+
+    def _detect_and_clean_gray_margin_strip(
+        self,
+        rgb: np.ndarray,
+        gray: np.ndarray,
+        x_start: int,
+        x_end: int,
+        paper_rgb: np.ndarray,
+    ) -> Optional[int]:
+        """Second-pass fallback strictly for fully desaturated/grayed-out vertical margin lines in deep shadow.
+        Uses strict straight-line continuity (>= 55% height within ±3.5px, width <= 6px) and protects crossing dark pen ink."""
+        h, w, _ = rgb.shape
+        strip_w = x_end - x_start
+        if strip_w < 24 or h < 300:
+            return None
+        s_gray = gray[:, x_start:x_end].astype(np.float32)
+        bg = cv2.GaussianBlur(s_gray, (21, 1), 0)
+        dip = bg - s_gray
+        edge_mask = ((dip > 4.5) & (s_gray > 95)).astype(np.uint8) * 255
+        thick = cv2.morphologyEx(edge_mask, cv2.MORPH_OPEN, np.ones((1, 7), np.uint8))
+        thin = cv2.subtract(edge_mask, thick)
+        if int(np.count_nonzero(thin.any(axis=1))) < int(h * 0.45):
+            return None
+        n_bands = 12
+        band_h = max(1, h // n_bands)
+        band_ys: List[float] = []
+        band_xs: List[float] = []
+        for b_idx in range(n_bands):
+            by1 = b_idx * band_h
+            by2 = h if b_idx == n_bands - 1 else (b_idx + 1) * band_h
+            cc = np.count_nonzero(thin[by1:by2, :], axis=0)
+            if int(cc.max()) >= max(8, int((by2 - by1) * 0.28)):
+                band_ys.append(0.5 * (by1 + by2))
+                band_xs.append(float(int(np.argmax(cc))))
+        if len(band_ys) < 6:
+            return None
+        ys_arr = np.array(band_ys, dtype=np.float64)
+        xs_arr = np.array(band_xs, dtype=np.float64)
+        med_x = float(np.median(xs_arr))
+        inliers = np.abs(xs_arr - med_x) <= 22.0
+        if int(np.count_nonzero(inliers)) < 6:
+            return None
+        slope, intercept = np.polyfit(ys_arr[inliers], xs_arr[inliers], 1)
+        if abs(float(slope)) > 0.06:
+            return None
+        ys = np.arange(h, dtype=np.float32)
+        track = np.clip(float(slope) * ys + float(intercept), 0.0, float(strip_w - 1))
+        ys_hit, xs_hit = np.where(thin > 0)
+        on_track = np.abs(xs_hit.astype(np.float32) - track[ys_hit]) <= 4.0
+        coverage = int(np.unique(ys_hit[on_track]).size) / float(h)
+        if coverage < 0.55:
+            return None
+        # Erase strictly faint line pixels along track, protecting real dark crossing pen ink
+        col_grid = np.arange(strip_w, dtype=np.float32)[None, :]
+        near = np.abs(col_grid - track[:, None]) <= 3.5
+        erase = near & (thin > 0) & (s_gray >= 115) & (dip < 26.0)
+        if np.any(erase):
+            for cy1 in range(0, h, 64):
+                cy2 = min(h, cy1 + 64)
+                sub = erase[cy1:cy2, :]
+                if not np.any(sub):
+                    continue
+                cx = x_start + int(round(float(np.mean(track[cy1:cy2]))))
+                sx1 = min(w - 1, cx + 10) if cx < w // 2 else max(0, cx - 34)
+                sx2 = min(w, cx + 34) if cx < w // 2 else max(1, cx - 10)
+                local_bg = rgb[cy1:cy2, sx1:sx2]
+                fill = (
+                    np.percentile(local_bg.reshape(-1, 3), 75, axis=0).astype(np.uint8)
+                    if local_bg.size >= 30
+                    else paper_rgb
+                )
+                rgb[cy1:cy2, x_start:x_end][sub] = fill
+        return int(round(float(np.median(track)))) + x_start
+
     def clean_looseleaf_artifacts(self, img: Image.Image) -> Tuple[Image.Image, Optional[int]]:
         """
         Automatically cleans standard looseleaf notebook artifacts WITHOUT erasing real ink:
@@ -1022,6 +1150,16 @@ class OCREngine:
             if detected_margins:
                 detected_margins.sort(key=lambda item: item[3], reverse=True)
                 red_margin_x = detected_margins[0][1]
+            else:
+                # Second-pass grayscale fallback for completely desaturated/faded margin lines in deep shadow
+                g_band = int(w * 0.22)
+                gm_left = self._detect_and_clean_gray_margin_strip(rgb, gray, 0, g_band, paper_rgb)
+                if gm_left is not None:
+                    red_margin_x = gm_left
+                else:
+                    gm_right = self._detect_and_clean_gray_margin_strip(rgb, gray, w - g_band, w, paper_rgb)
+                    if gm_right is not None:
+                        red_margin_x = gm_right
 
             # 3. Clean pale-blue HORIZONTAL ruled lines inside the margin outside any detected red margin line,
             # intersecting HSV blue mask with horizontal morphological opening so curved blue pen margin numbers
@@ -1376,6 +1514,7 @@ class OCREngine:
         auto_orient: bool = True,
         clean_shadows_lines: Optional[bool] = None,
         clean_looseleaf: Optional[bool] = None,
+        clean_bleedthrough: Optional[bool] = None,
     ) -> Tuple[Image.Image, dict]:
         """
         Cleans and standardizes image for optimal handwriting recognition.
@@ -1407,6 +1546,10 @@ class OCREngine:
         use_clean = self.clean_shadows_lines if clean_shadows_lines is None else bool(clean_shadows_lines)
         if use_clean:
             img = self.clean_shadows_and_lines(img)
+
+        use_bleed = self.clean_bleedthrough if clean_bleedthrough is None else bool(clean_bleedthrough)
+        if use_bleed:
+            img = self.suppress_bleedthrough(img)
 
         # Gentle contrast lift ONLY when explicitly requested OR dynamic range is very low (faint pencil)
         if enhance_contrast is True:
@@ -1583,7 +1726,10 @@ class OCREngine:
         language_mode: Optional[str] = None,
         clean_looseleaf: Optional[bool] = None,
         clean_shadows_lines: Optional[bool] = None,
+        clean_bleedthrough: Optional[bool] = None,
         high_accuracy: Optional[bool] = None,
+        handwriting_preset: Optional[str] = None,
+        use_local_vlm: Optional[bool] = None,
         cancel_event: Optional[Any] = None,
         filter_margin_noise: bool = True,
     ) -> Dict[str, Any]:
@@ -1591,13 +1737,30 @@ class OCREngine:
         Runs full-page segmentation and OCR recognition on an image,
         filtering looseleaf margin noise and mapping line bounding boxes
         back into exact displayed-image coordinates.
-        Supports per-call overrides (`clean_looseleaf`, `clean_shadows_lines`, `high_accuracy`,
-        `language_mode`, `cancel_event`) without mutating shared engine state.
+        Supports per-call overrides (`clean_looseleaf`, `clean_shadows_lines`, `clean_bleedthrough`,
+        `high_accuracy`, `handwriting_preset`, `use_local_vlm`, `language_mode`, `cancel_event`)
+        without mutating shared engine state.
         """
         from core.bilingual_ocr import normalize_language_mode
 
-        active_lang = normalize_language_mode(language_mode or self.language_mode)
-        eff_high_acc = self.high_accuracy_mode if high_accuracy is None else bool(high_accuracy)
+        preset_key = str(handwriting_preset or self.handwriting_preset or "auto").strip().lower()
+        preset_cfg = HANDWRITING_PRESETS.get(preset_key, HANDWRITING_PRESETS["auto"])
+
+        eff_lang_input = language_mode if language_mode is not None else (preset_cfg.get("language_mode") or self.language_mode)
+        active_lang = normalize_language_mode(eff_lang_input)
+        eff_high_acc = (
+            bool(high_accuracy)
+            if high_accuracy is not None
+            else (bool(preset_cfg["high_accuracy"]) if preset_cfg.get("high_accuracy") is not None else self.high_accuracy_mode)
+        )
+        eff_bleed = (
+            bool(clean_bleedthrough)
+            if clean_bleedthrough is not None
+            else (bool(preset_cfg["clean_bleedthrough"]) if preset_cfg.get("clean_bleedthrough") is not None else self.clean_bleedthrough)
+        )
+        eff_enhance = True if preset_cfg.get("enhance_contrast") is True else None
+        env_vlm = os.environ.get("OHR_HAKSAV_LOCAL_VLM_ENABLED", "").strip().lower() in ("1", "true", "yes")
+        eff_vlm = (self.use_local_vlm or env_vlm) if use_local_vlm is None else bool(use_local_vlm)
 
         def _cancelled_result(img_size: Tuple[int, int] = (0, 0)) -> Dict[str, Any]:
             return {
@@ -1633,10 +1796,12 @@ class OCREngine:
 
         img, meta = self.preprocess_image_with_meta(
             img,
+            enhance_contrast=eff_enhance,
             auto_crop_desk=auto_crop_desk,
             auto_orient=auto_orient,
             clean_shadows_lines=clean_shadows_lines,
             clean_looseleaf=clean_looseleaf,
+            clean_bleedthrough=eff_bleed,
         )
         proc_w, proc_h = meta["proc_size"]
         orig_w, orig_h = meta["orig_size"]
@@ -1694,6 +1859,7 @@ class OCREngine:
                 line_records = raw_results
             else:
                 line_records = [raw_results]
+            vlm_crops_by_idx: Dict[int, Image.Image] = {}
         else:
             from core.bilingual_ocr import recognize_lines_bilingual
             from core.hebocr.page.segment import segment_page
@@ -1703,6 +1869,7 @@ class OCREngine:
             else:
                 crops, boxes, angle = segment_page(img, rtl=(active_lang != "en"))
 
+            vlm_crops_by_idx = {i: c for i, c in enumerate(crops)}
             if not crops:
                 line_records = []
             else:
@@ -1730,6 +1897,45 @@ class OCREngine:
                     }
                     for t, c, b, lang in zip(texts, confs, boxes, langs)
                 ]
+
+        # Optional strictly-local Ollama VLM refinement for uncertain (<0.65) or mixed lines
+        vlm_refined_count = 0
+        if eff_vlm and line_records and not self._is_cancelled(cancel_event):
+            from core.local_vlm import is_local_loopback_url, is_local_vlm_available, refine_line_with_local_vlm
+
+            vlm_url = os.environ.get("OHR_HAKSAV_LOCAL_VLM_URL", "http://127.0.0.1:11434")
+            if is_local_loopback_url(vlm_url) and is_local_vlm_available(endpoint=vlm_url):
+                if progress_callback:
+                    progress_callback(92, 100, "Refining uncertain lines with local VLM...")
+                for r_idx, rec_item in enumerate(line_records):
+                    if self._is_cancelled(cancel_event):
+                        break
+                    if not isinstance(rec_item, dict):
+                        continue
+                    r_conf = float(rec_item.get("confidence", 1.0))
+                    r_lang = str(rec_item.get("language", active_lang))
+                    if r_conf < 0.65 or r_lang == "mixed":
+                        crop_im = vlm_crops_by_idx.get(r_idx)
+                        if crop_im is None and isinstance(rec_item.get("box"), dict):
+                            bx = rec_item["box"]
+                            x1 = max(0, int(bx.get("x", 0)))
+                            y1 = max(0, int(bx.get("y", 0)))
+                            x2 = min(img.size[0], x1 + max(1, int(bx.get("w", 1))))
+                            y2 = min(img.size[1], y1 + max(1, int(bx.get("h", 1))))
+                            if x2 > x1 and y2 > y1:
+                                crop_im = img.crop((x1, y1, x2, y2))
+                        if crop_im is not None:
+                            refined = refine_line_with_local_vlm(
+                                crop_im,
+                                str(rec_item.get("text", "")),
+                                language_hint=active_lang,
+                                endpoint=vlm_url,
+                            )
+                            if refined:
+                                rec_item["text"] = refined
+                                rec_item["confidence"] = max(r_conf, 0.78)
+                                rec_item["vlm_refined"] = True
+                                vlm_refined_count += 1
 
         if self._is_cancelled(cancel_event):
             return _cancelled_result((orig_w, orig_h))
@@ -1856,6 +2062,8 @@ class OCREngine:
             "corrections_applied": total_corrections,
             "image_size": (orig_w, orig_h),
             "language_mode": active_lang,
+            "handwriting_preset": preset_key,
+            "vlm_refined_count": vlm_refined_count,
             "was_auto_oriented_90": bool(meta.get("was_auto_oriented_90", False)),
             "flipped_180": bool(flipped_180),
         }

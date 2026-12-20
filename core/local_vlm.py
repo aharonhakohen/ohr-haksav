@@ -52,6 +52,42 @@ def _build_loopback_opener() -> urllib.request.OpenerDirector:
     )
 
 
+def list_local_vlm_models(
+    endpoint: Optional[str] = None,
+    timeout: float = 2.0,
+) -> list[str]:
+    """Queries a strictly loopback Ollama instance (/api/tags) and returns installed model names."""
+    base_url = (endpoint or os.environ.get("OHR_HAKSAV_LOCAL_VLM_URL") or DEFAULT_LOCAL_VLM_URL).strip().rstrip("/")
+    if not is_local_loopback_url(base_url):
+        return []
+    req = urllib.request.Request(f"{base_url}/api/tags", method="GET")
+    opener = _build_loopback_opener()
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        models = data.get("models") or []
+        return [str(m.get("name", "")).strip() for m in models if isinstance(m, dict) and m.get("name")]
+    except Exception:
+        return []
+
+
+def is_local_vlm_available(
+    endpoint: Optional[str] = None,
+    timeout: float = 1.5,
+) -> bool:
+    """Returns True only if a loopback Ollama server responds on /api/tags."""
+    base_url = (endpoint or os.environ.get("OHR_HAKSAV_LOCAL_VLM_URL") or DEFAULT_LOCAL_VLM_URL).strip().rstrip("/")
+    if not is_local_loopback_url(base_url):
+        return False
+    req = urllib.request.Request(f"{base_url}/api/tags", method="GET")
+    opener = _build_loopback_opener()
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            return 200 <= int(getattr(resp, "status", 200)) < 300
+    except Exception:
+        return False
+
+
 def refine_line_with_local_vlm(
     crop: Image.Image,
     draft_text: str,
@@ -75,7 +111,9 @@ def refine_line_with_local_vlm(
 
     prompt = (
         f"Transcribe ONLY the exact handwritten line text in this image ({language_hint}). "
-        f"Initial OCR draft: '{draft_text}'. Preserve Hebrew rabbinic abbreviations (e.g. רש\"י, בס\"ד, תוס'). "
+        f"Initial OCR draft: '{draft_text}'. Preserve Hebrew rabbinic abbreviations (e.g. רש\"י, בס\"ד, תוס', ה', ר'). "
+        "Keep mixed Hebrew and English words in logical reading order. "
+        "If part of the line is Wite-Out/erased or illegible, write [unclear]. "
         "Return only the corrected single line with no explanations or markdown."
     )
     payload = json.dumps(
@@ -100,6 +138,14 @@ def refine_line_with_local_vlm(
         with opener.open(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         cleaned = str(data.get("response", "")).strip()
-        return cleaned if cleaned else None
+        if not cleaned:
+            return None
+        # Keep strictly single-line output and reject runaway hallucination bloat
+        first_line = next((ln.strip() for ln in cleaned.splitlines() if ln.strip()), "")
+        if not first_line:
+            return None
+        if draft_text and len(first_line) > max(120, len(draft_text) * 4):
+            return None
+        return first_line
     except Exception:
         return None

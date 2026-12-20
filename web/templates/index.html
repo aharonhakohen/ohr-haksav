@@ -148,6 +148,21 @@
             <input type="checkbox" id="optShadows">
             <span data-i18n="opt_shadows">Shadow &amp; Lighting Cleaner</span>
           </label>
+          <label class="opt-check" title="Gently removes faint mirrored writing bleeding through thin looseleaf paper">
+            <input type="checkbox" id="optBleedthrough">
+            <span data-i18n="opt_bleedthrough">Bleed-Through Cleaner</span>
+          </label>
+          <label class="opt-check" style="gap:8px;" title="Optimizes OCR settings for cursive Hebrew, block Hebrew, block-print English, or faint pencil">
+            <span data-i18n="opt_preset">✍ Style:</span>
+            <select id="optPreset" class="styled-select" aria-label="Handwriting Style">
+              <option value="auto" selected>Auto (Default)</option>
+              <option value="he_cursive">Hebrew Cursive</option>
+              <option value="he_block">Hebrew Block</option>
+              <option value="en_print">English Block Print</option>
+              <option value="en_cursive">English Cursive</option>
+              <option value="faint_pencil">Faint Pencil / Thin Paper</option>
+            </select>
+          </label>
           <label class="opt-check" title="Detects and flattens pages photographed on a darker desk or background">
             <input type="checkbox" id="optAutoCrop" checked>
             <span data-i18n="opt_autocrop">Auto-Crop &amp; Flatten Desk</span>
@@ -448,6 +463,16 @@
             </select>
           </div>
           <div class="field">
+            <label for="expEnglishFont" data-i18n="exp_en_font_lbl">English Font</label>
+            <select id="expEnglishFont">
+              <option value="" selected>Same as Hebrew Font</option>
+              <option value="Calibri">Calibri</option>
+              <option value="Times New Roman">Times New Roman</option>
+              <option value="Arial">Arial</option>
+              <option value="Georgia">Georgia</option>
+            </select>
+          </div>
+          <div class="field">
             <label for="expLayout" data-i18n="exp_layout_lbl">Page Layout</label>
             <select id="expLayout">
               <option value="standard" selected data-i18n="exp_layout_standard">Standard (Page Break per Page)</option>
@@ -465,12 +490,18 @@
           </select>
         </div>
         <label class="opt-check">
+          <input type="checkbox" id="expSmartStructure" checked>
+          <span data-i18n="exp_smart_structure">Smart formatting (headings, bold item #s, underlines, sub-lists)</span>
+        </label>
+        <label class="opt-check">
           <input type="checkbox" id="expIncludeHeaders" checked>
           <span data-i18n="exp_include_headers">Include per-page headers and page numbers</span>
         </label>
       </div>
-      <div class="modal-foot">
+      <div class="modal-foot" style="flex-wrap:wrap; gap:6px;">
         <button type="button" id="cancelExportBtn" class="btn btn-ghost" data-i18n="cancel_btn">Cancel</button>
+        <button type="button" id="exportMdBtn" class="btn btn-ghost btn-sm" title="Download clean UTF-8 Markdown">Markdown (.md)</button>
+        <button type="button" id="exportHtmlBtn" class="btn btn-ghost btn-sm" title="Download BiDi HTML for Google Docs or printing to PDF">HTML / Docs</button>
         <button type="button" id="confirmExportBtn" class="btn btn-success" data-i18n-html="download_docx_btn">Download <bdi dir="ltr">.docx</bdi></button>
       </div>
     </div>

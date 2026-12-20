@@ -161,6 +161,14 @@ class HebrewTextEditor(QWidget):
         self.btn_next_uncertain.clicked.connect(self.jump_to_next_low_confidence_line)
         self.abbrev_bar.addWidget(self.btn_next_uncertain)
 
+        # Quick 1-click Editor Direction Pill (Auto/LTR/RTL toggle)
+        self.btn_dir_toggle = QPushButton("RTL ⇄ LTR")
+        self.btn_dir_toggle.setFixedHeight(25)
+        self.btn_dir_toggle.setStyleSheet("padding: 2px 7px; font-size: 11px;")
+        self.btn_dir_toggle.setToolTip("Toggle editor text direction (RTL / LTR)")
+        self.btn_dir_toggle.clicked.connect(lambda: self.set_text_direction(not self._is_ltr, hide_hebrew_abbr=False))
+        self.abbrev_bar.addWidget(self.btn_dir_toggle)
+
         # Find & Replace Toggle Button
         self.btn_find_toggle = QPushButton("🔍")
         self.btn_find_toggle.setFixedHeight(25)

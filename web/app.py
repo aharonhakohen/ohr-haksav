@@ -32,8 +32,15 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from core.bilingual_ocr import english_model_exists, get_english_model_variant, normalize_language_mode
+from core.bilingual_ocr import (
+    english_model_exists,
+    get_english_model_status,
+    get_english_model_variant,
+    normalize_language_mode,
+)
 from core.docx_exporter import export_notes_to_docx
+from core.exporters import export_notes_to_html, export_notes_to_markdown, find_libreoffice_soffice
+from core.image_loader import is_heif_supported
 from core.logger import log
 from core.ocr_engine import OCREngine, to_rgb_white_bg
 from core.resources import get_app_version
@@ -93,6 +100,7 @@ ALLOWED_EXPORT_FONTS = frozenset(
         "Arial",
         "Times New Roman",
         "Calibri",
+        "Georgia",
         "Miriam",
         "Narkisim",
         "Tahoma",
@@ -310,6 +318,8 @@ def _build_recognize_kwargs(
     high_accuracy: bool,
     cancel_event: threading.Event,
     auto_crop_desk: bool = True,
+    clean_bleedthrough: bool = False,
+    handwriting_preset: str = "auto",
 ) -> Dict[str, Any]:
     """Build per-request kwargs for engine.recognize_page with inspect.signature fallback for mocks."""
     kwargs: Dict[str, Any] = {
@@ -323,6 +333,8 @@ def _build_recognize_kwargs(
     optional_kwargs: Dict[str, Any] = {
         "clean_looseleaf": bool(clean_looseleaf),
         "clean_shadows_lines": bool(clean_shadows),
+        "clean_bleedthrough": bool(clean_bleedthrough),
+        "handwriting_preset": str(handwriting_preset or "auto"),
         "high_accuracy": bool(high_accuracy),
         "cancel_event": cancel_event,
     }
@@ -494,6 +506,8 @@ def _build_docx_bytes(
     layout_mode: str,
     include_page_headers: bool,
     base_direction: str = "auto",
+    english_font_name: Optional[str] = None,
+    smart_structure: bool = False,
 ) -> bytes:
     with tempfile.TemporaryDirectory() as tmpdir:
         out_path = Path(tmpdir) / "OhrHaKsav_Notes.docx"
@@ -504,9 +518,11 @@ def _build_docx_bytes(
             document_subtitle=document_subtitle,
             author_name=author_name,
             font_name=font_name,
+            english_font_name=english_font_name,
             layout_mode=layout_mode,
             include_page_headers=include_page_headers,
             base_direction=base_direction,
+            smart_structure=smart_structure,
         )
         return out_path.read_bytes()
 
@@ -595,9 +611,11 @@ class ExportDocxRequest(BaseModel):
     document_subtitle: str = Field("", max_length=240)
     author_name: str = Field("", max_length=200)
     font_name: str = "David"
+    english_font_name: Optional[str] = None
     layout_mode: Literal["standard", "continuous", "two_column"] = "standard"
     include_page_headers: bool = True
     base_direction: Literal["auto", "ltr", "rtl"] = "auto"
+    smart_structure: bool = False
 
 
 @app.get("/favicon.ico", include_in_schema=False)
@@ -633,14 +651,18 @@ async def index(request: Request) -> HTMLResponse:
 
 @app.get("/api/health")
 async def health() -> JSONResponse:
+    en_status = get_english_model_status()
     return JSONResponse(
         {
             "status": "ok",
             "version": APP_VERSION,
             "model_loaded": _ocr_engine is not None and _ocr_engine.is_ready(),
             "model_available": _model_checkpoint_exists(),
-            "english_model_available": english_model_exists(),
-            "english_model_variant": get_english_model_variant(),
+            "english_model_available": bool(en_status.get("available")),
+            "english_model_variant": en_status.get("active_variant"),
+            "english_installed_variants": en_status.get("installed_variants", []),
+            "heif_supported": is_heif_supported(),
+            "pdf_export_available": find_libreoffice_soffice() is not None,
         }
     )
 
@@ -768,6 +790,11 @@ async def api_reapply_rules(payload: ReapplyRulesRequest) -> JSONResponse:
 @app.post("/api/ocr/export-docx")
 async def api_export_docx(payload: ExportDocxRequest) -> StreamingResponse:
     safe_font = payload.font_name if payload.font_name in ALLOWED_EXPORT_FONTS else "David"
+    safe_en_font = (
+        payload.english_font_name
+        if payload.english_font_name and payload.english_font_name in ALLOWED_EXPORT_FONTS
+        else None
+    )
     pages_dicts = [p.model_dump() for p in payload.pages]
 
     try:
@@ -781,6 +808,8 @@ async def api_export_docx(payload: ExportDocxRequest) -> StreamingResponse:
             payload.layout_mode,
             payload.include_page_headers,
             payload.base_direction,
+            safe_en_font,
+            payload.smart_structure,
         )
     except Exception:
         log.exception("Failed to export Word document")
@@ -802,6 +831,62 @@ async def api_export_docx(payload: ExportDocxRequest) -> StreamingResponse:
     )
 
 
+@app.post("/api/ocr/export-markdown")
+async def api_export_markdown(payload: ExportDocxRequest) -> StreamingResponse:
+    pages_dicts = [p.model_dump() for p in payload.pages]
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_p = Path(tmpdir) / "notes.md"
+        export_notes_to_markdown(
+            pages_dicts,
+            str(out_p),
+            document_title=payload.document_title,
+            document_subtitle=payload.document_subtitle,
+            author_name=payload.author_name,
+            include_page_headers=payload.include_page_headers,
+            base_direction=payload.base_direction,
+        )
+        md_bytes = out_p.read_bytes()
+    ascii_clean = re.sub(r"[^A-Za-z0-9._-]+", "_", payload.document_title).strip("_") or "OhrHaKsav_Notes"
+    utf8_title = (payload.document_title.strip() or "OhrHaKsav_Notes").replace('"', "").replace("\r", "").replace("\n", "")
+    return StreamingResponse(
+        io.BytesIO(md_bytes),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{ascii_clean}.md"; filename*=UTF-8\'\'{quote(utf8_title + ".md")}'},
+    )
+
+
+@app.post("/api/ocr/export-html")
+async def api_export_html(payload: ExportDocxRequest) -> StreamingResponse:
+    safe_font = payload.font_name if payload.font_name in ALLOWED_EXPORT_FONTS else "David"
+    safe_en_font = (
+        payload.english_font_name
+        if payload.english_font_name and payload.english_font_name in ALLOWED_EXPORT_FONTS
+        else None
+    )
+    pages_dicts = [p.model_dump() for p in payload.pages]
+    with tempfile.TemporaryDirectory() as tmpdir:
+        out_p = Path(tmpdir) / "notes.html"
+        export_notes_to_html(
+            pages_dicts,
+            str(out_p),
+            document_title=payload.document_title,
+            document_subtitle=payload.document_subtitle,
+            author_name=payload.author_name,
+            font_name=safe_font,
+            english_font_name=safe_en_font,
+            include_page_headers=payload.include_page_headers,
+            base_direction=payload.base_direction,
+        )
+        html_bytes = out_p.read_bytes()
+    ascii_clean = re.sub(r"[^A-Za-z0-9._-]+", "_", payload.document_title).strip("_") or "OhrHaKsav_Notes"
+    utf8_title = (payload.document_title.strip() or "OhrHaKsav_Notes").replace('"', "").replace("\r", "").replace("\n", "")
+    return StreamingResponse(
+        io.BytesIO(html_bytes),
+        media_type="text/html; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{ascii_clean}.html"; filename*=UTF-8\'\'{quote(utf8_title + ".html")}'},
+    )
+
+
 @app.post("/api/ocr/scan-stream")
 async def scan_stream(
     request: Request,
@@ -809,6 +894,8 @@ async def scan_stream(
     rotations: str = Form("[]"),
     clean_looseleaf: bool = Form(True),
     clean_shadows: bool = Form(False),
+    clean_bleedthrough: bool = Form(False),
+    handwriting_preset: str = Form("auto"),
     high_accuracy: bool = Form(False),
     split_spread: bool = Form(False),
     auto_orient: bool = Form(True),
@@ -992,6 +1079,8 @@ async def scan_stream(
                                 high_accuracy=high_accuracy,
                                 cancel_event=cancel_event,
                                 auto_crop_desk=auto_crop_desk,
+                                clean_bleedthrough=clean_bleedthrough,
+                                handwriting_preset=handwriting_preset,
                             )
                             result = engine.recognize_page(pil_img, **rec_kwargs)
                             if cancel_event.is_set() or not isinstance(result, dict):

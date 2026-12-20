@@ -2825,7 +2825,9 @@ class MainWindow(QMainWindow):
         author = opts["author"]
         layout_mode = opts["layout_mode"]
         font_name = opts["font_name"]
+        english_font_name = opts.get("english_font_name")
         base_direction = opts.get("base_direction", "auto")
+        smart_structure = bool(opts.get("smart_structure", False))
         include_headers = opts["include_page_headers"]
 
         effective_english_hdrs = (
@@ -2872,9 +2874,11 @@ class MainWindow(QMainWindow):
                 document_subtitle=subtitle,
                 author_name=author_formatted,
                 font_name=font_name,
+                english_font_name=english_font_name,
                 layout_mode=layout_mode,
                 include_page_headers=include_headers,
                 base_direction=base_direction,
+                smart_structure=smart_structure,
             )
             resp = QMessageBox.question(
                 self,
