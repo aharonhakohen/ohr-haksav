@@ -269,7 +269,7 @@ class HebrewTextEditor(QWidget):
 
         opt = self.text_edit.document().defaultTextOption()
         opt.setTextDirection(Qt.LayoutDirection.RightToLeft)
-        opt.setAlignment(Qt.AlignmentFlag.AlignRight)
+        opt.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute)
         self.text_edit.document().setDefaultTextOption(opt)
 
         self.text_edit.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
@@ -339,7 +339,11 @@ class HebrewTextEditor(QWidget):
         self._is_ltr = bool(ltr)
         hide_abbr = self._is_ltr if hide_hebrew_abbr is None else bool(hide_hebrew_abbr)
         direction = Qt.LayoutDirection.LeftToRight if self._is_ltr else Qt.LayoutDirection.RightToLeft
-        align = Qt.AlignmentFlag.AlignLeft if self._is_ltr else Qt.AlignmentFlag.AlignRight
+        align = (
+            (Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignAbsolute)
+            if self._is_ltr
+            else (Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignAbsolute)
+        )
 
         self.text_edit.setLayoutDirection(direction)
         self.inp_find.setLayoutDirection(direction)

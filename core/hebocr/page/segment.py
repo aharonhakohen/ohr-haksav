@@ -431,6 +431,64 @@ def _is_hollow_checkbox(binary: np.ndarray, box: LineBox, char_height: float) ->
     return corners_hit >= 3
 
 
+def _filter_orphan_slivers(
+    binary: np.ndarray,
+    boxes: list[LineBox],
+    pitch: float,
+    char_height: float,
+) -> list[LineBox]:
+    """Drop thin descender/ascender + leftover-rule slivers sitting right beside a full line.
+
+    When a full text line has long descenders (e.g. Hebrew ן/ך/ץ/ק) crossing a faint ruled
+    line, `find_lines` or `split_tall` can emit a shallow, wide, mostly-blank strip holding
+    only the tail tips. Such slivers trigger severe OCR hallucinations (especially when
+    routed to an English decoder). Real short text lines have body-level height or dense ink.
+    """
+    if len(boxes) <= 1:
+        return boxes
+
+    max_sliver_h = max(10.0, char_height * 0.55)
+    max_pitch_h = pitch * 0.40
+    min_sliver_w = max(24.0, char_height * 2.5)
+    tall_col_px = max(3, int(round(char_height * 0.30)))
+    max_v_gap = pitch * 0.45
+
+    kept: list[LineBox] = []
+    for i, b in enumerate(boxes):
+        if b.h >= max_sliver_h or b.h >= max_pitch_h or b.w < min_sliver_w:
+            kept.append(b)
+            continue
+
+        # Must sit tightly adjacent above/below a taller horizontally overlapping text line
+        has_adjacent_full_line = False
+        for j, other in enumerate(boxes):
+            if i == j or other.h < max(char_height * 0.80, b.h * 1.8):
+                continue
+            h_ov = min(b.x + b.w, other.x + other.w) - max(b.x, other.x)
+            if h_ov < 0.50 * b.w:
+                continue
+            v_gap = max(b.y, other.y) - min(b.y + b.h, other.y + other.h)
+            if v_gap <= max_v_gap:
+                has_adjacent_full_line = True
+                break
+
+        if not has_adjacent_full_line:
+            kept.append(b)
+            continue
+
+        roi = binary[b.y : b.y + b.h, b.x : b.x + b.w] > 0
+        if roi.size == 0:
+            continue
+        col_counts = roi.sum(axis=0)
+        ink_col_frac = float(np.mean(col_counts > 0))
+        tall_col_frac = float(np.mean(col_counts >= tall_col_px))
+        # Drop sparse tail-only strips (even if joined horizontally by a thin leftover ruled line)
+        if ink_col_frac < 0.22 or tall_col_frac < 0.12:
+            continue
+        kept.append(b)
+    return kept
+
+
 def _is_hollow_frame(
     smeared_roi: np.ndarray,
     ch: float,
@@ -913,6 +971,7 @@ def segment_page(image: Image.Image, max_side: int = 2000, deskew: bool = True, 
         if not _is_flat_horizontal_stroke(binary, b, char_height)
         and not _is_hollow_checkbox(binary, b, char_height)
     ]
+    boxes = _filter_orphan_slivers(binary, boxes, pitch, char_height)
     gutters = detect_column_gutters(boxes, pitch, char_height=char_height)
     boxes = merge_overlapping(
         boxes,
