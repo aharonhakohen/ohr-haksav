@@ -204,6 +204,8 @@ class Recognizer:
         images: list[Image.Image],
         batch_size: int = 12,
         return_confidence: bool = False,
+        cancel_event=None,
+        progress_callback=None,
         **read_kwargs,
     ):
         """Read each line at several horizontal scales, keep the most confident.
@@ -227,13 +229,24 @@ class Recognizer:
                 images,
                 batch_size=batch_size,
                 return_confidence=return_confidence,
+                cancel_event=cancel_event,
+                progress_callback=progress_callback,
                 **read_kwargs,
+            )
+
+        def _cancelled() -> bool:
+            return bool(
+                cancel_event is not None
+                and callable(getattr(cancel_event, "is_set", None))
+                and cancel_event.is_set()
             )
 
         best_text = [""] * len(images)
         best_score = [float("-inf")] * len(images)
 
-        for scale in self.TTA_SCALES[:n_views]:
+        for view_idx, scale in enumerate(self.TTA_SCALES[:n_views]):
+            if _cancelled():
+                break
             if scale == 1.0:
                 views = images
             else:
@@ -243,11 +256,25 @@ class Recognizer:
                     )
                     for im in images
                 ]
+
+            view_cb = None
+            if progress_callback is not None:
+                lo = 20 + int(round((view_idx / n_views) * 75))
+                hi = 20 + int(round(((view_idx + 1) / n_views) * 75))
+
+                def view_cb(raw_pct: int, raw_total: int, label: str = "", _lo: int = lo, _hi: int = hi, _vi: int = view_idx) -> None:
+                    frac = max(0.0, min(1.0, (float(raw_pct) / max(1.0, float(raw_total)) - 0.20) / 0.75))
+                    pct = _lo + int(round(frac * (_hi - _lo)))
+                    msg = f"Pass {_vi + 1}/{n_views}: {label}" if label else f"Pass {_vi + 1}/{n_views}..."
+                    progress_callback(pct, 100, msg)
+
             texts, confs = self.read(
                 views,
                 batch_size=batch_size,
                 return_confidence=True,
                 emitting_only=True,
+                cancel_event=cancel_event,
+                progress_callback=view_cb,
                 **read_kwargs,
             )
             for i, (text, conf) in enumerate(zip(texts, confs)):
@@ -306,8 +333,6 @@ class Recognizer:
             "progress_callback": progress_callback,
         }
         if self.tta and self.tta > 1:
-            read_kwargs.pop("cancel_event", None)
-            read_kwargs.pop("progress_callback", None)
             texts, confs = self.read_tta(crops, return_confidence=True, **read_kwargs)
         else:
             texts, confs = self.read(crops, return_confidence=True, **read_kwargs)

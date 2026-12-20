@@ -398,3 +398,57 @@ def test_processing_eta_metadata_and_bilingual_progress_callbacks() -> None:
     done_ev = next(ev for ev in events if ev["type"] == "done")
     assert done_ev["phase"] == "done"
     assert isinstance(done_ev["elapsed_ms"], int) and done_ev["elapsed_ms"] >= 0
+
+
+def test_robots_opengraph_brand_png_and_tta_progress_forwarding() -> None:
+    """Web app serves robots.txt, og:image PNG, OG tags, and read_tta forwards progress & cancel."""
+    import threading
+    from PIL import Image
+    from core.hebocr.recognize import Recognizer
+    from web.app import TORAH_TOOLS_HUB_URL
+
+    client = TestClient(app)
+    r_robots = client.get("/robots.txt")
+    assert r_robots.status_code == 200
+    assert "Disallow: /api/" in r_robots.text
+    assert r_robots.headers["content-type"].startswith("text/plain")
+
+    r_png = client.get("/assets/ohr_haksav.png")
+    assert r_png.status_code == 200
+    assert r_png.headers["content-type"].startswith("image/png")
+
+    r_home = client.get("/")
+    assert r_home.status_code == 200
+    for marker in ('property="og:title"', 'property="og:image"', 'name="twitter:card"', "/assets/ohr_haksav.png"):
+        assert marker in r_home.text
+    assert "davka-converter-805981380730.us-east1.run.app" in TORAH_TOOLS_HUB_URL
+
+    # Verify read_tta forwards scaled progress_callback and honors cancel_event
+    dummy = object.__new__(Recognizer)
+    dummy.tta = 2
+    calls = []
+
+    def _fake_read(imgs, batch_size=12, return_confidence=False, emitting_only=False, cancel_event=None, progress_callback=None, **kw):
+        calls.append(len(imgs))
+        if progress_callback is not None:
+            progress_callback(58, 100, "Reading line 1 of 2...")
+            progress_callback(95, 100, "Reading line 2 of 2...")
+        return (["שלום"] * len(imgs), [0.9] * len(imgs))
+
+    dummy.read = _fake_read
+    events = []
+    crops = [Image.new("RGB", (40, 16), "white"), Image.new("RGB", (40, 16), "white")]
+    texts, confs = dummy.read_tta(crops, return_confidence=True, progress_callback=lambda d, t, lbl: events.append((d, t, lbl)))
+    assert len(calls) == 2
+    assert len(texts) == len(confs) == 2
+    assert len(events) == 4
+    assert [d for d, _, _ in events] == sorted(d for d, _, _ in events)
+    assert events[0][2].startswith("Pass 1/2:")
+    assert events[-1][2].startswith("Pass 2/2:")
+
+    # Pre-cancelled event stops immediately with zero calls
+    calls.clear()
+    ev_cancel = threading.Event()
+    ev_cancel.set()
+    dummy.read_tta(crops, return_confidence=True, cancel_event=ev_cancel)
+    assert calls == []
