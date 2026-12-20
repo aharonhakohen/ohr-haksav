@@ -1,5 +1,33 @@
 # Release Notes — Ohr HaKsav (אור הכתב)
 
+## [v1.6.8] — 2026-12-19
+
+### Explanatory Title:
+**Fix Windows Installer License Checkbox & Add Offline Typed/Printed Hebrew & English OCR**
+
+### Summary in Plain English:
+Version `v1.6.8` fixes a bug in the Windows Setup Wizard where **Next >** was disabled while the Free Use Terms checkbox was checked (and only enabled when unchecked), and adds fast, 100% offline scanning and OCR for **typed / printed Hebrew, English, and mixed notes** powered by HeOCR's lightweight Apache-2.0 `heocr-reader-modern` ONNX model (~16.9 MB).
+
+> **Upgrade Note:** Because both the Windows installer wizard itself and the new bundled `onnxruntime` + printed OCR model are updated, please install **`OhrHaKsav_Setup_v1.6.8.exe`** (rather than a code-only delta patch). Your handwriting profiles, mistake memory bank, and settings in `%APPDATA%` are completely preserved during upgrade.
+
+### What Changed & How to Use It:
+1. **Fixed Windows Setup Wizard License Checkbox (`installer/setup_gui.py`)**:
+   - Qt's mandatory-field check (`accept_terms*`) previously treated the checkbox's initial checked state as "incomplete," inverting the **Next >** button.
+   - A dedicated `_TermsWelcomePage` now explicitly keeps **Next >** enabled when **I accept the Free Use Terms & Chelek b'Torah Dedication** is checked and disabled whenever it is unchecked.
+2. **Offline Typed & Printed Hebrew / English OCR (`core/printed_ocr.py`, `core/ocr_engine.py`)**:
+   - Previously, `Mishkefet-v1` (trained strictly on cursive Hebrew handwriting) produced garbled output on printed/typed Hebrew fonts.
+   - Bundles `heocr_lines_modern.onnx` (~16.9 MB, Apache-2.0, CPU ONNX Runtime) to transcribe typed Hebrew, English, numbers, punctuation, and mixed lines (David, Arial, FrankRuehl, Times New Roman, Calibri, Tahoma, etc.) accurately in milliseconds per line—even from tilted/shadowed phone photos.
+   - Includes a pure-Python visual-to-logical Unicode BiDi converter (mirroring brackets in RTL runs, preserving embedded English phrases, dates, times, citations, geresh/gershayim, and fixing Hebrew-flanked Latin `o` misreads).
+3. **New Presets & Automatic Typed-Page Rescue (`ui/main_window.py`, `ui/i18n.py`, `web/app.py`, `web/templates/index.html`, `web/static/app.js`)**:
+   - Choose **Typed / Printed (Hebrew & English)**, **Typed / Printed Hebrew**, or **Typed / Printed English** under **Scan & OCR → Text & Style Preset** (Desktop) or the **Style** dropdown (Web Studio) for the fastest printed-text workflow.
+   - Even if you leave **Auto (Default — Handwriting & Typed)** selected, Ohr HaKsav automatically detects when a Hebrew page reads as typed gibberish and rescues it with the offline printed model whenever confidence is ≥ 90% and dictionary validity improves substantially.
+   - Supports 180° upright auto-flip, region re-scanning, and automatic editor RTL/LTR switching for typed pages.
+4. **Build, Download Script & CI Parity (`scripts/download_model.py`, `build_exe.py`, `main.py`, `requirements.txt`, `requirements-web.txt`, `Dockerfile`, `.github/workflows/ci.yml`)**:
+   - Adds `python scripts/download_model.py --printed` (and `--printed-only`) with SHA-256 verification and Apache-2.0 `LICENSE`/`NOTICE`/`CREDITS` downloads.
+   - Bundles `onnxruntime` and `core.printed_ocr` into the standalone Windows build and verifies loading inside `OhrHaKsav.exe --self-test`.
+
+---
+
 ## [v1.6.7] — 2026-12-19
 
 ### Explanatory Title:
