@@ -58,6 +58,7 @@
       opt_lang_en: "Force English Only",
       opt_looseleaf: "Looseleaf Paper Cleaner",
       opt_shadows: "Shadow & Lighting Cleaner",
+      opt_autocrop: "Auto-Crop & Flatten Desk",
       opt_spread: "Split Two-Page Spread",
       opt_beam: "High-Accuracy Mode",
       opt_slower: "(slower)",
@@ -102,6 +103,10 @@
       exp_layout_standard: "Standard (Page Break per Page)",
       exp_layout_continuous: "Continuous Flow",
       exp_layout_two_col: "Two-Column Sefer / Kuntres",
+      exp_direction_lbl: "Text Direction",
+      exp_dir_auto: "Auto (match dominant language)",
+      exp_dir_ltr: "English-base (LTR with inline Hebrew)",
+      exp_dir_rtl: "Hebrew-base (RTL with inline English)",
       exp_include_headers: "Include per-page headers and page numbers",
       download_docx_btn: "Download <bdi dir=\"ltr\">.docx</bdi>",
       rules_modal_title: "📚 My Learned Rules & Scribe Profiles",
@@ -156,6 +161,7 @@
       opt_lang_en: "אנגלית בלבד",
       opt_looseleaf: "ניקוי דף שורות וחורי קלסר",
       opt_shadows: "ניקוי צללים ותאורה",
+      opt_autocrop: "חיתוך ויישור רקע שולחן",
       opt_spread: "פיצול כפולת עמודים (ימין-שמאל)",
       opt_beam: "מצב דיוק גבוה",
       opt_slower: "(איטי יותר)",
@@ -200,6 +206,10 @@
       exp_layout_standard: "רגילה (מעבר עמוד בין דפים)",
       exp_layout_continuous: "רצף אחד",
       exp_layout_two_col: "ספר / קונטרס בשתי עמודות",
+      exp_direction_lbl: "כיוון טקסט",
+      exp_dir_auto: "אוטומטי (לפי השפה הדומיננטית)",
+      exp_dir_ltr: "בסיס אנגלית (LTR עם עברית משולבת)",
+      exp_dir_rtl: "בסיס עברית (RTL עם אנגלית משולבת)",
       exp_include_headers: "כלול כותרות ומספרי עמודים לכל דף",
       download_docx_btn: "הורד <bdi dir=\"ltr\">.docx</bdi>",
       rules_modal_title: "📚 הכללים שלמדתי ופרופילי כתב יד",
@@ -261,6 +271,7 @@
   const optLanguage = document.getElementById("optLanguage");
   const optLooseleaf = document.getElementById("optLooseleaf");
   const optShadows = document.getElementById("optShadows");
+  const optAutoCrop = document.getElementById("optAutoCrop");
   const optSpread = document.getElementById("optSpread");
   const optBeam = document.getElementById("optBeam");
 
@@ -378,6 +389,7 @@
   const expAuthor = document.getElementById("expAuthor");
   const expFont = document.getElementById("expFont");
   const expLayout = document.getElementById("expLayout");
+  const expDirection = document.getElementById("expDirection");
   const expIncludeHeaders = document.getElementById("expIncludeHeaders");
   const toastEl = document.getElementById("toastEl");
 
@@ -2458,6 +2470,7 @@
       fd.append("ocr_language", optLanguage ? optLanguage.value : "he");
       fd.append("clean_looseleaf", String(optLooseleaf.checked));
       fd.append("clean_shadows", String(optShadows.checked));
+      fd.append("auto_crop_desk", String(optAutoCrop ? optAutoCrop.checked : true));
       fd.append("high_accuracy", String(optBeam.checked));
       fd.append("split_spread", String(optSpread.checked));
       fd.append("auto_orient", "true");
@@ -3225,21 +3238,28 @@
       ? 'מייצר <bdi dir="ltr">.docx</bdi>...'
       : 'Generating <bdi dir="ltr">.docx</bdi>...';
     try {
+      const chosenDir = (expDirection && expDirection.value) || "auto";
+      const allTextSample = scannedPages.map(function (pg) { return pg.text || ""; }).join("\n");
+      const hebCount = (allTextSample.match(/[\u0590-\u05FF]/g) || []).length;
+      const latCount = (allTextSample.match(/[A-Za-z]/g) || []).length;
+      const isLtrExport = chosenDir === "ltr" || (chosenDir === "auto" && latCount > hebCount * 1.25);
+      const defaultPagePrefix = isLtrExport ? "Page " : "עמוד ";
       const payload = {
         pages: scannedPages.map(function (pg, idx) {
           return {
             page_num: idx + 1,
-            title: pg.title || ("עמוד " + (idx + 1)),
+            title: pg.title || (defaultPagePrefix + (idx + 1)),
             text: pg.text || "",
             date: ""
           };
         }),
-        document_title: expDocTitle.value || "שיעורי תורה וחידושים",
+        document_title: expDocTitle.value || (isLtrExport ? "Handwritten Notes" : "שיעורי תורה וחידושים"),
         document_subtitle: expDocSubtitle.value || "",
         author_name: expAuthor.value || "",
         font_name: expFont.value || "David",
         layout_mode: expLayout.value || "standard",
-        include_page_headers: Boolean(expIncludeHeaders.checked)
+        include_page_headers: Boolean(expIncludeHeaders.checked),
+        base_direction: chosenDir
       };
       const res = await fetch("/api/ocr/export-docx", {
         method: "POST",

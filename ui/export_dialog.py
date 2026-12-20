@@ -77,6 +77,12 @@ class WordExportDialog(QDialog):
                 self.cmb_font.setCurrentIndex(idx)
         fmt_form.addRow(t("export_lbl_font"), self.cmb_font)
 
+        self.cmb_direction = QComboBox()
+        self.cmb_direction.addItem(t("export_dir_auto"), "auto")
+        self.cmb_direction.addItem(t("export_dir_ltr"), "ltr")
+        self.cmb_direction.addItem(t("export_dir_rtl"), "rtl")
+        fmt_form.addRow(t("export_lbl_direction"), self.cmb_direction)
+
         self.chk_headers = QCheckBox(t("export_chk_headers"))
         self.chk_headers.setChecked(True)
         fmt_form.addRow("", self.chk_headers)
@@ -102,5 +108,6 @@ class WordExportDialog(QDialog):
             "author": self.inp_author.text().strip(),
             "layout_mode": self.cmb_layout.currentData(),
             "font_name": self.cmb_font.currentText(),
+            "base_direction": self.cmb_direction.currentData() or "auto",
             "include_page_headers": self.chk_headers.isChecked(),
         }

@@ -1687,21 +1687,23 @@ class MainWindow(QMainWindow):
             return
         mode = getattr(self.ocr_engine, "language_mode", "he+en")
         if mode == "en":
-            self.editor.set_text_direction(ltr=True)
+            self.editor.set_text_direction(ltr=True, hide_hebrew_abbr=True)
             return
         if mode == "he":
-            self.editor.set_text_direction(ltr=False)
+            self.editor.set_text_direction(ltr=False, hide_hebrew_abbr=False)
             return
         boxes = (pdata or {}).get("lines_boxes") or []
         detected = {ln.get("language", "he") for ln in boxes if isinstance(ln, dict)}
+        txt = (pdata or {}).get("edited_text") or (pdata or {}).get("post_ocr_text") or ""
+        heb_n = len(_HEB_TEXT_RE.findall(txt))
+        lat_n = len(_LAT_TEXT_RE.findall(txt))
         if detected and "en" in detected and not ("he" in detected or "mixed" in detected):
-            self.editor.set_text_direction(ltr=True)
+            self.editor.set_text_direction(ltr=True, hide_hebrew_abbr=False)
+        elif lat_n > 0 and (heb_n == 0 or lat_n > heb_n * 1.25):
+            # English-primary mixed notes edit LTR while keeping Torah abbreviation chips accessible
+            self.editor.set_text_direction(ltr=True, hide_hebrew_abbr=False)
         else:
-            txt = (pdata or {}).get("edited_text") or (pdata or {}).get("post_ocr_text") or ""
-            if txt.strip() and _LAT_TEXT_RE.search(txt) and not _HEB_TEXT_RE.search(txt):
-                self.editor.set_text_direction(ltr=True)
-            else:
-                self.editor.set_text_direction(ltr=False)
+            self.editor.set_text_direction(ltr=False, hide_hebrew_abbr=False)
 
     @staticmethod
     def _rotate_boxes_for_page(boxes: list, old_w: int, old_h: int, cw_deg: int):
@@ -2802,12 +2804,18 @@ class MainWindow(QMainWindow):
             (p.get("edited_text") or "").strip() or (p.get("raw_text") or "").strip()
             for p in self.pages
         )
+        from core.docx_exporter import detect_dominant_direction, export_notes_to_docx
+
         english_only = bool(
             (all_texts.strip() and _LAT_TEXT_RE.search(all_texts) and not _HEB_TEXT_RE.search(all_texts))
             or (not all_texts.strip() and self.ocr_engine.language_mode == "en")
         )
+        english_primary = bool(
+            english_only
+            or (all_texts.strip() and not detect_dominant_direction(all_texts, default_rtl=True))
+        )
 
-        exp_dlg = WordExportDialog(self, english_mode=english_only)
+        exp_dlg = WordExportDialog(self, english_mode=english_primary)
         if exp_dlg.exec() != QDialog.DialogCode.Accepted:
             return
 
@@ -2817,7 +2825,13 @@ class MainWindow(QMainWindow):
         author = opts["author"]
         layout_mode = opts["layout_mode"]
         font_name = opts["font_name"]
+        base_direction = opts.get("base_direction", "auto")
         include_headers = opts["include_page_headers"]
+
+        effective_english_hdrs = (
+            (base_direction == "ltr")
+            or (base_direction == "auto" and english_primary)
+        )
 
         safe_title = "".join(c for c in title if c.isalnum() or c in (" ", "_", "-")).strip() or "Notes"
         docs_dir = _get_windows_documents_dir()
@@ -2834,7 +2848,7 @@ class MainWindow(QMainWindow):
         for i, p in enumerate(self.pages):
             text = (p.get("edited_text") or "").strip() or (p.get("raw_text") or "").strip()
             if text:
-                pg_lbl = f"Page {i + 1} ({p['filename']})" if english_only else f"עמוד {i + 1} ({p['filename']})"
+                pg_lbl = f"Page {i + 1} ({p['filename']})" if effective_english_hdrs else f"עמוד {i + 1} ({p['filename']})"
                 pages_to_export.append({
                     "page_num": i + 1,
                     "title": pg_lbl,
@@ -2847,11 +2861,10 @@ class MainWindow(QMainWindow):
 
         try:
             author_formatted = (
-                (f"Notes by {author}" if english_only else f"הערות וחידושים מאת {author}")
+                (f"Notes by {author}" if effective_english_hdrs else f"הערות וחידושים מאת {author}")
                 if author
                 else ""
             )
-            from core.docx_exporter import export_notes_to_docx
             export_notes_to_docx(
                 pages_to_export,
                 out_path,
@@ -2861,6 +2874,7 @@ class MainWindow(QMainWindow):
                 font_name=font_name,
                 layout_mode=layout_mode,
                 include_page_headers=include_headers,
+                base_direction=base_direction,
             )
             resp = QMessageBox.question(
                 self,

@@ -148,6 +148,10 @@
             <input type="checkbox" id="optShadows">
             <span data-i18n="opt_shadows">Shadow &amp; Lighting Cleaner</span>
           </label>
+          <label class="opt-check" title="Detects and flattens pages photographed on a darker desk or background">
+            <input type="checkbox" id="optAutoCrop" checked>
+            <span data-i18n="opt_autocrop">Auto-Crop &amp; Flatten Desk</span>
+          </label>
           <label class="opt-check" title="Splits open two-page notebook photos in Hebrew Right-to-Left order">
             <input type="checkbox" id="optSpread">
             <span data-i18n="opt_spread">Split Two-Page Spread</span>
@@ -451,6 +455,14 @@
               <option value="two_column" data-i18n="exp_layout_two_col">Two-Column Sefer / Kuntres</option>
             </select>
           </div>
+        </div>
+        <div class="field">
+          <label for="expDirection" data-i18n="exp_direction_lbl">Text Direction</label>
+          <select id="expDirection">
+            <option value="auto" selected data-i18n="exp_dir_auto">Auto (match dominant language)</option>
+            <option value="ltr" data-i18n="exp_dir_ltr">English-base (LTR with inline Hebrew)</option>
+            <option value="rtl" data-i18n="exp_dir_rtl">Hebrew-base (RTL with inline English)</option>
+          </select>
         </div>
         <label class="opt-check">
           <input type="checkbox" id="expIncludeHeaders" checked>

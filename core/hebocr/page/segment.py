@@ -96,7 +96,7 @@ def _oriented_line_kernel(length: int, angle_deg: float) -> np.ndarray:
     return kernel
 
 
-def remove_rules(binary: np.ndarray, pitch: float, angles=(-2.0, -1.0, -0.4, 0.0, 0.4, 1.0, 2.0)) -> np.ndarray:
+def remove_rules(binary: np.ndarray, pitch: float, angles=(-3.0, -2.0, -1.0, -0.4, 0.0, 0.4, 1.0, 2.0, 3.0)) -> np.ndarray:
     """Erase printed rules -- both the horizontal lines and the margin rules.
 
     Must run *after* deskewing. A ruled line drifts vertically across the page
@@ -106,10 +106,14 @@ def remove_rules(binary: np.ndarray, pitch: float, angles=(-2.0, -1.0, -0.4, 0.0
 
     Only *thin* long runs are removed. A long run that is also thick is a
     deliberate pen stroke -- a table border or an underline -- and erasing it
-    would punch a hole through the writing that sits on it.
+    would punch a hole through the writing that sits on it. Vertical rules
+    require a longer span (3x pitch) so tall straight pen digits ('1', 'l', 'I')
+    adjacent to a margin line are never erased.
     """
-    length = max(40, int(pitch * 2.0))
-    thickness = max(3, int(pitch * 0.28))
+    h_length = max(40, int(pitch * 2.0))
+    v_length = max(64, int(pitch * 3.0))
+    h_thickness = max(3, int(pitch * 0.28))
+    v_thickness = max(3, min(int(pitch * 0.16), 8))
 
     # A photographed page is never perfectly flat or perfectly square to the
     # lens, so its rules sag and tilt by a degree or two. A single flat kernel
@@ -119,15 +123,15 @@ def remove_rules(binary: np.ndarray, pitch: float, angles=(-2.0, -1.0, -0.4, 0.0
     horizontal = np.zeros_like(binary)
     for angle in angles:
         horizontal = cv2.bitwise_or(
-            horizontal, cv2.morphologyEx(binary, cv2.MORPH_OPEN, _oriented_line_kernel(length, angle))
+            horizontal, cv2.morphologyEx(binary, cv2.MORPH_OPEN, _oriented_line_kernel(h_length, angle))
         )
     vertical = np.zeros_like(binary)
     for angle in angles:
-        kernel = np.ascontiguousarray(_oriented_line_kernel(length, angle).T)
+        kernel = np.ascontiguousarray(_oriented_line_kernel(v_length, angle).T)
         vertical = cv2.bitwise_or(vertical, cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel))
 
     out = binary
-    for runs, thin_kernel in ((horizontal, (1, thickness)), (vertical, (thickness, 1))):
+    for runs, thin_kernel in ((horizontal, (1, h_thickness)), (vertical, (v_thickness, 1))):
         # A long run that is also thick is a pen stroke -- a table border or an
         # underline -- and cutting it would punch through the writing on it.
         thick = cv2.morphologyEx(
@@ -141,9 +145,9 @@ def remove_rules(binary: np.ndarray, pitch: float, angles=(-2.0, -1.0, -0.4, 0.0
 def estimate_char_height(binary: np.ndarray) -> float:
     """Estimate typical character body height from filtered connected components.
 
-    Decouples character stroke scale from vertical line-to-line pitch so sparse
-    pages with wide inter-line spacing (120px-180px) never drop valid text lines
-    or over-smear across columns, and single lines never get sliced in half.
+    Uses area-aware statistics so tiny bleed-through dots or punctuation specks
+    cannot collapse the estimated stroke scale on thin ruled notebook photos,
+    while keeping sparse/large pages accurate.
     """
     h, w = binary.shape[:2]
     n, _, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
@@ -152,12 +156,15 @@ def estimate_char_height(binary: np.ndarray) -> float:
 
     max_bh = max(24, int(h * 0.15))
     max_bw = max(24, int(w * 0.25))
+    min_area = max(18, int(round(h * w * 0.000010)))
+    min_bh = max(7, int(round(h * 0.0038)))
     heights: list[int] = []
+    areas: list[int] = []
     for i in range(1, n):
         bw = int(stats[i, cv2.CC_STAT_WIDTH])
         bh = int(stats[i, cv2.CC_STAT_HEIGHT])
         area = int(stats[i, cv2.CC_STAT_AREA])
-        if bh < 6 or bw < 2 or area < 12:
+        if bh < min_bh or bw < 2 or area < min_area:
             continue
         if bh > max_bh or bw > max_bw:
             continue
@@ -165,14 +172,24 @@ def estimate_char_height(binary: np.ndarray) -> float:
         if bw > bh * 6:
             continue
         heights.append(bh)
+        areas.append(area)
 
     if len(heights) >= 5:
-        med = float(np.median(heights))
+        # Area-weighted median suppresses noise from abundant tiny specks/dots
+        pairs = sorted(zip(heights, areas), key=lambda p: p[0])
+        total_area = float(sum(a for _, a in pairs))
+        cum = 0.0
+        w_med = float(pairs[len(pairs) // 2][0])
+        for ch_val, a_val in pairs:
+            cum += a_val
+            if cum >= 0.50 * total_area:
+                w_med = float(ch_val)
+                break
         if len(heights) >= 12:
-            body = [ch for ch in heights if med * 0.50 <= ch <= med * 2.8]
+            body = [ch for ch in heights if w_med * 0.55 <= ch <= w_med * 2.4]
         else:
-            body = [ch for ch in heights if ch >= med * 0.55]
-        return float(np.percentile(body, 60)) if body else med
+            body = [ch for ch in heights if ch >= w_med * 0.55]
+        return float(np.percentile(body, 60)) if body else w_med
     if heights:
         return float(np.median(heights))
     return 24.0
@@ -220,7 +237,18 @@ def estimate_line_pitch(binary: np.ndarray, char_height: float | None = None) ->
         # Avoid tiny ripples (< 25% of strongest peak) from faint ruling lines
         valid_peaks = [p for p in peaks if window[p] >= 0.25 * max_val]
         chosen = valid_peaks[0] if valid_peaks else int(np.argmax(window))
-        return float(lo + chosen)
+        lag = float(lo + chosen)
+        # Guard against pitch-doubling (e.g. 2x ruled-line pitch winning autocorrelation)
+        if lag >= ch * 5.2:
+            half_target = int(round(lag * 0.5)) - lo
+            half_hits = [
+                p for p in peaks
+                if abs(p - half_target) <= max(4, int(round(lag * 0.10)))
+                and window[p] >= 0.50 * window[chosen]
+            ]
+            if half_hits:
+                lag = float(lo + max(half_hits, key=lambda p: window[p]))
+        return lag
 
     if float(np.max(window)) > 0:
         return float(lo + int(np.argmax(window)))
@@ -726,6 +754,11 @@ def merge_overlapping(
 
     gap_limit = max_gap if max_gap is not None else pitch * 1.8
     active_gutters = gutters or []
+    single_col_row_gap = (
+        max(gap_limit, pitch * 3.0)
+        if not active_gutters
+        else gap_limit
+    )
     current = list(boxes)
 
     while True:
@@ -734,14 +767,20 @@ def merge_overlapping(
         changed = False
         for box in current:
             placed = False
+            b_cy = box.y + box.h * 0.5
             for i, other in enumerate(merged):
                 v_overlap = min(box.y + box.h, other.y + other.h) - max(box.y, other.y)
                 shorter = min(box.h, other.h)
+                taller = max(box.h, other.h)
                 h_gap = max(box.x, other.x) - min(box.x + box.w, other.x + other.w)
+                o_cy = other.y + other.h * 0.5
+                same_row = abs(b_cy - o_cy) <= pitch * 0.36
+                allow_wide = (not active_gutters) and same_row and shorter > 0 and (taller / float(shorter)) <= 3.0
+                eff_gap = single_col_row_gap if allow_wide else gap_limit
                 if (
                     shorter > 0
-                    and v_overlap > shorter * 0.4
-                    and h_gap < gap_limit
+                    and v_overlap > shorter * (0.35 if allow_wide else 0.4)
+                    and h_gap < eff_gap
                     and not _crosses_gutter(box, other, active_gutters)
                 ):
                     x0 = min(box.x, other.x)
@@ -760,7 +799,7 @@ def merge_overlapping(
     return current
 
 
-def _sort_single_column_rtl(boxes: list[LineBox], pitch: float) -> list[LineBox]:
+def _sort_single_column(boxes: list[LineBox], pitch: float, rtl: bool = True) -> list[LineBox]:
     if not boxes:
         return []
     ordered = sorted(boxes, key=lambda b: b.y + b.h / 2)
@@ -772,28 +811,34 @@ def _sort_single_column_rtl(boxes: list[LineBox], pitch: float) -> list[LineBox]
             rows[-1].append(box)
         else:
             rows.append([box])
-    return [b for row in rows for b in sorted(row, key=lambda b: -(b.x + b.w))]
+    if rtl:
+        return [b for row in rows for b in sorted(row, key=lambda b: -(b.x + b.w))]
+    return [b for row in rows for b in sorted(row, key=lambda b: b.x)]
+
+
+def _sort_single_column_rtl(boxes: list[LineBox], pitch: float) -> list[LineBox]:
+    return _sort_single_column(boxes, pitch, rtl=True)
 
 
 def reading_order(
     boxes: list[LineBox],
     pitch: float,
     gutters: list[int] | None = None,
+    rtl: bool = True,
 ) -> list[LineBox]:
-    """Sort into Hebrew reading order: columns right-to-left, and within each column
-    rows top-to-bottom then right-to-left.
+    """Sort into reading order: columns right-to-left (Hebrew) or left-to-right (English),
+    and within each column rows top-to-bottom then RTL or LTR.
 
     When vertical column gutters are detected (e.g. 2-column Sefer / table layout),
     full-width headings/dividers that cross a gutter stay in their vertical position
-    while each column block reads its entire Right column top-to-bottom before the
-    Left column, preventing left/right column interleaving.
+    while each column block reads completely before moving to the next column.
     """
     if not boxes:
         return []
 
     active_gutters = detect_column_gutters(boxes, pitch) if gutters is None else gutters
     if not active_gutters:
-        return _sort_single_column_rtl(boxes, pitch)
+        return _sort_single_column(boxes, pitch, rtl=rtl)
 
     def _is_spanning(b: LineBox) -> bool:
         return any(b.x < g < (b.x + b.w) for g in active_gutters)
@@ -810,10 +855,9 @@ def reading_order(
             cx = b.x + b.w * 0.5
             col_idx = sum(1 for g in active_gutters if cx >= g)
             buckets.setdefault(col_idx, []).append(b)
-        # Hebrew RTL column reading order: rightmost column first (highest col_idx -> 0)
         ordered_band: list[LineBox] = []
-        for col_idx in sorted(buckets.keys(), reverse=True):
-            ordered_band.extend(_sort_single_column_rtl(buckets[col_idx], pitch))
+        for col_idx in sorted(buckets.keys(), reverse=rtl):
+            ordered_band.extend(_sort_single_column(buckets[col_idx], pitch, rtl=rtl))
         return ordered_band
 
     if not spanning:
@@ -832,7 +876,7 @@ def reading_order(
     return result
 
 
-def segment_page(image: Image.Image, max_side: int = 2000, deskew: bool = True):
+def segment_page(image: Image.Image, max_side: int = 2000, deskew: bool = True, rtl: bool = True):
     """Page image -> (line crops in reading order, their boxes, skew angle).
 
     Order matters. Deskew comes first, because rule removal needs the rules to
@@ -876,7 +920,7 @@ def segment_page(image: Image.Image, max_side: int = 2000, deskew: bool = True):
         gutters=gutters,
         max_gap=min(pitch * 1.8, stroke_scale * 2.4),
     )
-    boxes = reading_order(boxes, pitch, gutters=gutters)
+    boxes = reading_order(boxes, pitch, gutters=gutters, rtl=rtl)
 
     # Map boxes from the downscaled working image back to page coordinates.
     inv = 1.0 / scale if scale > 0 else 1.0
