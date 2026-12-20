@@ -639,6 +639,26 @@ button:focus-visible, a:focus-visible, [role="button"]:focus-visible, input:focu
   transition: width 0.18s ease;
 }
 
+.progress-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 7px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.eta-hint {
+  font-size: 0.83rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .status {
   margin-top: 10px;
   font-size: 0.89rem;

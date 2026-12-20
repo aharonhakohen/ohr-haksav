@@ -287,11 +287,15 @@
   const optSpread = document.getElementById("optSpread");
   const optDigitalPdf = document.getElementById("optDigitalPdf");
   const optBeam = document.getElementById("optBeam");
+  const scanEstimateHint = document.getElementById("scanEstimateHint");
 
   const progressWrap = document.getElementById("progressWrap");
   const progressStage = document.getElementById("progressStage");
   const progressPct = document.getElementById("progressPct");
   const progressFill = document.getElementById("progressFill");
+  const progressMeta = document.getElementById("progressMeta");
+  const progressElapsed = document.getElementById("progressElapsed");
+  const progressEta = document.getElementById("progressEta");
   const statusEl = document.getElementById("statusEl");
   const supportErrorHint = document.getElementById("supportErrorHint");
 
@@ -542,6 +546,10 @@
     syncUrlQueryParams();
     updateUploadSummaryBar();
     updateRulesBadge();
+    updateScanEstimate();
+    if (isScanning || (progressMeta && !progressMeta.classList.contains("hidden"))) {
+      refreshProgressMetaDisplay();
+    }
     if (pendingDraftData) {
       updateDraftBannerText();
     }
@@ -619,6 +627,323 @@
     progressPct.textContent = clamped + "%";
     progressFill.style.width = clamped + "%";
     if (stage) progressStage.textContent = stage;
+  }
+
+  // ---- Elapsed Timer & Smoothed ETA (client-side only, zero server telemetry) ----
+  const TIMING_STORAGE_KEY = "ohr_haksav_timing_v1";
+  let scanTimerId = null;
+  let scanTimingState = null;
+
+  function formatDurationClock(totalSec) {
+    const s = Math.max(0, Math.floor(totalSec || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const rs = r < 10 ? "0" + r : String(r);
+    if (h > 0) {
+      const ms = m < 10 ? "0" + m : String(m);
+      return h + ":" + ms + ":" + rs;
+    }
+    return m + ":" + rs;
+  }
+
+  function formatEtaFriendly(sec, he) {
+    if (!Number.isFinite(sec) || sec <= 0) {
+      return he ? "מסיים..." : "Finishing up...";
+    }
+    if (sec <= 3) {
+      return he ? "מסיים..." : "Finishing up...";
+    }
+    if (sec < 15) {
+      const rounded = Math.max(5, Math.ceil(sec / 5) * 5);
+      return he ? ("עוד כ-" + rounded + " שנ'") : ("~" + rounded + "s left");
+    }
+    if (sec < 90) {
+      const rounded = Math.round(sec / 5) * 5;
+      return he ? ("עוד כ-" + rounded + " שנ'") : ("~" + rounded + "s left");
+    }
+    if (sec < 3600) {
+      const mins = Math.floor(sec / 60);
+      const rem = sec % 60;
+      if (mins < 5 && rem >= 20) {
+        return he
+          ? ("עוד כ-" + mins + " דק' ו-30 שנ'")
+          : ("~" + mins + "m 30s left");
+      }
+      const roundedMins = Math.max(1, Math.round(sec / 60));
+      return he ? ("עוד כ-" + roundedMins + " דק'") : ("~" + roundedMins + " min left");
+    }
+    const hrs = Math.round((sec / 3600) * 10) / 10;
+    return he ? ("עוד כ-" + hrs + " שעות") : ("~" + hrs + " hr left");
+  }
+
+  function formatRangeShort(minSec, maxSec, he) {
+    function unit(s) {
+      if (s < 60) {
+        const r = Math.max(5, Math.round(s / 5) * 5);
+        return he ? (r + " שנ'") : (r + "s");
+      }
+      const m = Math.max(1, Math.round(s / 60));
+      return he ? (m + " דק'") : (m + " min");
+    }
+    const lo = unit(minSec);
+    const hi = unit(maxSec);
+    if (lo === hi) return "~" + lo;
+    return "~" + lo + "–" + hi;
+  }
+
+  function getScanModeKey() {
+    const lang = optLanguage ? optLanguage.value : "he+en";
+    const preset = optPreset ? optPreset.value : "auto";
+    const beam = optBeam && optBeam.checked ? "beam" : "std";
+    let modeGroup = "hw";
+    if (preset === "sefer_rashi_niqqud") modeGroup = "sefer";
+    else if (preset === "typed_print" || preset === "typed_he" || preset === "typed_en") modeGroup = "printed";
+    return lang + "|" + modeGroup + "|" + beam;
+  }
+
+  function getDefaultSecPerPage() {
+    const lang = optLanguage ? optLanguage.value : "he+en";
+    const preset = optPreset ? optPreset.value : "auto";
+    const beam = optBeam && optBeam.checked;
+    if (preset === "sefer_rashi_niqqud" || preset === "typed_print" || preset === "typed_he" || preset === "typed_en") {
+      return 12;
+    }
+    let base = 45;
+    if (lang === "he") base = 30;
+    else if (lang === "en") base = 60;
+    else base = 95;
+    if (beam) base *= 1.8;
+    return base;
+  }
+
+  function loadTimingStore() {
+    try {
+      const raw = localStorage.getItem(TIMING_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function saveCalibratedSecPerPage(modeKey, secPerPage) {
+    if (!Number.isFinite(secPerPage) || secPerPage < 1 || secPerPage > 900) return;
+    try {
+      const store = loadTimingStore();
+      const prev = Number(store[modeKey]);
+      const next = Number.isFinite(prev) && prev >= 1 && prev <= 900
+        ? (0.4 * secPerPage + 0.6 * prev)
+        : secPerPage;
+      store[modeKey] = Math.round(next * 10) / 10;
+      localStorage.setItem(TIMING_STORAGE_KEY, JSON.stringify(store));
+    } catch (_) {}
+  }
+
+  function getPriorSecPerPage(modeKey) {
+    const store = loadTimingStore();
+    const saved = Number(store[modeKey]);
+    if (Number.isFinite(saved) && saved >= 1 && saved <= 900) return saved;
+    return getDefaultSecPerPage();
+  }
+
+  function updateScanEstimate() {
+    if (!scanEstimateHint) return;
+    if (!queue.length || isScanning) {
+      scanEstimateHint.classList.add("hidden");
+      scanEstimateHint.textContent = "";
+      return;
+    }
+    const he = uiLang === "he";
+    const allPdf = queue.every(function (item) { return Boolean(item.isPdf); });
+    const hasPdf = queue.some(function (item) { return Boolean(item.isPdf); });
+    const digital = Boolean(optDigitalPdf && optDigitalPdf.checked);
+    const spread = Boolean(optSpread && optSpread.checked);
+    const pageMult = spread ? 1.8 : 1.0;
+
+    if (allPdf && digital) {
+      scanEstimateHint.textContent = he
+        ? "הערכה: כ-1–5 שנ' ל-PDF דיגיטלי (קובץ סרוק יזדהה ב-OCR)"
+        : "Est. ~1–5s for digital PDF (scanned PDFs fall back to OCR)";
+      scanEstimateHint.classList.remove("hidden");
+      return;
+    }
+
+    const estPages = Math.max(1, queue.length * pageMult);
+    const prior = getPriorSecPerPage(getScanModeKey());
+    const minSec = Math.max(5, estPages * prior * 0.6);
+    const maxSec = Math.max(minSec + 10, estPages * prior * 1.45 + 15);
+    const rangeTxt = formatRangeShort(minSec, maxSec, he);
+    const pdfNote = hasPdf ? (he ? "+ (PDF עשוי לכלול כמה עמודים)" : "+ (PDF may have multiple pages)") : "";
+    scanEstimateHint.textContent = he
+      ? ("זמן משוער: " + rangeTxt + (pdfNote ? " " + pdfNote : ""))
+      : ("Est. " + rangeTxt + (pdfNote ? " " + pdfNote : ""));
+    scanEstimateHint.classList.remove("hidden");
+  }
+
+  function stopScanTimer() {
+    if (scanTimerId !== null) {
+      clearInterval(scanTimerId);
+      scanTimerId = null;
+    }
+  }
+
+  function refreshProgressMetaDisplay() {
+    if (!progressMeta || !progressElapsed || !progressEta || !scanTimingState) return;
+    const st = scanTimingState;
+    const he = uiLang === "he";
+    const elapsedSec = st.done
+      ? Math.max(0, (st.finishedAt - st.startedAt) / 1000)
+      : Math.max(0, (Date.now() - st.startedAt) / 1000);
+    progressMeta.classList.remove("hidden");
+
+    if (st.done) {
+      progressElapsed.textContent = he
+        ? ("הושלם תוך " + formatDurationClock(elapsedSec))
+        : ("Completed in " + formatDurationClock(elapsedSec));
+      progressEta.textContent = "";
+      return;
+    }
+
+    progressElapsed.textContent = he
+      ? ("זמן שחלף: " + formatDurationClock(elapsedSec))
+      : ("Elapsed: " + formatDurationClock(elapsedSec));
+
+    if (st.phase === "uploading") {
+      progressEta.textContent = he ? "מעלה עמודים..." : "Uploading...";
+    } else if (st.phase === "model_load") {
+      progressEta.textContent = st.modelWarm
+        ? (he ? "מתחיל..." : "Starting...")
+        : (he ? "טוען מודל (הפעם הראשונה ארוכה יותר)..." : "Warming up model (first run takes longer)...");
+    } else if (st.phase === "digital") {
+      progressEta.textContent = he ? "מחלץ טקסט מ-PDF..." : "Fast-extracting PDF text...";
+    } else if (st.phase === "post" || st.pct >= 96) {
+      progressEta.textContent = he ? "מסיים..." : "Finishing up...";
+    } else if (st.smoothedEtaSec !== null) {
+      const sinceUpdateSec = st.etaUpdatedAt ? Math.max(0, (Date.now() - st.etaUpdatedAt) / 1000) : 0;
+      const liveEta = st.smoothedEtaSec - sinceUpdateSec;
+      progressEta.textContent = liveEta <= 3
+        ? (he ? "מסיים..." : "Finishing up...")
+        : formatEtaFriendly(liveEta, he);
+    } else if (elapsedSec >= 4) {
+      const estPages = Math.max(1, st.totalPages || 1);
+      const roughRemaining = Math.max(5, estPages * st.priorSecPerPage - Math.max(0, elapsedSec - st.warmupSec));
+      progressEta.textContent = formatEtaFriendly(roughRemaining, he);
+    } else {
+      progressEta.textContent = he ? "מחשב זמן משוער..." : "Estimating...";
+    }
+  }
+
+  function startScanTiming(modeKey) {
+    stopScanTimer();
+    scanTimingState = {
+      startedAt: Date.now(),
+      finishedAt: 0,
+      done: false,
+      modeKey: modeKey,
+      priorSecPerPage: getPriorSecPerPage(modeKey),
+      phase: "uploading",
+      modelWarm: false,
+      warmupSec: 0,
+      ocrStartedAt: 0,
+      pageStartedAt: 0,
+      currentPageIdx: -1,
+      totalPages: Math.max(1, queue.length),
+      completedPages: 0,
+      completedNonDigitalSec: 0,
+      completedNonDigitalCount: 0,
+      emaSecPerPage: null,
+      pct: 3,
+      smoothedEtaSec: null,
+      etaUpdatedAt: 0,
+      isDigitalPage: false
+    };
+    refreshProgressMetaDisplay();
+    scanTimerId = setInterval(refreshProgressMetaDisplay, 1000);
+  }
+
+  function handleScanTimingProgress(ev) {
+    if (!scanTimingState || !ev) return;
+    const st = scanTimingState;
+    const now = Date.now();
+    if (typeof ev.pct === "number") st.pct = ev.pct;
+    if (typeof ev.total_pages === "number" && ev.total_pages > 0) st.totalPages = ev.total_pages;
+    if (typeof ev.model_warm === "boolean") st.modelWarm = ev.model_warm;
+    if (typeof ev.is_digital_pdf === "boolean") st.isDigitalPage = ev.is_digital_pdf;
+
+    const prevPhase = st.phase;
+    if (ev.phase) st.phase = ev.phase;
+
+    if (prevPhase === "model_load" && st.phase !== "model_load" && st.warmupSec === 0) {
+      st.warmupSec = Math.max(0, (now - st.startedAt) / 1000);
+    }
+    if ((st.phase === "ocr" || st.phase === "preprocess") && st.ocrStartedAt === 0) {
+      st.ocrStartedAt = now;
+    }
+
+    if (typeof ev.page_index === "number" && ev.page_index !== st.currentPageIdx) {
+      st.currentPageIdx = ev.page_index;
+      st.pageStartedAt = now;
+    }
+
+    const pagePct = typeof ev.page_pct === "number" ? ev.page_pct : null;
+    if (!st.isDigitalPage && st.phase === "ocr" && pagePct !== null && pagePct >= 18 && pagePct < 96 && st.pageStartedAt > 0) {
+      const pageElapsed = Math.max(0.5, (now - st.pageStartedAt) / 1000);
+      const frac = Math.max(0.05, Math.min(0.98, (pagePct - 12) / 84));
+      if (pageElapsed >= 3) {
+        const measuredFullPage = Math.min(900, Math.max(1, pageElapsed / frac));
+        const priorPage = st.emaSecPerPage !== null ? st.emaSecPerPage : st.priorSecPerPage;
+        const trust = Math.min(1, frac * 1.4);
+        const estFullPage = trust * measuredFullPage + (1 - trust) * priorPage;
+        const curRem = Math.max(0, estFullPage - pageElapsed);
+        const remainingFullPages = Math.max(0, st.totalPages - (st.currentPageIdx + 1));
+        const nextPageEst = st.emaSecPerPage !== null ? st.emaSecPerPage : estFullPage;
+        const rawEta = curRem + remainingFullPages * nextPageEst;
+        st.smoothedEtaSec = st.smoothedEtaSec === null
+          ? rawEta
+          : (0.35 * rawEta + 0.65 * st.smoothedEtaSec);
+        st.etaUpdatedAt = now;
+      }
+    }
+    refreshProgressMetaDisplay();
+  }
+
+  function handleScanTimingPageComplete() {
+    if (!scanTimingState) return;
+    const st = scanTimingState;
+    const now = Date.now();
+    st.completedPages += 1;
+    if (!st.isDigitalPage && st.pageStartedAt > 0) {
+      const pageDur = Math.max(0.5, (now - st.pageStartedAt) / 1000);
+      st.completedNonDigitalSec += pageDur;
+      st.completedNonDigitalCount += 1;
+      st.emaSecPerPage = st.emaSecPerPage === null
+        ? pageDur
+        : (0.5 * pageDur + 0.5 * st.emaSecPerPage);
+      const remPages = Math.max(0, st.totalPages - st.completedPages);
+      st.smoothedEtaSec = remPages > 0 ? remPages * st.emaSecPerPage : 0;
+      st.etaUpdatedAt = now;
+    }
+    refreshProgressMetaDisplay();
+  }
+
+  function finishScanTiming(succeeded) {
+    stopScanTimer();
+    if (!scanTimingState) return;
+    scanTimingState.finishedAt = Date.now();
+    scanTimingState.done = succeeded;
+    if (succeeded) {
+      if (scanTimingState.completedNonDigitalCount > 0) {
+        saveCalibratedSecPerPage(
+          scanTimingState.modeKey,
+          scanTimingState.completedNonDigitalSec / scanTimingState.completedNonDigitalCount
+        );
+      }
+      refreshProgressMetaDisplay();
+    } else if (progressMeta) {
+      progressMeta.classList.add("hidden");
+    }
   }
 
   function escapeRegExp(str) {
@@ -1108,6 +1433,10 @@
   optLanguage.addEventListener("change", function () {
     try { localStorage.setItem("ohr_haksav_ocr_language", optLanguage.value); } catch (_) {}
     applyEditorDirection(optLanguage.value);
+    updateScanEstimate();
+  });
+  [optPreset, optBeam, optDigitalPdf, optSpread].forEach(function (el) {
+    if (el) el.addEventListener("change", updateScanEstimate);
   });
   applyEditorDirection(optLanguage.value);
 
@@ -1205,11 +1534,13 @@
       queueGrid.classList.add("hidden");
       clearQueueBtn.classList.add("hidden");
       scanBtn.disabled = true;
+      updateScanEstimate();
       return;
     }
     queueGrid.classList.remove("hidden");
     clearQueueBtn.classList.remove("hidden");
     scanBtn.disabled = isScanning;
+    updateScanEstimate();
 
     queue.forEach(function (item, idx) {
       const card = document.createElement("div");
@@ -2464,7 +2795,8 @@
     cancelScanBtn.classList.remove("hidden");
     renderQueue();
     setStatus("");
-    setProgress(3, "Uploading pages...");
+    startScanTiming(getScanModeKey());
+    setProgress(3, uiLang === "he" ? "מעלה עמודים..." : "Uploading pages...");
     const activeScanFiles = queue.map(function (item) {
       return { file: item.file, isPdf: Boolean(item.isPdf), rotDeg: item.rotDeg || 0 };
     });
@@ -2523,7 +2855,9 @@
         if (!ev || !ev.type) return;
         if (ev.type === "progress") {
           setProgress(ev.pct, ev.stage);
+          handleScanTimingProgress(ev);
         } else if (ev.type === "page_result") {
+          handleScanTimingPageComplete();
           const appliedFlat = [];
           (ev.lines || []).forEach(function (ln) {
             if (Array.isArray(ln.applied)) {
@@ -2578,6 +2912,7 @@
         } else if (ev.type === "done") {
           gotDone = true;
           setProgress(100, ev.stage || "Scan complete!");
+          finishScanTiming(true);
           setStatus("Scanned " + scannedPages.length + " page(s). Proofread side-by-side below.", "success");
           scheduleDraftAutosave();
         } else if (ev.type === "error") {
@@ -2612,6 +2947,7 @@
         throw new Error("Connection closed before scan completed.");
       }
     } catch (err) {
+      finishScanTiming(false);
       progressWrap.classList.add("hidden");
       if (err && err.name === "AbortError") {
         setStatus(
@@ -2626,6 +2962,7 @@
         if (scannedPages.length === 0) setUploadCollapsed(false);
       }
     } finally {
+      stopScanTimer();
       isScanning = false;
       scanAbortController = null;
       cancelScanBtn.classList.add("hidden");

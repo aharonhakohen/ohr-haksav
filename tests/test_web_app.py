@@ -310,3 +310,91 @@ def test_web_static_assets_draft_autosave_and_full_res_crop() -> None:
     assert page_ev["is_spread_split"] is False
     assert page_ev["source_rotation"] in (0, 90, 180, 270)
     assert isinstance(page_ev["flipped_180"], bool)
+
+
+def test_processing_eta_metadata_and_bilingual_progress_callbacks() -> None:
+    """Web scan-stream emits structured ETA/timing metadata and bilingual OCR emits fine-grained ticks."""
+    from PIL import Image
+    from core.bilingual_ocr import HebrewLexicon, recognize_lines_bilingual
+    from web.app import _parse_progress_units
+
+    assert _parse_progress_units("Reading line 4 of 18...") == (4, 18)
+    assert _parse_progress_units("Scanning English/mixed line 2 of 6...") == (2, 6)
+    assert _parse_progress_units("Reading typed line 3/9...") == (3, 9)
+    assert _parse_progress_units("Segmenting handwriting lines...") == (None, None)
+
+    class _CbHebRec:
+        def read(self, images, return_confidence=False, emitting_only=False, progress_callback=None, cancel_event=None, **kw):
+            n = len(images)
+            if progress_callback:
+                for i in range(n):
+                    progress_callback(20 + int(((i + 1) / n) * 75), 100, f"Reading line {i + 1} of {n}...")
+            texts = ["hello"] * n
+            confs = [0.40] * n
+            return (texts, confs) if return_confidence else texts
+
+    class _CbEnRec:
+        def read(self, images, return_confidence=False, progress_callback=None, cancel_event=None, **kw):
+            n = len(images)
+            if progress_callback:
+                for i in range(n):
+                    progress_callback(i + 1, n)
+            texts = ["Hello world"] * n
+            confs = [0.95] * n
+            return (texts, confs) if return_confidence else texts
+
+    class _BareEnRec:
+        def read(self, images, return_confidence=False, **kw):
+            texts = ["Hello"] * len(images)
+            confs = [0.95] * len(images)
+            return (texts, confs) if return_confidence else texts
+
+    crops = [Image.new("RGB", (60, 20), "white") for _ in range(3)]
+    lex = HebrewLexicon(set())
+
+    bi_events = []
+    recognize_lines_bilingual(
+        crops,
+        _CbHebRec(),
+        _CbEnRec(),
+        lex,
+        language_mode="he+en",
+        progress_callback=lambda d, t, lbl: bi_events.append((d, t, lbl)),
+    )
+    pcts = [d for d, _, _ in bi_events]
+    assert len(pcts) >= 6
+    assert pcts == sorted(pcts)
+    assert any("Hebrew line 3 of 3" in lbl for _, _, lbl in bi_events)
+    assert any("English/mixed line 3 of 3" in lbl for _, _, lbl in bi_events)
+
+    # Lightweight recognizer without progress_callback/cancel_event still works
+    en_texts, en_confs, en_langs = recognize_lines_bilingual(
+        crops, _CbHebRec(), _BareEnRec(), lex, language_mode="en",
+        progress_callback=lambda d, t, lbl: None,
+    )
+    assert en_langs == ["en"] * 3
+    assert len(en_texts) == len(en_confs) == 3
+
+    client = TestClient(app)
+    home = client.get("/")
+    assert home.status_code == 200
+    for marker in ('id="scanEstimateHint"', 'id="progressMeta"', 'id="progressElapsed"', 'id="progressEta"'):
+        assert marker in home.text
+
+    png_bytes = _make_synthetic_page_png()
+    res = client.post(
+        "/api/ocr/scan-stream",
+        files=[("files", ("eta_check.png", png_bytes, "image/png"))],
+        data={"rotations": "[0]", "auto_orient": "false"},
+    )
+    assert res.status_code == 200
+    events = [json.loads(line) for line in res.text.strip().splitlines() if line.strip()]
+    prog_events = [ev for ev in events if ev["type"] == "progress"]
+    assert prog_events
+    first_prog = prog_events[0]
+    assert first_prog["phase"] in ("model_load", "digital")
+    assert isinstance(first_prog["model_warm"], bool)
+    assert isinstance(first_prog["elapsed_ms"], int) and first_prog["elapsed_ms"] >= 0
+    done_ev = next(ev for ev in events if ev["type"] == "done")
+    assert done_ev["phase"] == "done"
+    assert isinstance(done_ev["elapsed_ms"], int) and done_ev["elapsed_ms"] >= 0

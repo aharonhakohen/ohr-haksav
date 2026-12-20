@@ -15,6 +15,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, List, Literal, Optional, Tuple
 from urllib.parse import quote
@@ -308,6 +309,44 @@ def _normalize_box(box: Any, img_w: int, img_h: int) -> Optional[Dict[str, float
         return {"x": round(x, 5), "y": round(y, 5), "w": round(w, 5), "h": round(h, 5)}
     except (TypeError, ValueError):
         return None
+
+
+_PROGRESS_UNITS_RE = re.compile(r"\b(\d+)(?:\s+of\s+|\s*/\s*)(\d+)\b", re.IGNORECASE)
+
+
+def _parse_progress_units(label: str) -> Tuple[Optional[int], Optional[int]]:
+    if not label:
+        return None, None
+    m = _PROGRESS_UNITS_RE.search(str(label))
+    if not m:
+        return None, None
+    try:
+        done = int(m.group(1))
+        total = int(m.group(2))
+        if total > 0 and 0 <= done <= total:
+            return done, total
+    except ValueError:
+        pass
+    return None, None
+
+
+def _is_engine_mode_warm(
+    engine: Any,
+    active_lang: str,
+    is_sefer_mode: bool,
+    is_printed_mode: bool,
+) -> bool:
+    if is_sefer_mode:
+        return getattr(engine, "_sefer_recognizer", None) is not None
+    if is_printed_mode:
+        return getattr(engine, "_printed_recognizer", None) is not None
+    he_ready = getattr(engine, "_recognizer", None) is not None
+    en_ready = getattr(engine, "_english_recognizer", None) is not None
+    if active_lang == "he":
+        return he_ready
+    if active_lang == "en":
+        return en_ready
+    return he_ready and en_ready
 
 
 def _build_recognize_kwargs(
@@ -1111,6 +1150,7 @@ async def scan_stream(
                     pass
 
             def worker() -> None:
+                worker_t0 = time.monotonic()
                 try:
                     total_pages = len(prepared_pages)
                     active_lang = normalize_language_mode(ocr_language)
@@ -1120,6 +1160,9 @@ async def scan_stream(
                     is_printed_mode = (preset_doc_mode == "printed") and printed_model_exists()
                     all_digital = bool(prepared_meta) and all(
                         m.get("digital_result") is not None for m in prepared_meta
+                    )
+                    model_warm = True if all_digital else _is_engine_mode_warm(
+                        engine, active_lang, is_sefer_mode, is_printed_mode
                     )
                     stage_msg = (
                         "Extracting embedded Unicode text from digital PDF..."
@@ -1143,8 +1186,12 @@ async def scan_stream(
                             "type": "progress",
                             "pct": 5,
                             "stage": stage_msg,
+                            "phase": "digital" if all_digital else "model_load",
                             "page_index": 0,
                             "total_pages": total_pages,
+                            "model_warm": model_warm,
+                            "is_digital_pdf": all_digital,
+                            "elapsed_ms": int(round((time.monotonic() - worker_t0) * 1000)),
                         }
                     )
 
@@ -1164,6 +1211,19 @@ async def scan_stream(
                                     engine.load_model()
                                 if active_lang == "en":
                                     engine.load_english_model()
+                            emit(
+                                {
+                                    "type": "progress",
+                                    "pct": 7,
+                                    "stage": "Model ready — preparing page...",
+                                    "phase": "preprocess",
+                                    "page_index": 0,
+                                    "total_pages": total_pages,
+                                    "model_warm": True,
+                                    "is_digital_pdf": False,
+                                    "elapsed_ms": int(round((time.monotonic() - worker_t0) * 1000)),
+                                }
+                            )
                         if hasattr(engine, "set_language_mode"):
                             engine.set_language_mode(active_lang)
                         engine.clean_looseleaf = bool(clean_looseleaf)
@@ -1178,25 +1238,43 @@ async def scan_stream(
 
                             slice_start = 8 + int(round((page_idx / total_pages) * 90))
                             slice_span = max(1, int(round(90.0 / total_pages)))
+                            page_meta_early = prepared_meta[page_idx] if page_idx < len(prepared_meta) else {}
+                            digital_res = page_meta_early.get("digital_result")
+                            page_is_digital = digital_res is not None
 
                             def on_page_progress(done: int, total: int, label: str) -> None:
                                 if cancel_event.is_set():
                                     return
                                 frac = done / float(max(1, total))
                                 pct = min(98, slice_start + int(round(frac * slice_span)))
-                                emit(
-                                    {
-                                        "type": "progress",
-                                        "pct": pct,
-                                        "stage": f"Page {page_idx + 1}/{total_pages} ({page_title}): {label}",
-                                        "page_index": page_idx,
-                                        "total_pages": total_pages,
-                                    }
-                                )
+                                page_pct = max(0, min(100, int(round(frac * 100))))
+                                unit_done, unit_total = _parse_progress_units(label)
+                                if page_is_digital:
+                                    phase = "digital"
+                                elif page_pct <= 12:
+                                    phase = "preprocess"
+                                elif page_pct >= 96:
+                                    phase = "post"
+                                else:
+                                    phase = "ocr"
+                                payload_ev: Dict[str, Any] = {
+                                    "type": "progress",
+                                    "pct": pct,
+                                    "stage": f"Page {page_idx + 1}/{total_pages} ({page_title}): {label}",
+                                    "phase": phase,
+                                    "page_index": page_idx,
+                                    "page_pct": page_pct,
+                                    "total_pages": total_pages,
+                                    "model_warm": True,
+                                    "is_digital_pdf": page_is_digital,
+                                    "elapsed_ms": int(round((time.monotonic() - worker_t0) * 1000)),
+                                }
+                                if unit_done is not None and unit_total is not None:
+                                    payload_ev["unit_done"] = unit_done
+                                    payload_ev["unit_total"] = unit_total
+                                emit(payload_ev)
 
-                            page_meta_early = prepared_meta[page_idx] if page_idx < len(prepared_meta) else {}
-                            digital_res = page_meta_early.get("digital_result")
-                            if digital_res is not None:
+                            if page_is_digital:
                                 on_page_progress(100, 100, "Extracted digital PDF text!")
                                 result = digital_res
                             else:
@@ -1276,7 +1354,9 @@ async def scan_stream(
                                 "type": "done",
                                 "pct": 100,
                                 "stage": "Scan complete!",
+                                "phase": "done",
                                 "total_pages": len(prepared_pages),
+                                "elapsed_ms": int(round((time.monotonic() - worker_t0) * 1000)),
                             }
                         )
                 except HTTPException as exc:
