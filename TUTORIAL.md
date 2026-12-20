@@ -36,7 +36,7 @@ Check **Help → About Ohr HaKsav...** (Desktop) or the version pill next to the
 | **`v1.6.7`** | Ink-safe perspective dewarp; cool/gray margin-line detection; 6 handwriting presets; Bleed-Through Cleaner; opt-in loopback-only local Ollama VLM; dual-font smart `.docx` + `.md`/`.html`/`.pdf` exports; Auto-Sort pages; corrected line-crop dataset export; 1-click `RTL ⇄ LTR` toggle. |
 | **`v1.6.8`** | Fixed Setup Wizard license checkbox bug; added offline **Typed / Printed Hebrew & English OCR** (`heocr-reader-modern`, ~16.9 MB) and automatic typed-page rescue in `Auto` mode. |
 | **`v1.6.9`** | Added **Sefer / Rashi / Niqqud** preset (`heocr-reader-print-v1.1`, ~16.6 MB, combining-mark-safe BiDi), opt-in **Fast-Extract Digital PDF Text**, and Web Studio **HEIC upload + direct `.pdf` export**. |
-| **Post-`v1.6.9` fix** | Drops orphan bottom descender/ruled-line slivers, blocks TrOCR alphabet-sequence hallucinations (`a b c d...`) and stray short English hallucinations on Hebrew-majority pages, fixes Qt6 RTL wrapped-line alignment (`AlignAbsolute`), and adds safe Torah/Aramaic rules & lexicon priors. |
+| **`v1.6.10`** | Drops orphan bottom descender/ruled-line slivers, blocks TrOCR alphabet-sequence hallucinations (`a b c d...`) and stray short English hallucinations on Hebrew-majority pages, fixes Qt6 RTL wrapped-line alignment (`AlignAbsolute`), adds safe Torah/Aramaic rules & lexicon priors, and adds live elapsed timer/ETA/bilingual progress ticks to Web Studio. |
 
 > If upgrading Desktop from **`v1.6.7` or older**, install the **full Setup installer** (`OhrHaKsav_Setup_v1.6.9.exe`), not a code-only delta patch, so you receive the new `onnxruntime` printed/sefer models and `pillow-heif` HEIC support.
 
