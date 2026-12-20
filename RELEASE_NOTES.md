@@ -1,5 +1,33 @@
 # Release Notes — Ohr HaKsav (אור הכתב)
 
+## [v1.6.10] — 2026-12-19
+
+### Explanatory Title:
+**Fix Descender-Sliver & TrOCR Hallucinations, Qt6 RTL Alignment, Safe Torah Rules, Live ETA & Full Tutorial**
+
+### Summary in Plain English:
+Version `v1.6.10` eliminates phantom English gibberish lines on handwritten Hebrew notes, fixes wrapped Hebrew lines sticking to the left edge in the Desktop editor, adds safe Torah/Aramaic abbreviations, cursive fixes, and WordLM beam-search priors, adds a live elapsed timer with smoothed ETA and bilingual progress ticks to Ohr HaKsav Online, and includes a thorough `TUTORIAL.md` covering all editions and how the 4-layer Self-Learning Memory System works.
+
+> **Upgrade Note:** Users on **`v1.6.9`** can update quickly via the lightweight **`OhrHaKsav_Patch_v1.6.10.zip`** delta patch or run **`OhrHaKsav_Setup_v1.6.10.exe`**. Users upgrading from **`v1.6.7` or older** should install **`OhrHaKsav_Setup_v1.6.10.exe`** to receive all bundled models and dependencies. Your profiles, mistake memory bank, and settings in `%APPDATA%` are preserved automatically.
+
+### What Changed & How to Use It:
+1. **Orphan Descender & Ruled-Line Sliver Filter (`core/hebocr/page/segment.py`)**:
+   - Filters out shallow, wide, sparse strips containing only bottom descender tails (`ץ`, `ן`, `ק`, `ך`) and leftover faint ruled lines sitting immediately beneath a full line of text, preventing phantom empty-strip line boxes while preserving real short text lines.
+2. **TrOCR Hallucination Guards on Hebrew Pages (`core/bilingual_ocr.py`)**:
+   - Rejects ascending single-letter alphabet-sequence hallucinations (e.g., `"a b c d e f g h / k. I want to know"`) inside `_is_degenerate_repetition()`.
+   - Adds a page-level **majority-Hebrew sliver guard** so stray short, low/mid-confidence English fragments (e.g., `"it"`) are dropped when the page is overwhelmingly confident Hebrew with zero confident English lines, while preserving genuine confident English citations (e.g., `"Bava Kamma 18a"`, `"Summary"`).
+   - Adds `אה"נ`, `צ"ל`, `אח"כ`, `עמ"ב`, `הרשב"א`, and `הרי"ף` to `_KNOWN_HEBREW_ABBREVIATIONS`.
+3. **Qt6 RTL Wrapped-Line Alignment Fix (`ui/text_editor.py`)**:
+   - Combines `Qt.AlignmentFlag.AlignAbsolute` with `AlignRight` / `AlignLeft` so Qt6 stops mirroring `AlignRight` to the left edge for wrapped Hebrew paragraphs in the Desktop editor.
+4. **Safe Torah/Aramaic Rules & WordLM Priors (`core/rule_engine.py`)**:
+   - Adds unambiguous abbreviations (`עמב → עמ"ב`, `במ → ב"מ`, `אצ → א"צ`, `אהן/אהנ → אה"נ`, `עג → ע"ג`) and unambiguous cursive typos (`שנקגלגל → שנתגלגל`, `מיקיה → מיניה`, `צרורון/צרורום/צרורוך → צרורות`, `עביין → עדיין`, `ואפיו → ואפילו`, `ישלהעיר → יש להעיר`, `ומילאי → וממילא`) while deliberately excluding ambiguous real Hebrew words (`בליל`, `קש`, `אם`, `בלי`, `ציון`, `מיה`, `קמי`, `אפם`, `כחלה`, `אכיש`).
+   - Seeds key Gemara/Aramaic terms (`דאזלינן`, `הלכך`, `אמרינן`, `נתגלגל`, `שנתגלגל`, `מיניה`, `הכא`, `התם`, `דליל`, `הדליל`, `והדליל`, `אורחיה`, `באורחיה`, `דהילכתא`, `מתרץ`, `סתירת`, `צרורות`, `כחלק`, `האמרי`, `הרשב"א`, `הרי"ף`, `הראב"ד`, etc.) into `TORAH_ARAMAIC_DOMAIN_VOCAB` for High-Accuracy beam search.
+5. **Web Studio Live Timer/ETA & Complete Tutorial (`web/`, `TUTORIAL.md`)**:
+   - Includes PR #59's live elapsed timer, smoothed ETA, and bilingual OCR progress ticks in Ohr HaKsav Online.
+   - Adds `TUTORIAL.md` covering every edition (Desktop, Web Studio, Source/CLI), version history, preset/cleaner guidance, troubleshooting, and a deep dive into the 4-layer learning engine.
+
+---
+
 ## [v1.6.9] — 2026-12-19
 
 ### Explanatory Title:
