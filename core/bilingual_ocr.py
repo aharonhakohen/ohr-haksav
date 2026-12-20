@@ -729,6 +729,8 @@ class EnglishRecognizer:
         no_repeat_ngram_size: int = 3,
         num_beams: int = 1,
         rescore_beams: bool = True,
+        progress_callback: Optional[Callable[[int, int], None]] = None,
+        cancel_event: Optional[Any] = None,
     ) -> Any:
         """Recognizes a list of line or word crops in batches (with optional English beam LM rescoring)."""
         if not images:
@@ -741,9 +743,12 @@ class EnglishRecognizer:
         confs: List[float] = []
         eff_beams = max(1, int(num_beams or 1))
         n_return = eff_beams if (eff_beams > 1 and rescore_beams) else 1
+        total_imgs = len(images)
 
         with torch.no_grad():
-            for start in range(0, len(images), batch_size):
+            for start in range(0, total_imgs, batch_size):
+                if cancel_event is not None and callable(getattr(cancel_event, "is_set", None)) and cancel_event.is_set():
+                    break
                 chunk = images[start : start + batch_size]
                 batch_px = torch.stack([_preprocess_trocr_image(im) for im in chunk]).to(self.device)
                 gen_kwargs: Dict[str, Any] = {
@@ -798,7 +803,13 @@ class EnglishRecognizer:
                             step_probs.append(prob)
                         conf = float(sum(step_probs) / len(step_probs)) if step_probs else 0.0
                     confs.append(conf)
+                if progress_callback is not None:
+                    progress_callback(min(total_imgs, start + len(chunk)), total_imgs)
 
+        if len(texts) < total_imgs:
+            pad_n = total_imgs - len(texts)
+            texts.extend([""] * pad_n)
+            confs.extend([0.0] * pad_n)
         if return_confidence:
             return texts, confs
         return texts
@@ -1300,19 +1311,57 @@ def recognize_lines_bilingual(
     def _cancelled() -> bool:
         return bool(cancel_event is not None and callable(getattr(cancel_event, "is_set", None)) and cancel_event.is_set())
 
+    def _emit_pct(pct: int, stage: str) -> None:
+        if progress_callback is not None:
+            progress_callback(max(0, min(100, int(pct))), 100, stage)
+
+    def _scaled_hebrew_cb(lo: int, hi: int, label_prefix: str):
+        if progress_callback is None:
+            return None
+
+        def _cb(raw_pct: int, raw_total: int, label: str = "") -> None:
+            frac = max(0.0, min(1.0, (float(raw_pct) / max(1.0, float(raw_total)) - 0.20) / 0.75))
+            pct = lo + int(round(frac * (hi - lo)))
+            msg = label if label else label_prefix
+            if label and label_prefix and label.startswith("Reading line "):
+                msg = f"{label_prefix} {label[len('Reading line '):]}"
+            _emit_pct(pct, msg)
+
+        return _cb
+
+    def _scaled_english_cb(lo: int, hi: int, label_prefix: str):
+        if progress_callback is None:
+            return None
+
+        def _cb(done: int, tot: int) -> None:
+            frac = max(0.0, min(1.0, float(done) / max(1.0, float(tot))))
+            pct = lo + int(round(frac * (hi - lo)))
+            _emit_pct(pct, f"{label_prefix} {done} of {tot}...")
+
+        return _cb
+
     if mode == "he":
+        heb_kw = dict(hebrew_read_kwargs or {})
+        if progress_callback is not None:
+            heb_kw["progress_callback"] = progress_callback
+        if cancel_event is not None:
+            heb_kw["cancel_event"] = cancel_event
         texts, confs = _call_hebrew_read(
-            hebrew_recognizer, crops, hebrew_read_kwargs=hebrew_read_kwargs, return_confidence=True
+            hebrew_recognizer, crops, hebrew_read_kwargs=heb_kw, return_confidence=True
         )
         return texts, confs, ["he"] * len(crops)
 
     if mode == "en":
-        if progress_callback:
-            progress_callback(35, 100, "Reading English lines...")
+        _emit_pct(20, f"Reading English line 0 of {len(crops)}...")
+        en_kw = dict(english_read_kwargs or {})
+        if progress_callback is not None:
+            en_kw["progress_callback"] = _scaled_english_cb(20, 92, "Reading English line")
+        if cancel_event is not None:
+            en_kw["cancel_event"] = cancel_event
         raw_texts, raw_confs = _call_english_read(
             english_recognizer,
             crops,
-            english_read_kwargs=english_read_kwargs,
+            english_read_kwargs=en_kw,
             return_confidence=True,
         )
         cleaned_texts: List[str] = []
@@ -1325,12 +1374,16 @@ def recognize_lines_bilingual(
 
     # --- Mode: 'he+en' (Simultaneous Hebrew + English) ---
     total = len(crops)
-    if progress_callback:
-        progress_callback(20, 100, "Scanning lines with Hebrew engine...")
+    _emit_pct(15, f"Scanning Hebrew line 0 of {total}...")
+    heb_kw_stage1 = dict(hebrew_read_kwargs or {})
+    if progress_callback is not None:
+        heb_kw_stage1["progress_callback"] = _scaled_hebrew_cb(15, 45, "Scanning Hebrew line")
+    if cancel_event is not None:
+        heb_kw_stage1["cancel_event"] = cancel_event
     heb_texts, heb_confs = _call_hebrew_read(
         hebrew_recognizer,
         crops,
-        hebrew_read_kwargs=hebrew_read_kwargs,
+        hebrew_read_kwargs=heb_kw_stage1,
         return_confidence=True,
         emitting_only=True,
     )
@@ -1359,13 +1412,17 @@ def recognize_lines_bilingual(
 
     en_needed_indices = [i for i in range(total) if not skip_english[i]]
     if en_needed_indices:
-        if progress_callback:
-            progress_callback(48, 100, f"Scanning {len(en_needed_indices)} candidate English/mixed line(s)...")
+        _emit_pct(45, f"Scanning candidate English/mixed line 0 of {len(en_needed_indices)}...")
         sub_crops = [crops[i] for i in en_needed_indices]
+        en_kw_stage1 = dict(english_read_kwargs or {})
+        if progress_callback is not None:
+            en_kw_stage1["progress_callback"] = _scaled_english_cb(45, 68, "Scanning English/mixed line")
+        if cancel_event is not None:
+            en_kw_stage1["cancel_event"] = cancel_event
         sub_en_texts, sub_en_confs = _call_english_read(
             english_recognizer,
             sub_crops,
-            english_read_kwargs=english_read_kwargs,
+            english_read_kwargs=en_kw_stage1,
             return_confidence=True,
         )
         for line_idx, et, ec in zip(en_needed_indices, sub_en_texts, sub_en_confs):
@@ -1442,17 +1499,27 @@ def recognize_lines_bilingual(
                     final_langs[line_idx] = "he"
 
         if all_word_imgs and not _cancelled():
+            heb_kw_words = dict(hebrew_read_kwargs or {})
+            if progress_callback is not None:
+                heb_kw_words["progress_callback"] = _scaled_hebrew_cb(68, 75, "Checking Hebrew word")
+            if cancel_event is not None:
+                heb_kw_words["cancel_event"] = cancel_event
             w_heb_texts, w_heb_confs = _call_hebrew_read(
                 hebrew_recognizer,
                 all_word_imgs,
-                hebrew_read_kwargs=hebrew_read_kwargs,
+                hebrew_read_kwargs=heb_kw_words,
                 return_confidence=True,
                 emitting_only=True,
             )
+            en_kw_words = dict(english_read_kwargs or {})
+            if progress_callback is not None:
+                en_kw_words["progress_callback"] = _scaled_english_cb(75, 82, "Checking English word")
+            if cancel_event is not None:
+                en_kw_words["cancel_event"] = cancel_event
             w_en_texts, w_en_confs = _call_english_read(
                 english_recognizer,
                 all_word_imgs,
-                english_read_kwargs=english_read_kwargs,
+                english_read_kwargs=en_kw_words,
                 return_confidence=True,
                 max_new_tokens=32,
             )
@@ -1519,14 +1586,19 @@ def recognize_lines_bilingual(
                         final_langs[line_idx] = "he"
 
             # Single batched re-read of all merged spans per engine!
-            if progress_callback and (heb_span_jobs or en_span_jobs):
-                progress_callback(84, 100, "Refining mixed Hebrew/English spans...")
+            if heb_span_jobs or en_span_jobs:
+                _emit_pct(82, "Refining mixed Hebrew/English spans...")
 
             if heb_span_jobs and not _cancelled():
+                heb_kw_spans = dict(hebrew_read_kwargs or {})
+                if progress_callback is not None:
+                    heb_kw_spans["progress_callback"] = _scaled_hebrew_cb(82, 88, "Refining Hebrew span")
+                if cancel_event is not None:
+                    heb_kw_spans["cancel_event"] = cancel_event
                 hs_texts, hs_confs = _call_hebrew_read(
                     hebrew_recognizer,
                     [job[2] for job in heb_span_jobs],
-                    hebrew_read_kwargs=hebrew_read_kwargs,
+                    hebrew_read_kwargs=heb_kw_spans,
                     return_confidence=True,
                     emitting_only=True,
                 )
@@ -1535,10 +1607,15 @@ def recognize_lines_bilingual(
                     mixed_line_plans[line_idx][span_idx] = (slang, stxt, sconf)
 
             if en_span_jobs and not _cancelled():
+                en_kw_spans = dict(english_read_kwargs or {})
+                if progress_callback is not None:
+                    en_kw_spans["progress_callback"] = _scaled_english_cb(88, 94, "Refining English span")
+                if cancel_event is not None:
+                    en_kw_spans["cancel_event"] = cancel_event
                 es_texts, es_confs = _call_english_read(
                     english_recognizer,
                     [job[2] for job in en_span_jobs],
-                    english_read_kwargs=english_read_kwargs,
+                    english_read_kwargs=en_kw_spans,
                     return_confidence=True,
                     max_new_tokens=128,
                 )
