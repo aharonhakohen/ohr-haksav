@@ -380,32 +380,83 @@ class LearningEngine:
                     "INSERT OR REPLACE INTO meta (key, value) VALUES ('purged_legacy_defaults_v16', '1')"
                 )
 
-            if seed_defaults:
-                # Seed default corrections if table is empty
+            if not seed_defaults:
+                # Permanently mark explicitly unseeded/restored profiles so future upgrades never inject defaults
                 cursor.execute("SELECT COUNT(*) FROM replacements")
                 if cursor.fetchone()[0] == 0:
-                    now = datetime.now().isoformat()
-                    for raw, corr in DEFAULT_CORRECTIONS:
-                        cursor.execute(
-                            """
-                            INSERT OR IGNORE INTO replacements
-                            (raw_text, corrected_text, count, is_active, created_at, updated_at)
-                            VALUES (?, ?, 1, 1, ?, ?)
-                            """,
-                            (raw, corr, now, now),
-                        )
+                    cursor.execute(
+                        "INSERT OR IGNORE INTO meta (key, value) VALUES ('seed_defaults', '0')"
+                    )
+            else:
+                cursor.execute("SELECT value FROM meta WHERE key = 'seed_defaults'")
+                seed_flag = cursor.fetchone()
+                if seed_flag is None or seed_flag[0] != "0":
+                    cursor.execute("SELECT COUNT(*) FROM replacements")
+                    rep_count = int(cursor.fetchone()[0])
+                    cursor.execute("SELECT value FROM meta WHERE key = 'seeded_defaults_count'")
+                    seeded_row = cursor.fetchone()
+                    target_count_str = str(len(DEFAULT_CORRECTIONS))
 
-                # Seed vocabulary if table is empty
-                cursor.execute("SELECT COUNT(*) FROM vocabulary")
-                if cursor.fetchone()[0] == 0:
-                    for w in DEFAULT_VOCABULARY:
+                    if rep_count == 0:
+                        now = datetime.now().isoformat()
+                        for raw, corr in DEFAULT_CORRECTIONS:
+                            cursor.execute(
+                                """
+                                INSERT OR IGNORE INTO replacements
+                                (raw_text, corrected_text, count, is_active, created_at, updated_at)
+                                VALUES (?, ?, 1, 1, ?, ?)
+                                """,
+                                (raw, corr, now, now),
+                            )
                         cursor.execute(
-                            """
-                            INSERT OR IGNORE INTO vocabulary (word, frequency, category)
-                            VALUES (?, 5, 'talmud')
-                            """,
-                            (w,),
+                            "INSERT OR REPLACE INTO meta (key, value) VALUES ('seeded_defaults_count', ?)",
+                            (target_count_str,),
                         )
+                    elif seeded_row is None or seeded_row[0] != target_count_str:
+                        # Incrementally add newly shipped built-in Torah rules to upgraded default profiles
+                        # (confirmed by >= 10 existing built-in keys), never overwriting user edits or disabled rules.
+                        builtin_raws = [raw for raw, _ in DEFAULT_CORRECTIONS]
+                        placeholders = ",".join("?" for _ in builtin_raws)
+                        cursor.execute(
+                            f"SELECT COUNT(*) FROM replacements WHERE raw_text IN ({placeholders})",
+                            builtin_raws,
+                        )
+                        existing_builtins = int(cursor.fetchone()[0])
+                        if existing_builtins >= 10:
+                            now = datetime.now().isoformat()
+                            for raw, corr in DEFAULT_CORRECTIONS:
+                                cursor.execute(
+                                    """
+                                    INSERT OR IGNORE INTO replacements
+                                    (raw_text, corrected_text, count, is_active, created_at, updated_at)
+                                    VALUES (?, ?, 1, 1, ?, ?)
+                                    """,
+                                    (raw, corr, now, now),
+                                )
+                            for w in DEFAULT_VOCABULARY:
+                                cursor.execute(
+                                    """
+                                    INSERT OR IGNORE INTO vocabulary (word, frequency, category)
+                                    VALUES (?, 5, 'talmud')
+                                    """,
+                                    (w,),
+                                )
+                            cursor.execute(
+                                "INSERT OR REPLACE INTO meta (key, value) VALUES ('seeded_defaults_count', ?)",
+                                (target_count_str,),
+                            )
+
+                    # Seed vocabulary if table is empty
+                    cursor.execute("SELECT COUNT(*) FROM vocabulary")
+                    if cursor.fetchone()[0] == 0:
+                        for w in DEFAULT_VOCABULARY:
+                            cursor.execute(
+                                """
+                                INSERT OR IGNORE INTO vocabulary (word, frequency, category)
+                                VALUES (?, 5, 'talmud')
+                                """,
+                                (w,),
+                            )
 
     def _validate_sqlite_backup(self, path: str) -> None:
         """Validates that a SQLite backup file is readable and contains the expected profile schema."""

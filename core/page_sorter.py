@@ -17,6 +17,38 @@ _EXPLICIT_PAGE_RE = re.compile(
 _BARE_NUM_RE = re.compile(r"^[\[\(\s]*(\d{1,3})[\]\)\.\s]*$")
 _FNAME_NUM_RE = re.compile(r"(?:^|[_\-\s])(?:page|pg|p)?(\d{1,3})(?:[_\-\s.]|$)", re.IGNORECASE)
 _FIRST_ITEM_RE = re.compile(r"^(?:Cont\.?\s*)?(\d{1,3})[)\].:]\s", re.IGNORECASE)
+_CAMERA_TS_RE = re.compile(
+    r"(?:^|[\\/])(?:IMG|PXL|DSC|MVIMG|VID|SCAN|Screenshot|Photo)?[_-]?((?:19|20)\d{6})[_-](\d{6})(?:[_-](\d{1,6}))?(?=[_.\-\sA-Za-z]|$)",
+    re.IGNORECASE,
+)
+
+
+def extract_camera_timestamp_key(filename: str) -> Optional[Tuple[int, int, int]]:
+    """Extracts a sortable chronological (YYYYMMDD, HHMMSS, subsecond) tuple from phone/camera filenames."""
+    if not filename:
+        return None
+    m = _CAMERA_TS_RE.search(str(filename))
+    if not m:
+        return None
+    date_part = int(m.group(1))
+    time_part = int(m.group(2))
+    sub_raw = m.group(3) or "0"
+    sub_part = int(sub_raw)
+    return (date_part, time_part, sub_part)
+
+
+def normalize_reverse_camera_batch(file_paths: List[str]) -> List[str]:
+    """If every file in a batch (>= 2) has a camera timestamp and the batch is strictly
+    descending (newest-first Explorer selection), reverse it so Page 1 comes first."""
+    if not file_paths or len(file_paths) < 2:
+        return list(file_paths or [])
+    keys = [extract_camera_timestamp_key(p) for p in file_paths]
+    if any(k is None for k in keys):
+        return list(file_paths)
+    is_strictly_desc = all(keys[i] > keys[i + 1] for i in range(len(keys) - 1))
+    if is_strictly_desc:
+        return list(reversed(file_paths))
+    return list(file_paths)
 
 
 def detect_page_number_from_lines(
@@ -80,7 +112,7 @@ def detect_page_number_from_text_or_filename(
                 val = int(m.group(1))
                 if 1 <= val <= 999:
                     return val, "footer"
-    if filename:
+    if filename and extract_camera_timestamp_key(filename) is None:
         m = _FNAME_NUM_RE.search(filename)
         if m:
             return int(m.group(1)), "filename"
@@ -104,15 +136,30 @@ def sort_pages_by_detected_number(pages: List[Dict[str, Any]]) -> Tuple[List[Dic
         img_sz = pg.get("image_size")
         num = detect_page_number_from_lines(lines, img_sz)
         source = "corner" if num is not None else "none"
+        fname = str(pg.get("filename") or pg.get("title") or pg.get("path") or "")
+        cam_ts = extract_camera_timestamp_key(fname)
         if num is None:
             txt = pg.get("edited_text") or pg.get("text") or pg.get("raw_text") or ""
-            fname = str(pg.get("filename") or pg.get("title") or "")
             num, source = detect_page_number_from_text_or_filename(txt, fname)
         if num is not None:
             detected_count += 1
-        # Rank explicit corner/header/footer numbers ahead of fallback first_item numbers
-        tier = 0 if source in ("corner", "header", "footer") else (1 if source in ("filename", "first_item") else 2)
-        tagged.append((tier, num if num is not None else 10**6, idx, pg))
+        elif cam_ts is not None:
+            detected_count += 1
+        # Rank explicit corner/header/footer numbers ahead of fallback first_item/filename numbers,
+        # and sort unnumbered camera-timestamped photos chronologically.
+        if source in ("corner", "header", "footer"):
+            tier = 0
+            sort_key: Any = num
+        elif source in ("filename", "first_item"):
+            tier = 1
+            sort_key = num
+        elif cam_ts is not None:
+            tier = 2
+            sort_key = cam_ts
+        else:
+            tier = 3
+            sort_key = (10**9, 10**9, 10**9)
+        tagged.append((tier, sort_key, idx, pg))
 
     tagged.sort(key=lambda t: (t[0], t[1], t[2]))
     return [t[3] for t in tagged], detected_count

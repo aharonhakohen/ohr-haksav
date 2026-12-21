@@ -116,6 +116,9 @@ DEFAULT_CORRECTIONS: List[Tuple[str, str]] = [
     ("דכתי", "דכתיב"),
     ("איפכ", "איפכא"),
     ("כדרכ", "כדרכה"),
+    ("ביהמק", 'ביהמ"ק'),
+    ("ביהכ", 'ביה"כ'),
+    ("הקבה", 'הקב"ה'),
 ]
 
 # Context-gated Torah acronym patterns (only expand ambiguous words like ראש/פני when

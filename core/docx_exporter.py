@@ -190,6 +190,19 @@ def detect_dominant_direction(text: str, default_rtl: bool = True) -> bool:
         return False
     if heb_n >= lat_n:
         return True
+    # Tie-band (heb_n < lat_n <= heb_n * 1.25): check line-leading script/list-markers
+    ltr_lead = 0
+    rtl_lead = 0
+    for ln in (text or "").splitlines():
+        s = ln.strip()
+        if not s:
+            continue
+        if re.match(r"^(?:\d{1,3}[)\].:]|[A-Za-z]|#)", s):
+            ltr_lead += 1
+        elif _HEBREW_RE.match(s):
+            rtl_lead += 1
+    if ltr_lead >= rtl_lead and ltr_lead > 0:
+        return False
     return default_rtl
 
 

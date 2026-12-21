@@ -305,6 +305,10 @@ def _quad_discards_too_much_ink(
     return lost_ratio > max_loss_ratio
 
 
+_LIST_MARKER_RE = re.compile(
+    r"^\s*(?:\d{1,3}[)\].:\-]|\(\d{1,3}\)|[A-Za-z][)\].]|[\u05D0-\u05EA][)\].׳'])\s*$"
+)
+
 HANDWRITING_PRESETS: Dict[str, Dict[str, Any]] = {
     "auto": {"label": "Auto (Default)", "language_mode": None, "high_accuracy": None, "clean_bleedthrough": None, "enhance_contrast": None, "doc_mode": None},
     "typed_print": {"label": "Typed / Printed (Hebrew & English)", "language_mode": None, "high_accuracy": None, "clean_bleedthrough": False, "enhance_contrast": None, "doc_mode": "printed"},
@@ -1151,7 +1155,13 @@ class OCREngine:
                         peri = cv2.arcLength(cnt, True)
                         circ = (4.0 * np.pi * area / (peri * peri)) if peri > 0 else 0.0
                         fill_ratio = area / max(1.0, float(bw * bh))
-                        if 0.55 <= aspect <= 1.85 and circ >= 0.42 and fill_ratio >= 0.52:
+                        hugs_outer_edge = (
+                            (x_off == 0 and (bx + bw) < int(w * 0.085))
+                            or (x_off > 0 and (x_off + bx) > int(w * 0.915))
+                        )
+                        min_circ = 0.34 if hugs_outer_edge else 0.42
+                        min_fill = 0.46 if hugs_outer_edge else 0.52
+                        if 0.55 <= aspect <= 1.85 and circ >= min_circ and fill_ratio >= min_fill:
                             cx = x_off + bx + bw // 2
                             cy = by + bh // 2
                             rad = int(max(bw, bh) * 0.68) + 6
@@ -1205,10 +1215,15 @@ class OCREngine:
                     if gm_right is not None:
                         red_margin_x = gm_right
 
-            # 3. Clean pale-blue HORIZONTAL ruled lines inside the margin outside any detected red margin line,
-            # intersecting HSV blue mask with horizontal morphological opening so curved blue pen margin numbers
+            # 3. Clean pale-blue / paper-relative HORIZONTAL ruled lines inside the margin outside any detected red margin line,
+            # intersecting HSV blue / paper-relative rule mask with horizontal morphological opening so curved blue pen margin numbers
             # and handwriting are 100% preserved!
             blue_excess = b_f - r_f
+            gray_f = gray.astype(np.float32)
+            local_bg_gray = cv2.GaussianBlur(gray_f, (1, 31), 0)
+            local_bg_blue = cv2.GaussianBlur(blue_excess, (1, 31), 0)
+            rel_blue = blue_excess - local_bg_blue
+            gray_dip = local_bg_gray - gray_f
             for side, mx, track_global, _ in detected_margins:
                 chunk_h = 64
                 for cy1 in range(0, h, chunk_h):
@@ -1224,16 +1239,32 @@ class OCREngine:
                         continue
                     chunk_rgb = rgb[cy1:cy2, sx1:sx2]
                     chunk_gray = gray[cy1:cy2, sx1:sx2]
+                    chunk_rb = rel_blue[cy1:cy2, sx1:sx2]
+                    chunk_dip = gray_dip[cy1:cy2, sx1:sx2]
                     hsv_strip = cv2.cvtColor(chunk_rgb, cv2.COLOR_RGB2HSV)
                     hl, sl, vl = cv2.split(hsv_strip)
                     blue_hsv = (
-                        (hl >= 85)
-                        & (hl <= 138)
-                        & (sl >= 14)
-                        & (sl <= 185)
-                        & (vl >= 115)
-                        & (blue_excess[cy1:cy2, sx1:sx2] >= 6.0)
-                        & (chunk_gray >= 110)
+                        (
+                            (hl >= 85)
+                            & (hl <= 138)
+                            & (sl >= 14)
+                            & (sl <= 185)
+                            & (vl >= 115)
+                            & (blue_excess[cy1:cy2, sx1:sx2] >= 6.0)
+                            & (chunk_gray >= 110)
+                        )
+                        | (
+                            (chunk_rb >= 3.0)
+                            & (chunk_dip >= 2.5)
+                            & (chunk_dip <= 48.0)
+                            & (chunk_gray >= 105)
+                        )
+                        | (
+                            (chunk_rb >= 1.2)
+                            & (chunk_dip >= 4.0)
+                            & (chunk_dip <= 32.0)
+                            & (chunk_gray >= 120)
+                        )
                     )
                     if not np.any(blue_hsv):
                         continue
@@ -1247,10 +1278,12 @@ class OCREngine:
                     thick_k = max(4, int(round(h * 0.008)))
                     thick_blue = cv2.morphologyEx(horiz_blue, cv2.MORPH_OPEN, np.ones((thick_k, 1), np.uint8))
                     thin_blue_lines = cv2.subtract(horiz_blue, thick_blue)
-                    erase_blue = (thin_blue_lines > 0) & blue_hsv
+                    erase_blue = (thin_blue_lines > 0) & blue_hsv & (chunk_dip <= 50.0)
 
                     if np.any(erase_blue):
-                        non_blue = chunk_rgb[(~erase_blue) & (chunk_gray >= 115)]
+                        non_blue = chunk_rgb[(~erase_blue) & (chunk_dip < 10.0)]
+                        if len(non_blue) < 40:
+                            non_blue = chunk_rgb[(~erase_blue) & (chunk_gray >= 115)]
                         local_fill = (
                             np.percentile(non_blue, 70, axis=0).astype(np.uint8)
                             if len(non_blue) >= 40
@@ -1258,19 +1291,33 @@ class OCREngine:
                         )
                         chunk_rgb[erase_blue] = local_fill
 
-            # 4. Gently suppress long, thin, pale-blue horizontal ruled lines across the writing area
-            #    while protecting dark/curved blue pen handwriting (gray >= 132 & rule length >= 10% width).
+            # 4. Gently suppress long, thin, pale-blue & yellow-pad paper-relative horizontal ruled lines
+            #    across the writing area while protecting dark/curved pen handwriting (gray_dip <= 50 & rule >= 10% width).
             if w >= 300 and h >= 300:
                 hsv_full = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
                 hf, sf, vf = cv2.split(hsv_full)
                 pale_blue = (
-                    (hf >= 85)
-                    & (hf <= 138)
-                    & (sf >= 12)
-                    & (sf <= 145)
-                    & (vf >= 140)
-                    & (blue_excess >= 4.0)
-                    & (gray >= 132)
+                    (
+                        (hf >= 85)
+                        & (hf <= 138)
+                        & (sf >= 12)
+                        & (sf <= 145)
+                        & (vf >= 140)
+                        & (blue_excess >= 4.0)
+                        & (gray >= 132)
+                    )
+                    | (
+                        (rel_blue >= 3.0)
+                        & (gray_dip >= 2.5)
+                        & (gray_dip <= 48.0)
+                        & (gray >= 105)
+                    )
+                    | (
+                        (rel_blue >= 1.2)
+                        & (gray_dip >= 4.0)
+                        & (gray_dip <= 32.0)
+                        & (gray >= 120)
+                    )
                 )
                 if np.any(pale_blue):
                     pb_u8 = pale_blue.astype(np.uint8) * 255
@@ -1282,7 +1329,7 @@ class OCREngine:
                     thick_k = max(4, int(round(h * 0.006)))
                     thick_pb = cv2.morphologyEx(horiz_pb, cv2.MORPH_OPEN, np.ones((thick_k, 1), np.uint8))
                     thin_pb = cv2.subtract(horiz_pb, thick_pb)
-                    erase_pb = (thin_pb > 0) & pale_blue
+                    erase_pb = (thin_pb > 0) & pale_blue & (gray_dip <= 50.0)
                     if np.any(erase_pb):
                         # Blend line pixels gently toward local paper tone in horizontal strips
                         band_h = 128
@@ -1293,7 +1340,10 @@ class OCREngine:
                                 continue
                             sub_rgb = rgb[by1:by2, :]
                             sub_gray = gray[by1:by2, :]
-                            clean_px = sub_rgb[(~sub_erase) & (sub_gray >= 145)]
+                            sub_dip = gray_dip[by1:by2, :]
+                            clean_px = sub_rgb[(~sub_erase) & (sub_dip < 10.0)]
+                            if len(clean_px) < 120:
+                                clean_px = sub_rgb[(~sub_erase) & (sub_gray >= 145)]
                             fill = (
                                 np.percentile(clean_px, 65, axis=0).astype(np.uint8)
                                 if len(clean_px) >= 120
@@ -1789,7 +1839,7 @@ class OCREngine:
                         lexicon=self._ensure_hebrew_lexicon(),
                         language_mode=active_lang,
                         hebrew_read_kwargs=hebrew_read_kwargs,
-                        english_read_kwargs={"num_beams": 3 if eff_high_acc else 1},
+                        english_read_kwargs={"num_beams": 4 if eff_high_acc else 2},
                         cancel_event=cancel_event,
                     )
                 raw_txt = (texts[0] or "").strip() if texts else ""
@@ -1830,6 +1880,153 @@ class OCREngine:
             and callable(getattr(cancel_event, "is_set", None))
             and cancel_event.is_set()
         )
+
+    @staticmethod
+    def _normalize_bilingual_ltr_rows(
+        line_records: List[Dict[str, Any]],
+        crops_by_idx: Dict[int, Image.Image],
+        page_img: Optional[Image.Image] = None,
+    ) -> Tuple[List[Dict[str, Any]], Dict[int, Image.Image]]:
+        """On LTR-dominant mixed pages, sorts same-row fragments left-to-right and stitches
+        left-margin list markers (e.g. '5)') onto their adjacent body line."""
+        if len(line_records) < 2:
+            return line_records, crops_by_idx
+
+        ltr_lines = 0
+        rtl_lines = 0
+        for rec in line_records:
+            txt = str(rec.get("text", "") or "").strip()
+            if not txt:
+                continue
+            lat_n = len(re.findall(r"[A-Za-z]", txt))
+            heb_n = len(re.findall(r"[\u0590-\u05FF]", txt))
+            if lat_n == 0 and heb_n == 0:
+                continue
+            if lat_n > heb_n:
+                ltr_lines += 1
+            elif heb_n > lat_n:
+                rtl_lines += 1
+            elif re.match(r"^(?:\d+[)\].:]|[A-Za-z])", txt):
+                ltr_lines += 1
+            else:
+                rtl_lines += 1
+
+        if ltr_lines <= rtl_lines:
+            try:
+                from core.docx_exporter import detect_dominant_direction
+                joined = "\n".join(str(r.get("text", "") or "") for r in line_records if str(r.get("text", "") or "").strip())
+                if detect_dominant_direction(joined, default_rtl=True):
+                    return line_records, crops_by_idx
+            except Exception:
+                return line_records, crops_by_idx
+
+        # Group records that share the same horizontal row using box vertical centers
+        items: List[Tuple[int, Dict[str, Any], Optional[Image.Image]]] = [
+            (i, rec, crops_by_idx.get(i)) for i, rec in enumerate(line_records)
+        ]
+        items_sorted_y = sorted(
+            items,
+            key=lambda it: (
+                float((it[1].get("box") or {}).get("y", 0))
+                + 0.5 * float((it[1].get("box") or {}).get("h", 0))
+            ),
+        )
+
+        rows: List[List[Tuple[int, Dict[str, Any], Optional[Image.Image]]]] = []
+        for it in items_sorted_y:
+            b = it[1].get("box")
+            if not isinstance(b, dict):
+                rows.append([it])
+                continue
+            cy = float(b.get("y", 0)) + 0.5 * float(b.get("h", 0))
+            bh = max(1.0, float(b.get("h", 1)))
+            if rows:
+                prev_b = rows[-1][-1][1].get("box")
+                if isinstance(prev_b, dict):
+                    row_cy = float(
+                        np.mean(
+                            [
+                                float(x[1]["box"].get("y", 0)) + 0.5 * float(x[1]["box"].get("h", 0))
+                                for x in rows[-1]
+                                if isinstance(x[1].get("box"), dict)
+                            ]
+                        )
+                    )
+                    ref_h = max(
+                        bh,
+                        max(
+                            (float(x[1]["box"].get("h", 1)) for x in rows[-1] if isinstance(x[1].get("box"), dict)),
+                            default=1.0,
+                        ),
+                    )
+                    if abs(cy - row_cy) <= ref_h * 0.55:
+                        rows[-1].append(it)
+                        continue
+            rows.append([it])
+
+        out_records: List[Dict[str, Any]] = []
+        out_crops: Dict[int, Image.Image] = {}
+        for row in rows:
+            if len(row) == 1:
+                _, rec, cr = row[0]
+                new_idx = len(out_records)
+                out_records.append(rec)
+                if cr is not None:
+                    out_crops[new_idx] = cr
+                continue
+
+            row_ltr = sorted(row, key=lambda it: float((it[1].get("box") or {}).get("x", 0)))
+            stitched: List[Tuple[Dict[str, Any], Optional[Image.Image]]] = []
+            for _, rec, cr in row_ltr:
+                txt = str(rec.get("text", "") or "").strip()
+                if stitched and not str(stitched[-1][0].get("text", "") or "").strip():
+                    stitched.append((rec, cr))
+                    continue
+                if stitched:
+                    prev_rec, prev_cr = stitched[-1]
+                    prev_txt = str(prev_rec.get("text", "") or "").strip()
+                    if _LIST_MARKER_RE.match(prev_txt) and txt:
+                        merged_rec = dict(rec)
+                        merged_rec["text"] = f"{prev_txt} {txt}"
+                        pb = prev_rec.get("box") or {}
+                        cb = rec.get("box") or {}
+                        if isinstance(pb, dict) and isinstance(cb, dict):
+                            x1 = min(int(pb.get("x", 0)), int(cb.get("x", 0)))
+                            y1 = min(int(pb.get("y", 0)), int(cb.get("y", 0)))
+                            x2 = max(
+                                int(pb.get("x", 0)) + int(pb.get("w", 0)),
+                                int(cb.get("x", 0)) + int(cb.get("w", 0)),
+                            )
+                            y2 = max(
+                                int(pb.get("y", 0)) + int(pb.get("h", 0)),
+                                int(cb.get("y", 0)) + int(cb.get("h", 0)),
+                            )
+                            merged_rec["box"] = {"x": x1, "y": y1, "w": max(1, x2 - x1), "h": max(1, y2 - y1)}
+                            if page_img is not None and x2 > x1 and y2 > y1:
+                                px1 = max(0, x1)
+                                py1 = max(0, y1)
+                                px2 = min(page_img.width, x2)
+                                py2 = min(page_img.height, y2)
+                                if px2 > px1 and py2 > py1:
+                                    prev_cr = page_img.crop((px1, py1, px2, py2))
+                                else:
+                                    prev_cr = cr
+                            else:
+                                prev_cr = cr
+                        else:
+                            prev_cr = cr
+                        merged_rec["confidence"] = float(rec.get("confidence", prev_rec.get("confidence", 0.0)))
+                        stitched[-1] = (merged_rec, prev_cr)
+                        continue
+                stitched.append((rec, cr))
+
+            for rec, cr in stitched:
+                new_idx = len(out_records)
+                out_records.append(rec)
+                if cr is not None:
+                    out_crops[new_idx] = cr
+
+        return out_records, out_crops
 
     def _maybe_upgrade_lines_with_printed(
         self,
@@ -2142,7 +2339,7 @@ class OCREngine:
                 line_records = []
             else:
                 english_read_kwargs: Dict[str, Any] = {
-                    "num_beams": 3 if eff_high_acc else 1,
+                    "num_beams": 4 if eff_high_acc else 2,
                 }
                 texts, confs, langs = recognize_lines_bilingual(
                     crops=crops,
@@ -2165,6 +2362,14 @@ class OCREngine:
                     }
                     for t, c, b, lang in zip(texts, confs, boxes, langs)
                 ]
+
+                # On LTR-dominant bilingual pages, re-order same-row fragments left-to-right
+                # (segment_page ran rtl=True before language was known) and stitch left-margin
+                # numbered markers (e.g. '5)') back onto their adjacent body line.
+                if active_lang == "he+en" and len(line_records) >= 2:
+                    line_records, vlm_crops_by_idx = self._normalize_bilingual_ltr_rows(
+                        line_records, vlm_crops_by_idx, img
+                    )
 
         # When preset='auto', transparently rescue typed/printed Hebrew or English lines
         if eff_doc_mode is None and preset_key == "auto" and line_records and not self._is_cancelled(cancel_event):
@@ -2262,19 +2467,28 @@ class OCREngine:
                     .replace("״", "")
                 )
 
+                is_list_marker = bool(_LIST_MARKER_RE.match(raw_line_text))
+
                 # 1. Tiny 1-2 char sliver hugging the top/bottom paper edge
                 if (by < 18 or (by + bh) > proc_h - 12) and clean_len <= 2 and bh < 60:
                     continue
 
                 # 2. Tiny 1-3 char noise blob strictly inside the empty binder-hole margin outside red_margin_x
+                #    (preserve handwritten numbered list markers like '1)', '2)', '1.' in the left margin!)
                 if red_margin_x is not None and clean_len <= 3 and bw < proc_w * 0.12:
-                    if red_margin_x < proc_w * 0.5 and (bx + bw) < (red_margin_x - 10):
-                        continue
-                    if red_margin_x >= proc_w * 0.5 and bx > (red_margin_x + 10):
-                        continue
+                    if not (is_list_marker and bx >= proc_w * 0.015):
+                        if red_margin_x < proc_w * 0.5 and (bx + bw) < (red_margin_x - 10):
+                            continue
+                        if red_margin_x >= proc_w * 0.5 and bx > (red_margin_x + 10):
+                            continue
 
                 # 3. Single stray character box smaller than 8% width on extreme left/right edge
-                if clean_len <= 1 and (bx < proc_w * 0.06 or (bx + bw) > proc_w * 0.96) and bw < proc_w * 0.08:
+                if (
+                    clean_len <= 1
+                    and not (is_list_marker and bx >= proc_w * 0.015)
+                    and (bx < proc_w * 0.06 or (bx + bw) > proc_w * 0.96)
+                    and bw < proc_w * 0.08
+                ):
                     continue
 
             # Strip single isolated phantom Hebrew edge letters caused by thin paper border strokes (handwriting only)
