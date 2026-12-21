@@ -1,5 +1,37 @@
 # Release Notes — Ohr HaKsav (אור הכתב)
 
+## [v1.6.11] — 2026-12-20
+
+### Explanatory Title:
+**Yellow Legal-Pad & Mixed English/Hebrew Line Accuracy, BiDi Reading Order, Camera Batch Auto-Sort & Web Direction Parity**
+
+### Summary in Plain English:
+Version `v1.6.11` fixes the exact real-world issues discovered when scanning canary-yellow ruled legal pads containing handwritten English Torah notes with inline Hebrew terms (such as a Hebrew header like `פרק א / מאימתי` above numbered English points). Previously, faint horizontal rules on warm-lit yellow paper and left-margin list numbers (`1)`–`9)`) caused single-column pages to fragment into dozens of scrambled pieces with reversed clauses and missed inline Hebrew words. This release cleans yellow-pad rules safely, keeps single-column pages unified in natural reading order, improves mixed English/Hebrew OCR and BiDi clause order, adds Yeshivish transliterations and safe built-in Torah abbreviations, auto-reverses newest-first camera photo batches on both Desktop and Web Studio, and fixes Web Studio bilingual editor direction with a 1-click `⇄ RTL/LTR` toggle.
+
+> **Upgrade Note:** Users on **`v1.6.9` or `v1.6.10`** can update quickly via the lightweight **`OhrHaKsav_Patch_v1.6.11.zip`** delta patch or run **`OhrHaKsav_Setup_v1.6.11.exe`**. Users upgrading from **`v1.6.7` or older** should install **`OhrHaKsav_Setup_v1.6.11.exe`** to receive all bundled models and dependencies. Your profiles, mistake memory bank, and settings in `%APPDATA%` are preserved automatically.
+
+### What Changed & How to Use It:
+1. **Yellow & Warm-Lit Legal-Pad Cleaning + Margin List Protection (`core/ocr_engine.py`)**:
+   - Adds paper-relative vertical-baseline detection in `clean_looseleaf_artifacts()` so cyan, greenish, and gray ruled lines are cleanly removed even on canary-yellow or warm-lit paper (where lines aren't blue in RGB), while leaving crossing pen ink intact.
+   - Relaxes outer-edge circularity/fill thresholds to clean crescent-shaped binder holes along the page edge, while explicitly exempting numbered list markers (`1)`, `2)`, `5)`, etc.) from margin-noise removal.
+2. **Single-Column Gutter Guard & LTR Row Stitching (`core/hebocr/page/segment.py`, `core/ocr_engine.py`)**:
+   - Adds tight line pre-merging before column-gutter detection, row-based crossing checks, stricter minimum gutter width, real column-width/bilateral row verification, and post-merge orphan-sliver filtering so single-column pages and indented lists stop splitting into fake multi-column fragments—while preserving genuine two-column sefer/kuntres pages.
+   - Adds `_normalize_bilingual_ltr_rows()` to order same-row fragments left-to-right and stitch left-margin list markers (`5)`) directly onto their adjacent line.
+   - Sets default English beam search to `num_beams=2` (`4` in High-Accuracy mode).
+3. **Mixed English + Inline-Hebrew Recognition & BiDi Clause Order (`core/bilingual_ocr.py`)**:
+   - Fixes `resolve_english_model_dir()` to locate local HuggingFace TrOCR snapshots without ever nesting `trocr-small-handwritten` inside Mishkefet's cache folder.
+   - Caps contrast stretching in `_preprocess_trocr_image()`, strips horizontal rules before ink-box cropping, preserves natural height on narrow word crops, skips blank/rule-only strips in `EnglishRecognizer.read()`, and catches 3-letter ascending alphabet glitches (`a b c`).
+   - Protects strong inline Hebrew and English words in Stage 1, balances Stage 2 word classification (reusing single-word span decodes), and updates `_reassemble_bidi_spans()` with `page_dir_hint` so English-framed sentences stay in natural left-to-right order.
+4. **Yeshivish Vocabulary, Safe Built-In Rule Sync & Camera Batch Auto-Sort (`core/english_vocab.py`, `core/rule_engine.py`, `core/learning_engine.py`, `core/page_sorter.py`)**:
+   - Adds common Yeshivish/Torah transliterations (`lein`, `leins`, `leined`, `lains`, `lained`, `posuk`, `pesukim`, `mishmar`, `mishmaros`, `simanim`, `galus`, `golus`, `hamikdash`, `rabbanan`, `eliezer`, `gamliel`) and unambiguous gershayim defaults (`ביהמק → ביהמ"ק`, `ביהכ → ביה"כ`, `הקבה → הקב"ה`).
+   - Adds safe incremental `DEFAULT_CORRECTIONS` sync (`INSERT OR IGNORE`) for upgraded default profiles so new built-in rules arrive automatically without re-enabling rules you intentionally disabled or altering custom empty profiles (`seed_defaults=False`).
+   - Adds `extract_camera_timestamp_key()` and `normalize_reverse_camera_batch()` so phone camera sub-second digits aren't misread as page numbers, and strictly newest-first camera selections (`IMG_YYYYMMDD_HHMMSS_mmm`) automatically reverse into chronological order.
+5. **Desktop Quick-Mode Selector, Cosmetic Zoom Boxes & Web Studio RTL/LTR Parity (`ui/`, `core/docx_exporter.py`, `web/`)**:
+   - Desktop adds a 1-click toolbar OCR language selector (`Auto: HE+EN` / `Hebrew Only` / `English Only` with full EN/HE i18n parity), zoom-independent cosmetic bounding-box pens (clearly visible even at 16% zoom), and tie-band direction detection (`heb_n < lat_n <= heb_n * 1.25`) using line-leading characters.
+   - Web Studio replaces raw HTML5 `<textarea dir="auto">` (which forces an entire English page into RTL if Line 1 is a Hebrew header like `פרק א`) with dominant-direction detection (`detectDominantIsLtr`), adds a 1-click **`⇄ RTL` / `⇄ LTR`** toolbar button with per-page override persistence, updates Word export direction tie-band detection, and auto-reverses newest-first camera photo batches on upload.
+
+---
+
 ## [v1.6.10] — 2026-12-19
 
 ### Explanatory Title:

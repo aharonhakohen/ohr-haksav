@@ -1,7 +1,7 @@
 # Ohr HaKsav (אור הכתב) — Complete Tutorial for All Versions
 ### Including a Deep Dive into How the Self-Learning Memory System Works
 
-This guide covers **every edition** of Ohr HaKsav: the **Windows Desktop App** (`v1.6.9+`, 100% offline), the **Online Web Studio** (`Ohr HaKsav Online`), and **Running from Source / Optional Power-User Add-Ons** — plus a version-by-version history (`v1.6.0`–`v1.6.9`) and a complete breakdown of how the **Learning** engine really works behind the scenes.
+This guide covers **every edition** of Ohr HaKsav: the **Windows Desktop App** (`v1.6.11+`, 100% offline), the **Online Web Studio** (`Ohr HaKsav Online`), and **Running from Source / Optional Power-User Add-Ons** — plus a version-by-version history (`v1.6.0`–`v1.6.11`) and a complete breakdown of how the **Learning** engine really works behind the scenes.
 
 ---
 
@@ -22,7 +22,7 @@ This guide covers **every edition** of Ohr HaKsav: the **Windows Desktop App** (
 > **Upgrading from an older version or `Ksav Kooker`?**
 > Your learned rules, profiles, and settings live in `%APPDATA%\OhrHaKsav` (and older `%APPDATA%\KsavKooker` profiles migrate automatically). Installing a newer `OhrHaKsav_Setup_vX.Y.Z.exe` **never** deletes your profiles.
 
-### Version History at a Glance (`v1.6.0` – `v1.6.9`)
+### Version History at a Glance (`v1.6.0` – `v1.6.11`)
 Check **Help → About Ohr HaKsav...** (Desktop) or the version pill next to the title (Web Studio):
 
 | Version | Major Additions |
@@ -37,8 +37,9 @@ Check **Help → About Ohr HaKsav...** (Desktop) or the version pill next to the
 | **`v1.6.8`** | Fixed Setup Wizard license checkbox bug; added offline **Typed / Printed Hebrew & English OCR** (`heocr-reader-modern`, ~16.9 MB) and automatic typed-page rescue in `Auto` mode. |
 | **`v1.6.9`** | Added **Sefer / Rashi / Niqqud** preset (`heocr-reader-print-v1.1`, ~16.6 MB, combining-mark-safe BiDi), opt-in **Fast-Extract Digital PDF Text**, and Web Studio **HEIC upload + direct `.pdf` export**. |
 | **`v1.6.10`** | Drops orphan bottom descender/ruled-line slivers, blocks TrOCR alphabet-sequence hallucinations (`a b c d...`) and stray short English hallucinations on Hebrew-majority pages, fixes Qt6 RTL wrapped-line alignment (`AlignAbsolute`), adds safe Torah/Aramaic rules & lexicon priors, and adds live elapsed timer/ETA/bilingual progress ticks to Web Studio. |
+| **`v1.6.11`** | Paper-relative yellow/warm legal-pad rule cleaning, crescent binder-hole cleanup, margin list-marker protection (`1)`–`9)`), single-column gutter guard & LTR row stitching, mixed English/Hebrew BiDi reading order & inline-word preservation, Yeshivish vocabulary & safe incremental rule sync, newest-first camera-batch auto-ordering, Desktop toolbar OCR mode selector & cosmetic zoom boxes, plus Web Studio bilingual direction detection & 1-click `⇄ RTL/LTR` toggle. |
 
-> If upgrading Desktop from **`v1.6.7` or older**, install the **full Setup installer** (`OhrHaKsav_Setup_v1.6.9.exe`), not a code-only delta patch, so you receive the new `onnxruntime` printed/sefer models and `pillow-heif` HEIC support.
+> If upgrading Desktop from **`v1.6.7` or older**, install the **full Setup installer** (`OhrHaKsav_Setup_v1.6.11.exe`), not a code-only delta patch, so you receive the new `onnxruntime` printed/sefer models and `pillow-heif` HEIC support.
 
 ---
 

@@ -334,3 +334,65 @@ def test_viewer_cosmetic_pens_and_hf_english_fallback(monkeypatch, tmp_path):
     )
     resolved = resolve_english_model_dir(base_model_dir=mishkefet_hf)
     assert "models--itayinbar--Mishkefet" not in resolved
+
+
+def test_web_studio_bilingual_direction_and_camera_batch_parity():
+    """Web Studio includes dominant LTR/RTL detection, 1-click dir toggle, and reverse camera-batch normalization."""
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    html_path = root / "web" / "templates" / "index.html"
+    js_path = root / "web" / "static" / "app.js"
+    html = html_path.read_text(encoding="utf-8")
+    js = js_path.read_text(encoding="utf-8")
+
+    # 1-click direction toggle button without inline handlers (strict CSP)
+    assert 'id="toggleDirBtn"' in html
+    assert re.findall(r"\bon[a-z]+\s*=", html, re.I) == []
+
+    # Required helpers & invariant markers
+    for marker in (
+        "detectDominantIsLtr",
+        "syncToggleDirBtn",
+        "extractCameraTimestampKey",
+        "normalizeReverseCameraBatch",
+        "editorDirOverride",
+        'torahChipsBar.classList.toggle("hidden", mode === "en")',
+        "mostlyEnglish",
+    ):
+        assert marker in js, f"Missing marker {marker} in web/static/app.js"
+
+    # Syntax check & behavioral test via Node when available
+    node_bin = shutil.which("node")
+    if node_bin:
+        subprocess.run([node_bin, "--check", str(js_path)], check=True)
+        # Extract pure helper functions and run parity assertions
+        m_dir = re.search(r"function detectDominantIsLtr\(text\)\s*\{.*?\n  \}", js, re.S)
+        m_cam = re.search(
+            r"function extractCameraTimestampKey\(filename\)\s*\{.*?function normalizeReverseCameraBatch\(files\)\s*\{.*?\n  \}",
+            js,
+            re.S,
+        )
+        assert m_dir and m_cam
+        probe = (
+            m_dir.group(0)
+            + "\n"
+            + m_cam.group(0)
+            + "\n"
+            + "const assert = require('assert');\n"
+            + "assert.strictEqual(detectDominantIsLtr('פרק א\\n1) starts שמע\\n2) ends תרומה\\n3) nexts מקוה\\n4) ok'), true);\n"
+            + "assert.strictEqual(detectDominantIsLtr('פרק א\\n1) When does a person read שמע at night?'), true);\n"
+            + "assert.strictEqual(detectDominantIsLtr('דף ב עמוד א שמע ישראל'), false);\n"
+            + "const f1 = {name: 'IMG_20261220_191747_174_HQRMeZ.jpg'};\n"
+            + "const f2 = {name: 'IMG_20261220_191732_475_EuWTYa.jpg'};\n"
+            + "const f3 = {name: 'IMG_20261220_191703_117.jpg'};\n"
+            + "assert.deepStrictEqual(normalizeReverseCameraBatch([f1, f2, f3]).map(f => f.name), [f3.name, f2.name, f1.name]);\n"
+            + "assert.deepStrictEqual(normalizeReverseCameraBatch([f3, f2, f1]).map(f => f.name), [f3.name, f2.name, f1.name]);\n"
+            + "console.log('JS_PARITY_OK');\n"
+        )
+        res = subprocess.run([node_bin, "-e", probe], capture_output=True, text=True, check=False)
+        assert res.returncode == 0, f"Node parity check failed: {res.stderr or res.stdout}"
+        assert "JS_PARITY_OK" in res.stdout
