@@ -344,6 +344,7 @@
 
   const pageTitleInput = document.getElementById("pageTitleInput");
   const editorTextarea = document.getElementById("editorTextarea");
+  const toggleDirBtn = document.getElementById("toggleDirBtn");
   const fontDecBtn = document.getElementById("fontDecBtn");
   const fontIncBtn = document.getElementById("fontIncBtn");
   const copyPageBtn = document.getElementById("copyPageBtn");
@@ -1401,33 +1402,93 @@
   summaryRulesBtn.addEventListener("click", openRulesModal);
 
   // Dynamic Editor Direction
-  function applyEditorDirection(lang) {
+  function detectDominantIsLtr(text) {
+    const s = String(text || "");
+    if (!s.trim()) return false;
+    const hebCount = (s.match(/[\u0590-\u05FF]/g) || []).length;
+    const latCount = (s.match(/[A-Za-z]/g) || []).length;
+    if (latCount > 0 && hebCount === 0) return true;
+    if (latCount > hebCount * 1.25) return true;
+    if (hebCount >= latCount) return false;
+    let ltrLead = 0;
+    let rtlLead = 0;
+    s.split("\n").forEach(function (rawLn) {
+      const ln = rawLn.trim();
+      if (!ln) return;
+      if (/^(?:\d{1,3}[)\].:]|[A-Za-z]|#)/.test(ln)) {
+        ltrLead++;
+      } else if (/^[\u0590-\u05FF]/.test(ln)) {
+        rtlLead++;
+      }
+    });
+    return ltrLead >= rtlLead && ltrLead > 0;
+  }
+
+  function syncToggleDirBtn() {
+    if (!toggleDirBtn) return;
+    const curDir = editorTextarea.dir === "ltr" ? "ltr" : "rtl";
+    toggleDirBtn.textContent = curDir === "ltr" ? "⇄ LTR" : "⇄ RTL";
+  }
+
+  function applyEditorDirection(lang, sampleText) {
     const mode = lang || (optLanguage ? optLanguage.value : "he");
     if (torahChipsBar) {
       torahChipsBar.classList.toggle("hidden", mode === "en");
     }
+    const activePg = scannedPages[activePageIdx] || null;
+    const overrideDir = activePg && (activePg.editorDirOverride === "ltr" || activePg.editorDirOverride === "rtl")
+      ? activePg.editorDirOverride
+      : "";
     if (mode === "en") {
-      editorTextarea.dir = "ltr";
-      editorTextarea.style.textAlign = "left";
+      const d = overrideDir || "ltr";
+      editorTextarea.dir = d;
+      editorTextarea.style.textAlign = d === "ltr" ? "left" : "right";
       pageTitleInput.dir = "ltr";
       pageTitleInput.style.textAlign = "left";
       pageTitleInput.placeholder = "Page title (e.g., Page 1)";
       editorPaneLabel.textContent = uiLang === "he" ? "תמלול אנגלית (LTR)" : "English Transcription (LTR)";
     } else if (mode === "he+en") {
-      editorTextarea.dir = "auto";
-      editorTextarea.style.textAlign = "start";
+      const txt = typeof sampleText === "string"
+        ? sampleText
+        : ((activePg && activePg.text) || editorTextarea.value || "");
+      if (overrideDir) {
+        editorTextarea.dir = overrideDir;
+        editorTextarea.style.textAlign = overrideDir === "ltr" ? "left" : "right";
+      } else if (txt.trim()) {
+        const isLtr = detectDominantIsLtr(txt);
+        editorTextarea.dir = isLtr ? "ltr" : "rtl";
+        editorTextarea.style.textAlign = isLtr ? "left" : "right";
+      } else {
+        editorTextarea.dir = "auto";
+        editorTextarea.style.textAlign = "start";
+      }
       pageTitleInput.dir = "auto";
       pageTitleInput.style.textAlign = "start";
       pageTitleInput.placeholder = "כותרת העמוד (לדוגמה: שיעור א')";
       editorPaneLabel.textContent = uiLang === "he" ? "תמלול דו-לשוני (אוטומטי)" : "Bilingual Transcription (Auto)";
     } else {
-      editorTextarea.dir = "rtl";
-      editorTextarea.style.textAlign = "right";
+      const d = overrideDir || "rtl";
+      editorTextarea.dir = d;
+      editorTextarea.style.textAlign = d === "ltr" ? "left" : "right";
       pageTitleInput.dir = "rtl";
       pageTitleInput.style.textAlign = "right";
       pageTitleInput.placeholder = "כותרת העמוד (לדוגמה: שיעור א')";
       editorPaneLabel.textContent = uiLang === "he" ? "תמלול עברית (RTL)" : "Hebrew Transcription (RTL)";
     }
+    syncToggleDirBtn();
+  }
+
+  if (toggleDirBtn) {
+    toggleDirBtn.addEventListener("click", function () {
+      const nextDir = editorTextarea.dir === "ltr" ? "rtl" : "ltr";
+      editorTextarea.dir = nextDir;
+      editorTextarea.style.textAlign = nextDir === "ltr" ? "left" : "right";
+      if (scannedPages[activePageIdx]) {
+        scannedPages[activePageIdx].editorDirOverride = nextDir;
+        scheduleDraftAutosave();
+      }
+      syncToggleDirBtn();
+    });
   }
 
   optLanguage.addEventListener("change", function () {
@@ -1608,8 +1669,42 @@
     });
   }
 
+  function extractCameraTimestampKey(filename) {
+    const m = String(filename || "").match(
+      /(?:^|[\\/])(?:IMG|PXL|DSC|MVIMG|VID|SCAN|Screenshot|Photo)?[_-]?((?:19|20)\d{6})[_-](\d{6})(?:[_-](\d{1,6}))?(?=[_.\-\sA-Za-z]|$)/i
+    );
+    if (!m) return null;
+    const ymd = Number(m[1]);
+    const hms = Number(m[2]);
+    const sub = m[3] ? Number(m[3]) : 0;
+    const mo = Math.floor((ymd % 10000) / 100);
+    const dd = ymd % 100;
+    const hh = Math.floor(hms / 10000);
+    const mm = Math.floor((hms % 10000) / 100);
+    const ss = hms % 100;
+    if (mo < 1 || mo > 12 || dd < 1 || dd > 31 || hh > 23 || mm > 59 || ss > 59) return null;
+    return [ymd, hms, sub];
+  }
+
+  function compareTsKeys(a, b) {
+    for (let i = 0; i < 3; i++) {
+      if (a[i] !== b[i]) return a[i] - b[i];
+    }
+    return 0;
+  }
+
+  function normalizeReverseCameraBatch(files) {
+    if (!Array.isArray(files) || files.length < 2) return files;
+    const keys = files.map(function (f) { return extractCameraTimestampKey(f && f.name); });
+    if (keys.some(function (k) { return !k; })) return files;
+    for (let i = 0; i < keys.length - 1; i++) {
+      if (compareTsKeys(keys[i], keys[i + 1]) <= 0) return files;
+    }
+    return files.slice().reverse();
+  }
+
   function addFilesToQueue(fileList) {
-    const incoming = Array.from(fileList || []);
+    const incoming = normalizeReverseCameraBatch(Array.from(fileList || []));
     if (!incoming.length) return;
     setStatus("");
     let skipped = [];
@@ -3594,9 +3689,7 @@
   function buildExportPayload() {
     const chosenDir = (expDirection && expDirection.value) || "auto";
     const allTextSample = scannedPages.map(function (pg) { return pg.text || ""; }).join("\n");
-    const hebCount = (allTextSample.match(/[\u0590-\u05FF]/g) || []).length;
-    const latCount = (allTextSample.match(/[A-Za-z]/g) || []).length;
-    const isLtrExport = chosenDir === "ltr" || (chosenDir === "auto" && latCount > hebCount * 1.25);
+    const isLtrExport = chosenDir === "ltr" || (chosenDir === "auto" && detectDominantIsLtr(allTextSample));
     const defaultPagePrefix = isLtrExport ? "Page " : "עמוד ";
     return {
       pages: scannedPages.map(function (pg, idx) {

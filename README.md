@@ -1,4 +1,4 @@
-# Ohr HaKsav (אור הכתב) — v1.6.10
+# Ohr HaKsav (אור הכתב) — v1.6.11
 ### Offline Torah Notes & Bilingual Hebrew/English Handwriting OCR Studio
 *דער קלוגער כתב-אויסלייגער פאר שיעורים און חידושי תורה • Light of the Script*
 
@@ -43,7 +43,7 @@
 ## Quick Start
 
 ### Windows Desktop App
-Download **`OhrHaKsav_Setup_v1.6.10.exe`** (or latest) from [GitHub Releases](https://github.com/aharonhakohen/ohr-haksav/releases).
+Download **`OhrHaKsav_Setup_v1.6.11.exe`** (or latest) from [GitHub Releases](https://github.com/aharonhakohen/ohr-haksav/releases).
 
 ### Running from Source
 ```bash
