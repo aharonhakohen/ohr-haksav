@@ -716,8 +716,9 @@ def detect_column_gutters(
     """Detect vertical whitespace gutters separating multi-column layouts (e.g. 2-column Sefer/notes).
 
     Allows up to a small number of centered header/footer lines to span across the gutter,
-    while requiring >= 3 vertically overlapping lines on both sides of each gutter so normal
-    single-column pages never trigger false splits.
+    while requiring >= 3 vertically overlapping bilateral rows with real column widths on both
+    sides of each gutter so normal single-column pages (or left-margin list markers) never
+    trigger false splits.
     """
     if len(boxes) < 6:
         return []
@@ -729,7 +730,7 @@ def detect_column_gutters(
         return []
 
     ch = char_height if char_height is not None else min(pitch, 40.0)
-    min_gutter_w = max(16, int(min(pitch, ch * 1.6) * 0.75))
+    min_gutter_w = max(20, int(max(pitch * 0.90, ch * 1.5, span_w * 0.035)))
 
     # Build horizontal occupancy count per x coordinate
     occ = np.zeros(span_w + 1, dtype=np.int32)
@@ -739,10 +740,20 @@ def detect_column_gutters(
         if x2 > x1:
             occ[x1:x2] += 1
 
+    # Estimate distinct vertical text rows instead of raw fragment count
+    sorted_cy = sorted(b.y + b.h * 0.5 for b in boxes)
+    row_centres: list[float] = [sorted_cy[0]]
+    for cy in sorted_cy[1:]:
+        if abs(cy - row_centres[-1]) <= pitch * 0.45:
+            row_centres[-1] = 0.5 * (row_centres[-1] + cy)
+        else:
+            row_centres.append(cy)
+    n_rows = len(row_centres)
+
     # Search central 60% of text span for near-empty vertical valleys
     s_lo = int(span_w * 0.20)
     s_hi = int(span_w * 0.80)
-    max_cross = max(1, int(len(boxes) * 0.08))
+    max_cross = min(2, max(1, int(n_rows * 0.08)))
 
     runs: list[tuple[int, int]] = []
     in_run = False
@@ -767,7 +778,34 @@ def detect_column_gutters(
 
         if len(left_boxes) < 3 or len(right_boxes) < 3:
             continue
-        if len(crossing) > max(2, int(len(boxes) * 0.15)):
+        if len(crossing) > max(2, int(n_rows * 0.15)):
+            continue
+
+        # Require both sides to span real column widths and hold multi-char boxes
+        # (prevents left-margin list markers like '1)'-'9)' from being split into a fake column).
+        left_span_w = max(b.x + b.w for b in left_boxes) - min(b.x for b in left_boxes)
+        right_span_w = max(b.x + b.w for b in right_boxes) - min(b.x for b in right_boxes)
+        if left_span_w < span_w * 0.15 or right_span_w < span_w * 0.15:
+            continue
+        if float(np.median([b.w for b in left_boxes])) < ch * 2.0:
+            continue
+        if float(np.median([b.w for b in right_boxes])) < ch * 2.0:
+            continue
+
+        # Require >= 3 distinct vertical row bands with bilateral boxes separated across the gutter
+        min_sep = min_gutter_w * 0.85
+        bilateral_cys: list[float] = []
+        for lb in sorted(left_boxes, key=lambda b: b.y + b.h * 0.5):
+            cy_l = lb.y + lb.h * 0.5
+            has_partner = any(
+                abs((rb.y + rb.h * 0.5) - cy_l) <= pitch * 0.55
+                and (rb.x - (lb.x + lb.w)) >= min_sep
+                for rb in right_boxes
+            )
+            if has_partner:
+                if not bilateral_cys or abs(cy_l - bilateral_cys[-1]) > pitch * 0.55:
+                    bilateral_cys.append(cy_l)
+        if len(bilateral_cys) < 3:
             continue
 
         ly1 = min(b.y for b in left_boxes)
@@ -801,6 +839,7 @@ def merge_overlapping(
     pitch: float,
     gutters: list[int] | None = None,
     max_gap: float | None = None,
+    allow_wide_single_col: bool = True,
 ) -> list[LineBox]:
     """Iteratively join fragments of one line that the smear left separate until convergence.
 
@@ -813,8 +852,8 @@ def merge_overlapping(
     gap_limit = max_gap if max_gap is not None else pitch * 1.8
     active_gutters = gutters or []
     single_col_row_gap = (
-        max(gap_limit, pitch * 3.0)
-        if not active_gutters
+        max(gap_limit, pitch * 3.8)
+        if (not active_gutters and allow_wide_single_col)
         else gap_limit
     )
     current = list(boxes)
@@ -832,12 +871,22 @@ def merge_overlapping(
                 taller = max(box.h, other.h)
                 h_gap = max(box.x, other.x) - min(box.x + box.w, other.x + other.w)
                 o_cy = other.y + other.h * 0.5
-                same_row = abs(b_cy - o_cy) <= pitch * 0.36
-                allow_wide = (not active_gutters) and same_row and shorter > 0 and (taller / float(shorter)) <= 3.0
+                same_row = abs(b_cy - o_cy) <= pitch * 0.38
+                allow_wide = (
+                    (not active_gutters)
+                    and allow_wide_single_col
+                    and same_row
+                    and shorter > 0
+                    and (taller / float(shorter)) <= 4.5
+                )
                 eff_gap = single_col_row_gap if allow_wide else gap_limit
+                v_ok = (
+                    v_overlap > shorter * (0.25 if allow_wide else 0.4)
+                    or (allow_wide and abs(b_cy - o_cy) <= min(pitch * 0.26, taller * 0.38))
+                )
                 if (
                     shorter > 0
-                    and v_overlap > shorter * (0.35 if allow_wide else 0.4)
+                    and v_ok
                     and h_gap < eff_gap
                     and not _crosses_gutter(box, other, active_gutters)
                 ):
@@ -972,13 +1021,22 @@ def segment_page(image: Image.Image, max_side: int = 2000, deskew: bool = True, 
         and not _is_hollow_checkbox(binary, b, char_height)
     ]
     boxes = _filter_orphan_slivers(binary, boxes, pitch, char_height)
-    gutters = detect_column_gutters(boxes, pitch, char_height=char_height)
-    boxes = merge_overlapping(
+    pre_boxes = merge_overlapping(
         boxes,
+        pitch,
+        gutters=None,
+        max_gap=max(10.0, min(pitch * 0.80, char_height * 1.5)),
+        allow_wide_single_col=False,
+    )
+    gutters = detect_column_gutters(pre_boxes, pitch, char_height=char_height)
+    boxes = merge_overlapping(
+        pre_boxes,
         pitch,
         gutters=gutters,
         max_gap=min(pitch * 1.8, stroke_scale * 2.4),
+        allow_wide_single_col=True,
     )
+    boxes = _filter_orphan_slivers(binary, boxes, pitch, char_height)
     boxes = reading_order(boxes, pitch, gutters=gutters, rtl=rtl)
 
     # Map boxes from the downscaled working image back to page coordinates.

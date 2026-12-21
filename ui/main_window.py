@@ -1089,6 +1089,20 @@ class MainWindow(QMainWindow):
         self.btn_scan.setMenu(self.scan_menu)
         bar.addWidget(self.btn_scan)
 
+        # 3b. Compact Quick OCR Language / Preset Selector Button (shares Scan & OCR menu actions)
+        self.btn_ocr_mode = QToolButton()
+        self.btn_ocr_mode.setToolTip(t("btn_ocr_mode_tooltip"))
+        self.btn_ocr_mode.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.btn_ocr_mode.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        self.ocr_mode_menu = QMenu(self.btn_ocr_mode)
+        if hasattr(self, "m_ocr_lang"):
+            self.ocr_mode_menu.addMenu(self.m_ocr_lang)
+        if hasattr(self, "m_ocr_preset"):
+            self.ocr_mode_menu.addMenu(self.m_ocr_preset)
+        self.btn_ocr_mode.setMenu(self.ocr_mode_menu)
+        bar.addWidget(self.btn_ocr_mode)
+        self._update_ocr_mode_button()
+
         # 4. Save & Learn Button (consistent 🎓 icon across normal & pending states)
         self.btn_learn = QPushButton(f"🎓 {t('btn_learn_short')}")
         self.btn_learn.setToolTip(t("btn_learn_tooltip"))
@@ -1485,6 +1499,9 @@ class MainWindow(QMainWindow):
         self.act_scan_dropdown_curr.setText(t("btn_scan_current_opt"))
         self.act_scan_dropdown_all.setText(t("btn_scan_all_opt"))
         self.act_scan_dropdown_rescan.setText(t("btn_rescan_all_opt"))
+        if hasattr(self, "btn_ocr_mode"):
+            self.btn_ocr_mode.setToolTip(t("btn_ocr_mode_tooltip"))
+            self._update_ocr_mode_button()
 
         self.btn_export.setText(f"📄 {t('btn_export_menu')}")
         self.btn_export.setToolTip(t("btn_export_tooltip"))
@@ -1684,6 +1701,9 @@ class MainWindow(QMainWindow):
         if not unique_paths:
             return
 
+        from core.page_sorter import normalize_reverse_camera_batch
+        unique_paths = normalize_reverse_camera_batch(unique_paths)
+
         log.info(f"Adding {len(unique_paths)} item(s) to notebook session...")
         self._prune_retired_workers()
         self._set_import_ui_busy(True)
@@ -1820,6 +1840,19 @@ class MainWindow(QMainWindow):
         elif lat_n > 0 and (heb_n == 0 or lat_n > heb_n * 1.25):
             # English-primary mixed notes edit LTR while keeping Torah abbreviation chips accessible
             self.editor.set_text_direction(ltr=True, hide_hebrew_abbr=False)
+        elif lat_n > heb_n > 0:
+            # Tie-band (heb_n < lat_n <= heb_n * 1.25): break tie using line-leading script/list markers
+            ltr_lead = 0
+            rtl_lead = 0
+            for ln in txt.splitlines():
+                s = ln.strip()
+                if not s:
+                    continue
+                if re.match(r"^(?:\d{1,3}[)\].:]|[A-Za-z]|#)", s):
+                    ltr_lead += 1
+                elif _HEB_TEXT_RE.match(s):
+                    rtl_lead += 1
+            self.editor.set_text_direction(ltr=(ltr_lead >= rtl_lead and ltr_lead > 0), hide_hebrew_abbr=False)
         else:
             self.editor.set_text_direction(ltr=False, hide_hebrew_abbr=False)
 
@@ -3902,6 +3935,24 @@ class MainWindow(QMainWindow):
         self.lbl_status.setText(f"Local Ollama VLM Refinement: {state}")
         log.info(f"Local Ollama VLM refinement: {state}")
 
+    def _update_ocr_mode_button(self):
+        if not hasattr(self, "btn_ocr_mode"):
+            return
+        mode = getattr(self.ocr_engine, "language_mode", "he+en")
+        preset = getattr(self.ocr_engine, "handwriting_preset", "auto")
+        lang_short = {
+            "he+en": t("ocr_mode_short_he_en"),
+            "he": t("ocr_mode_short_he"),
+            "en": t("ocr_mode_short_en"),
+        }.get(mode, t("ocr_mode_short_he_en"))
+        if preset and preset != "auto":
+            preset_lbl = t(f"preset_{preset}").split("(", 1)[0].strip()
+            if len(preset_lbl) > 16:
+                preset_lbl = preset_lbl[:15].rstrip() + "…"
+            self.btn_ocr_mode.setText(f"🌐 {lang_short} · {preset_lbl} ▾")
+        else:
+            self.btn_ocr_mode.setText(f"🌐 {lang_short} ▾")
+
     def _set_handwriting_preset(self, preset_key: str):
         active = self.ocr_engine.set_handwriting_preset(preset_key)
         for pk, act in self.ocr_preset_actions.items():
@@ -3912,6 +3963,7 @@ class MainWindow(QMainWindow):
             self.editor.set_text_direction(ltr=True)
         elif active in ("typed_he", "sefer_rashi_niqqud", "he_cursive", "he_block") and hasattr(self, "editor"):
             self.editor.set_text_direction(ltr=False)
+        self._update_ocr_mode_button()
         self._persist_ui_setting("handwriting_preset", active)
         self.lbl_status.setText(f"{t('menu_scan_preset')}: {t(f'preset_{active}')}")
         log.info(f"Handwriting/text preset changed to: {active}")
@@ -3941,6 +3993,7 @@ class MainWindow(QMainWindow):
         if hasattr(self, "editor"):
             self.editor.set_text_direction(ltr=(active == "en"))
 
+        self._update_ocr_mode_button()
         label_map = {
             "he": t("ocr_lang_he"),
             "he+en": t("ocr_lang_he_en"),

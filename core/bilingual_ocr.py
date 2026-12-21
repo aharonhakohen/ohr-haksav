@@ -292,13 +292,29 @@ def resolve_english_model_dir(
         candidates.append(os.path.join(root_dir, "model_assets", dn))
         candidates.append(os.path.join(root_dir, "models", dn))
 
+    # Also check local offline HuggingFace Hub snapshots for TrOCR (never nesting inside Mishkefet's snapshot)
+    for dn, repo_slug in (
+        (ENHANCED_ENGLISH_MODEL_DIRNAME, "models--microsoft--trocr-base-handwritten"),
+        (ENGLISH_MODEL_DIRNAME, "models--microsoft--trocr-small-handwritten"),
+    ):
+        if dn not in dirnames:
+            continue
+        snap_root = os.path.expanduser(os.path.join("~", ".cache", "huggingface", "hub", repo_slug, "snapshots"))
+        if os.path.isdir(snap_root):
+            try:
+                for entry in sorted(os.listdir(snap_root), reverse=True):
+                    candidates.append(os.path.join(snap_root, entry))
+            except Exception:
+                pass
+
     for cand in candidates:
         if _is_valid_trocr_dir(cand):
             return cand
 
     # Default target download path depends on explicit preference
+    # Never nest trocr-small-handwritten inside Mishkefet's HuggingFace snapshot directory!
     default_dirname = ENHANCED_ENGLISH_MODEL_DIRNAME if pref == "base" else ENGLISH_MODEL_DIRNAME
-    if base_model_dir:
+    if base_model_dir and "models--itayinbar--mishkefet" not in str(base_model_dir).lower():
         return os.path.join(base_model_dir, default_dirname)
     return os.path.join(root_dir, "model_assets", default_dirname)
 
@@ -547,20 +563,34 @@ def _preprocess_trocr_image(img: Image.Image) -> Any:
         flat = np.clip(gray / max(bg_est, 20.0) * 248.0, 0.0, 255.0)
 
     # Gentle ink contrast stretch ONLY when real faded ink is present (e.g., fine ballpoint/pencil),
-    # never amplifying noise on empty paper and leaving crisp black-on-white scans untouched.
+    # capping `p_ink <= 198` and `denom >= 90` so empty ruled lines / faint paper grain are never
+    # amplified into dark Rorschach noise, while leaving crisp black-on-white scans untouched.
     bg_flat = float(np.percentile(flat, 90)) if flat.size > 0 else 248.0
     p_ink = float(np.percentile(flat, 2)) if flat.size > 0 else 0.0
-    if (bg_flat - p_ink) >= 22.0 and p_ink > 35.0:
+    if (bg_flat - p_ink) >= 26.0 and 35.0 < p_ink <= 198.0:
         lo = max(0.0, p_ink - 10.0)
-        denom = max(1.0, bg_flat - lo)
+        denom = max(90.0, bg_flat - lo)
         flat = np.clip((flat - lo) / denom * 250.0, 0.0, 255.0)
         bg_flat = float(np.percentile(flat, 90))
 
     im = Image.fromarray(flat.astype(np.uint8)).convert("RGB")
 
-    # 2. Purely background-relative tight crop (never floored at 160, which broke dim phone photos)
+    # 2. Purely background-relative tight crop (never floored at 160, which broke dim phone photos),
+    #    stripping thin horizontal ruled-line remnants before locating ink bounds.
     ink_thresh = bg_flat - max(22.0, bg_flat * 0.12)
     ink_mask = flat < ink_thresh
+    if np.any(ink_mask) and w >= 24 and h >= 10:
+        ink_u8 = (ink_mask.astype(np.uint8) * 255)
+        rule_len = max(18, int(round(w * 0.65)))
+        if rule_len < w:
+            h_runs = cv2.morphologyEx(ink_u8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (rule_len, 1)))
+            if np.any(h_runs):
+                thick_k = max(4, int(round(h * 0.12)) + 1)
+                thick_h = cv2.morphologyEx(h_runs, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, thick_k)))
+                thin_rules = cv2.subtract(h_runs, thick_h)
+                if np.any(thin_rules):
+                    ink_u8 = cv2.subtract(ink_u8, cv2.dilate(thin_rules, np.ones((3, 1), np.uint8)))
+                    ink_mask = ink_u8 > 0
     if np.any(ink_mask):
         ys, xs = np.where(ink_mask)
         pad_x = max(6, int((xs.max() - xs.min()) * 0.04))
@@ -569,12 +599,21 @@ def _preprocess_trocr_image(img: Image.Image) -> Any:
         y1 = max(0, int(ys.min()) - pad_y)
         x2 = min(im.width, int(xs.max()) + pad_x + 1)
         y2 = min(im.height, int(ys.max()) + pad_y + 1)
+        # Keep natural vertical scale on narrow single-word / short-span crops so lowercase-only words
+        # (e.g. 'say', 'you', 'out') aren't zoomed ~2.5x taller than TrOCR's IAM full-line training distribution.
+        if w < h * 3.0 and (y2 - y1) < int(round(h * 0.65)):
+            target_h = min(h, int(round(h * 0.65)))
+            mid_y = (y1 + y2) // 2
+            y1 = max(0, mid_y - target_h // 2)
+            y2 = min(im.height, y1 + target_h)
+            if (y2 - y1) < target_h:
+                y1 = max(0, y2 - target_h)
         if (x2 - x1) >= 8 and (y2 - y1) >= 8:
             im = im.crop((x1, y1, x2, y2))
 
     # 3. Pad narrow single-word / short crops horizontally with matched normalized paper fill
     cw, ch = im.size
-    min_target_w = int(round(ch * 4.0))
+    min_target_w = int(round(ch * 4.8))
     if ch > 0 and cw < min_target_w:
         bg_fill = int(np.clip(round(bg_flat), 235, 255))
         canvas = Image.new("RGB", (min_target_w, ch), (bg_fill, bg_fill, bg_fill))
@@ -588,6 +627,53 @@ def _preprocess_trocr_image(img: Image.Image) -> Any:
     import torch
 
     return torch.from_numpy(arr).permute(2, 0, 1)
+
+
+def _crop_has_meaningful_ink(img: Image.Image) -> bool:
+    """Returns False for blank paper or leftover horizontal ruled-line-only crops that would
+    trigger TrOCR IAM sentence hallucinations."""
+    gray = np.asarray(img.convert("L"), dtype=np.float32)
+    h, w = gray.shape
+    if h < 6 or w < 6 or gray.size == 0:
+        return False
+
+    if h >= 8 and w >= 8:
+        scale = min(1.0, 160.0 / float(max(h, w)))
+        if scale < 1.0:
+            sw = max(4, int(round(w * scale)))
+            sh = max(4, int(round(h * scale)))
+            small = cv2.resize(gray, (sw, sh), interpolation=cv2.INTER_AREA)
+        else:
+            small = gray
+            sh, sw = h, w
+        k_size = max(5, min(15, int(round(min(sh, sw) * 0.45)) | 1))
+        dilated = cv2.dilate(small, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_size, k_size)))
+        bg_small = cv2.GaussianBlur(dilated, (0, 0), sigmaX=max(3.0, min(sh, sw) * 0.25))
+        local_bg = cv2.resize(bg_small, (w, h), interpolation=cv2.INTER_LINEAR) if scale < 1.0 else bg_small
+        flat = np.clip(gray / np.maximum(local_bg, 20.0) * 248.0, 0.0, 255.0)
+    else:
+        bg_est = float(np.percentile(gray, 90))
+        flat = np.clip(gray / max(bg_est, 20.0) * 248.0, 0.0, 255.0)
+
+    bg_flat = float(np.percentile(flat, 90))
+    crisp_mask = (bg_flat - flat) > 28.0
+    if not np.any(crisp_mask):
+        return False
+
+    ink_u8 = (crisp_mask.astype(np.uint8) * 255)
+    rule_len = max(18, int(round(w * 0.60)))
+    if w >= 24 and h >= 10 and rule_len < w:
+        h_runs = cv2.morphologyEx(ink_u8, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (rule_len, 1)))
+        if np.any(h_runs):
+            thick_k = max(4, int(round(h * 0.12)) + 1)
+            thick_h = cv2.morphologyEx(h_runs, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (1, thick_k)))
+            thin_rules = cv2.subtract(h_runs, thick_h)
+            if np.any(thin_rules):
+                ink_u8 = cv2.subtract(ink_u8, cv2.dilate(thin_rules, np.ones((3, 1), np.uint8)))
+
+    ink_count = int(np.count_nonzero(ink_u8))
+    ink_frac = ink_count / float(h * w)
+    return ink_count >= 14 and ink_frac >= 0.0018
 
 
 class EnglishRecognizer:
@@ -740,17 +826,26 @@ class EnglishRecognizer:
         import torch
 
         self.load()
-        texts: List[str] = []
-        confs: List[float] = []
+        total_imgs = len(images)
+        texts: List[str] = [""] * total_imgs
+        confs: List[float] = [0.0] * total_imgs
         eff_beams = max(1, int(num_beams or 1))
         n_return = eff_beams if (eff_beams > 1 and rescore_beams) else 1
-        total_imgs = len(images)
 
+        # Skip blank paper / leftover ruled-line-only crops so TrOCR never hallucinates sentences
+        active_indices = [i for i, im in enumerate(images) if _crop_has_meaningful_ink(im)]
+        if not active_indices:
+            if progress_callback is not None:
+                progress_callback(total_imgs, total_imgs)
+            return (texts, confs) if return_confidence else texts
+
+        processed_done = total_imgs - len(active_indices)
         with torch.no_grad():
-            for start in range(0, total_imgs, batch_size):
+            for start in range(0, len(active_indices), batch_size):
                 if cancel_event is not None and callable(getattr(cancel_event, "is_set", None)) and cancel_event.is_set():
                     break
-                chunk = images[start : start + batch_size]
+                chunk_indices = active_indices[start : start + batch_size]
+                chunk = [images[i] for i in chunk_indices]
                 batch_px = torch.stack([_preprocess_trocr_image(im) for im in chunk]).to(self.device)
                 gen_kwargs: Dict[str, Any] = {
                     "max_new_tokens": max_new_tokens,
@@ -770,7 +865,7 @@ class EnglishRecognizer:
                 scores = out.scores  # tuple of (batch, vocab) tensors when greedy
                 seq_scores = getattr(out, "sequences_scores", None)
 
-                for b_idx in range(len(chunk)):
+                for b_idx, orig_idx in enumerate(chunk_indices):
                     if eff_beams > 1 and seq_scores is not None and n_return > 1:
                         cands: List[Tuple[str, float]] = []
                         base_row = b_idx * n_return
@@ -782,14 +877,14 @@ class EnglishRecognizer:
                             cand_logp = float(seq_scores[row_idx].item())
                             cands.append((cand_txt, cand_logp))
                         best_txt, best_conf = _select_best_english_beam(cands)
-                        texts.append(best_txt)
-                        confs.append(best_conf)
+                        texts[orig_idx] = best_txt
+                        confs[orig_idx] = best_conf
                         continue
 
                     row_idx = b_idx * n_return
                     seq_ids = seqs[row_idx].tolist()
                     decoded = self._decode_ids(seq_ids)
-                    texts.append(decoded)
+                    texts[orig_idx] = decoded
 
                     if eff_beams > 1 and seq_scores is not None:
                         conf = float(torch.exp(seq_scores[row_idx]).clamp(0.0, 1.0).item())
@@ -803,14 +898,11 @@ class EnglishRecognizer:
                             prob = float(torch.softmax(step_logits[row_idx], dim=-1).max().item())
                             step_probs.append(prob)
                         conf = float(sum(step_probs) / len(step_probs)) if step_probs else 0.0
-                    confs.append(conf)
+                    confs[orig_idx] = conf
+                processed_done += len(chunk_indices)
                 if progress_callback is not None:
-                    progress_callback(min(total_imgs, start + len(chunk)), total_imgs)
+                    progress_callback(min(total_imgs, processed_done), total_imgs)
 
-        if len(texts) < total_imgs:
-            pad_n = total_imgs - len(texts)
-            texts.extend([""] * pad_n)
-            confs.extend([0.0] * pad_n)
         if return_confidence:
             return texts, confs
         return texts
@@ -853,7 +945,7 @@ def _is_degenerate_repetition(text: str) -> bool:
     if len(tokens) < 3:
         return False
 
-    # Ascending single-letter alphabet hallucination run (e.g. 'a b c d e f g h')
+    # Ascending single-letter alphabet hallucination run (e.g. 'a b c d e f g h' or short 'a b c')
     single_letters = [
         tok.strip(".,:;!?/\\()[]\"'-") if len(tok.strip(".,:;!?/\\()[]\"'-")) == 1 and tok.strip(".,:;!?/\\()[]\"'-").isascii() and tok.strip(".,:;!?/\\()[]\"'-").isalpha() else ""
         for tok in tokens
@@ -863,7 +955,7 @@ def _is_degenerate_repetition(text: str) -> bool:
         prev_c, cur_c = single_letters[i - 1], single_letters[i]
         if prev_c and cur_c and (ord(cur_c) - ord(prev_c) == 1):
             alpha_run += 1
-            if alpha_run >= 4:
+            if alpha_run >= 4 or (alpha_run >= 3 and len(tokens) <= 4):
                 return True
         else:
             alpha_run = 1
@@ -1158,13 +1250,17 @@ def split_line_into_word_crops(line_img: Image.Image) -> List[Tuple[int, int, Im
     return crops
 
 
-def _reassemble_bidi_spans(spans: List[Tuple[str, str]], base_dir: str = "auto") -> str:
+def _reassemble_bidi_spans(
+    spans: List[Tuple[str, str]],
+    base_dir: str = "auto",
+    page_dir_hint: str = "auto",
+) -> str:
     """
     Reassembles visually left-to-right spans [(lang, text), ...] into logical Unicode BiDi order.
     - Pure-digit / punctuation spans are treated neutrally (inheriting neighbor script).
     - Respects explicit `base_dir` ('ltr' or 'rtl') when provided, or uses character-count dominance
-      PLUS framing/list-marker heuristics so Hebrew lines quoting English stay RTL while English
-      numbered notes containing inline Hebrew phrases keep LTR order.
+      PLUS framing/list-marker heuristics and optional `page_dir_hint` so Hebrew lines quoting English
+      stay RTL while English notes containing inline Hebrew phrases keep LTR order.
     """
     non_empty = [(lang, txt.strip()) for lang, txt in spans if txt and txt.strip()]
     if not non_empty:
@@ -1231,18 +1327,33 @@ def _reassemble_bidi_spans(spans: List[Tuple[str, str]], base_dir: str = "auto")
             (lg, txt) for lg, txt in resolved
             if _HEBREW_CHAR_RE.search(txt) or _LATIN_CHAR_RE.search(txt)
         ]
-        leftmost_lang = meaningful[0][0] if meaningful else resolved[0][0]
+        leftmost_lang, leftmost_txt = meaningful[0] if meaningful else resolved[0]
         rightmost_lang, rightmost_txt = meaningful[-1] if meaningful else resolved[-1]
         heb_span_count = sum(1 for lg, _ in meaningful if lg == "he")
+        en_span_count = sum(1 for lg, _ in meaningful if lg == "en")
+        leftmost_en_words = (
+            len([w for w in leftmost_txt.split() if _LATIN_CHAR_RE.search(w)])
+            if leftmost_lang == "en"
+            else 0
+        )
         rightmost_heb_words = len([w for w in rightmost_txt.split() if _HEBREW_CHAR_RE.search(w)])
         starts_with_ltr_marker = bool(
             re.match(r"^(?:\d+[)\].:]|#\d+|[•\-*])\s*", resolved[0][1])
             and leftmost_lang == "en"
         )
+        hint_dir = (page_dir_hint or "auto").strip().lower()
 
         if starts_with_ltr_marker:
             # English numbered note line (e.g. "13) from the פסוק of חצות לילה אקום...") stays LTR
             # even when it quotes a long Hebrew pasuk on the right half
+            is_rtl = False
+        elif leftmost_lang == "en" and (
+            leftmost_en_words >= 2
+            or en_span_count >= 2
+            or (hint_dir == "ltr" and rightmost_lang != "he")
+        ):
+            # English-framed mixed line (e.g. "From the פסוק of ויהי ערב...",
+            # "The following 3 סימנים are the משמרות:", "hold the whole night there just saying חצות")
             is_rtl = False
         elif heb_chars >= lat_chars:
             is_rtl = True
@@ -1265,6 +1376,43 @@ def _is_pure_digit_or_punct(text: str) -> bool:
     if not stripped:
         return True
     return not _HEBREW_CHAR_RE.search(stripped) and not _LATIN_CHAR_RE.search(stripped)
+
+
+def _has_strong_inline_hebrew_signal(text: str, conf: float, lexicon: HebrewLexicon) -> bool:
+    """True when a Mishkefet line reading contains at least one strong real Hebrew word or Torah
+    abbreviation so Stage 1 English Fast-Path does not erase embedded Hebrew terms (e.g. שמע, כהן, קרבן)."""
+    if not text or conf < 0.42:
+        return False
+    for raw_tok in re.split(r"\s+", text.strip()):
+        clean = raw_tok.strip(".,:;!?()[]{}-–—/\\|")
+        if not clean:
+            continue
+        norm = clean.replace("״", '"').replace("׳", "'")
+        if norm in _KNOWN_HEBREW_ABBREVIATIONS:
+            return True
+        letters_only = "".join(_HEBREW_CHAR_RE.findall(norm))
+        if len(letters_only) >= 4:
+            if lexicon.is_valid_word(norm) and (
+                lexicon.word_freq(letters_only) >= 15
+                or lexicon._matches_known_abbrev(norm)
+                or (letters_only[0] in _HEBREW_PREFIXES and lexicon.word_freq(letters_only[1:]) >= 15)
+            ):
+                return True
+        elif len(letters_only) == 3 and lexicon.word_freq(letters_only) >= 120:
+            return True
+    return False
+
+
+def _has_strong_inline_english_signal(text: str, conf: float) -> bool:
+    """True when a TrOCR line reading contains at least one confident real English word (len >= 4)
+    so Stage 1 Hebrew Fast-Path does not erase embedded English terms."""
+    if not text or conf < 0.52:
+        return False
+    for raw_tok in re.split(r"\s+", text.strip()):
+        clean = raw_tok.strip(".,:;!?()[]{}\"'/-–—")
+        if len(clean) >= 4 and clean.isascii() and clean.isalpha() and _is_known_english_word(clean):
+            return True
+    return False
 
 
 def _call_hebrew_read(
@@ -1418,7 +1566,9 @@ def recognize_lines_bilingual(
         confident_heb = (
             heb_confs[idx] >= 0.90
             and hv >= 0.80
+            and (hv >= 0.99 or heb_confs[idx] >= 0.93)
             and bool(_HEBREW_CHAR_RE.search(heb_texts[idx]))
+            and not _LATIN_CHAR_RE.search(heb_texts[idx])
         )
         skip_english.append(confident_heb)
 
@@ -1469,20 +1619,26 @@ def recognize_lines_bilingual(
         h_txt, h_conf, h_score, h_valid = heb_texts[idx], heb_confs[idx], h_scores[idx], h_valids[idx]
         e_txt, e_conf, e_score, e_valid = en_texts[idx], en_confs[idx], e_scores[idx], e_valids[idx]
 
-        # Fast path 1: Clearly pure Hebrew line
+        # Fast path 1: Clearly pure Hebrew line (skip only when no strong inline English signal)
         if (
-            (h_score >= e_score + 0.14 and h_valid >= 0.45 and e_conf < 0.78)
-            or (h_conf >= 0.82 and h_valid >= 0.70 and h_score > e_score and e_conf < 0.78)
+            (
+                (h_score >= e_score + 0.14 and h_valid >= 0.45 and e_conf < 0.78)
+                or (h_conf >= 0.82 and h_valid >= 0.70 and h_score > e_score and e_conf < 0.78)
+            )
+            and not (h_valid < 0.95 and _has_strong_inline_english_signal(e_txt, e_conf))
         ):
             final_texts[idx] = h_txt
             final_confs[idx] = h_conf
             final_langs[idx] = "he"
             continue
 
-        # Fast path 2: Clearly pure English line
+        # Fast path 2: Clearly pure English line (skip only when no strong inline Hebrew signal)
         if (
-            (e_score >= h_score + 0.14 and e_valid >= 0.60 and h_valid < 0.35)
-            or (e_conf >= 0.80 and e_valid >= 0.85 and e_score > h_score)
+            (
+                (e_score >= h_score + 0.14 and e_valid >= 0.60 and h_valid < 0.35)
+                or (e_conf >= 0.80 and e_valid >= 0.85 and e_score > h_score)
+            )
+            and not (e_conf < 0.92 and _has_strong_inline_hebrew_signal(h_txt, h_conf, lexicon))
         ):
             final_texts[idx] = e_txt
             final_confs[idx] = e_conf
@@ -1490,6 +1646,28 @@ def recognize_lines_bilingual(
             continue
 
         ambiguous_indices.append(idx)
+
+    # Infer page-level framing hint from confident Stage 1 lines as tie-breaker for mixed lines
+    page_dir_hint = "auto"
+    if (base_dir or "auto").strip().lower() == "auto":
+        conf_en_lines = sum(
+            1
+            for i in range(total)
+            if final_langs[i] == "en"
+            and final_confs[i] >= 0.68
+            and e_valids[i] >= 0.60
+            and len(_LATIN_CHAR_RE.findall(final_texts[i] or "")) >= 6
+        )
+        conf_he_lines = sum(
+            1
+            for i in range(total)
+            if final_langs[i] == "he"
+            and final_confs[i] >= 0.72
+            and h_valids[i] >= 0.60
+            and len(_HEBREW_CHAR_RE.findall(final_texts[i] or "")) >= 6
+        )
+        if conf_en_lines >= 2 and conf_en_lines >= conf_he_lines + 2:
+            page_dir_hint = "ltr"
 
     # Stage 2 (Batched): Word-crop classification across ALL ambiguous lines in one batch per engine
     if ambiguous_indices and not _cancelled():
@@ -1541,24 +1719,41 @@ def recognize_lines_bilingual(
                 max_new_tokens=32,
             )
 
-            # Collect ALL merged spans across ALL mixed lines for a single batched re-read per engine
+            # Collect merged spans across ALL mixed lines; reuse already-decoded single-word spans directly
             mixed_line_plans: Dict[int, List[Tuple[str, Optional[str], float]]] = {}
+            mixed_line_fallbacks: Dict[int, List[Tuple[str, str, float]]] = {}
             heb_span_jobs: List[Tuple[int, int, Image.Image]] = []
             en_span_jobs: List[Tuple[int, int, Image.Image]] = []
 
             for line_idx, word_crops, offset, count in staged_lines:
                 raw_word_langs: List[str] = []
+                word_decodes: List[Tuple[str, float, str, float]] = []
                 for wi in range(count):
                     g_idx = offset + wi
                     wh_t, wh_c = w_heb_texts[g_idx], w_heb_confs[g_idx]
                     we_t, we_c = _clean_english_output(w_en_texts[g_idx], w_en_confs[g_idx])
+                    word_decodes.append((wh_t, wh_c, we_t, we_c))
                     if _is_pure_digit_or_punct(wh_t) and _is_pure_digit_or_punct(we_t):
                         raw_word_langs.append("neutral")
                     else:
                         wh_s, wh_v = score_hebrew_hypothesis(wh_t, wh_c, lexicon)
                         we_s, _ = score_english_hypothesis(we_t, we_c)
-                        # Guard valid Hebrew words (e.g. quoted Torah terms) from low/mid-confidence TrOCR hallucinations
-                        if wh_v >= 0.99 and wh_c >= 0.58 and we_c < 0.88:
+                        we_tokens = [t for t in we_t.split() if t]
+                        we_all_known = bool(we_tokens) and all(_is_plausible_english_token(t)[0] for t in we_tokens)
+                        heb_letters_n = len(_HEBREW_CHAR_RE.findall(wh_t))
+
+                        # Prevent short English words ('the', 'say', 'to', 'if', 'of', 'in') from turning into
+                        # 2-letter Wikipedia Hebrew hits ('וט', 'אל', 'אם', 'שח').
+                        if we_all_known and we_c >= 0.50 and heb_letters_n <= 2 and wh_c < we_c + 0.20:
+                            raw_word_langs.append("en")
+                        # Guard genuine 3+ letter Hebrew Torah words ('שמע', 'פסוק', 'חכמים', 'כהן', 'קרבן')
+                        # from OOV or low/mid-confidence TrOCR guesses (e.g. 'Philipp' or 'if').
+                        elif (
+                            wh_v >= 0.99
+                            and heb_letters_n >= 3
+                            and wh_c >= 0.64
+                            and (we_c < 0.55 or (not we_all_known and we_c < 0.82) or wh_c >= we_c + 0.08)
+                        ):
                             raw_word_langs.append("he")
                         else:
                             raw_word_langs.append("en" if we_s > wh_s else "he")
@@ -1572,26 +1767,44 @@ def recognize_lines_bilingual(
                         word_langs[wi] = left or right or ("en" if e_scores[line_idx] > h_scores[line_idx] else "he")
 
                 if "he" in word_langs and "en" in word_langs:
-                    merged_spans: List[Tuple[str, int, int]] = []
-                    for (x1, x2, _), wlang in zip(word_crops, word_langs):
+                    merged_spans: List[Tuple[str, int, int, List[int]]] = []
+                    for wi, ((x1, x2, _), wlang) in enumerate(zip(word_crops, word_langs)):
                         if merged_spans and merged_spans[-1][0] == wlang:
-                            prev_lang, prev_x1, _ = merged_spans[-1]
-                            merged_spans[-1] = (prev_lang, prev_x1, x2)
+                            prev_lang, prev_x1, _, prev_wis = merged_spans[-1]
+                            prev_wis.append(wi)
+                            merged_spans[-1] = (prev_lang, prev_x1, x2, prev_wis)
                         else:
-                            merged_spans.append((wlang, x1, x2))
+                            merged_spans.append((wlang, x1, x2, [wi]))
 
                     crop = crops[line_idx]
                     lw, lh = crop.size
                     pad = max(3, int(round(lh * 0.08)))
                     plan: List[Tuple[str, Optional[str], float]] = []
-                    for span_idx, (slang, sx1, sx2) in enumerate(merged_spans):
-                        scrop = crop.crop((max(0, sx1 - pad), 0, min(lw, sx2 + pad), lh))
-                        plan.append((slang, None, 0.0))
+                    fallbacks: List[Tuple[str, str, float]] = []
+                    for span_idx, (slang, sx1, sx2, wis) in enumerate(merged_spans):
+                        # Build fallback from already-decoded per-word results
                         if slang == "en":
-                            en_span_jobs.append((line_idx, span_idx, scrop))
+                            fb_parts = [word_decodes[w_i][2].strip() for w_i in wis if word_decodes[w_i][2].strip()]
+                            fb_confs = [word_decodes[w_i][3] for w_i in wis if word_decodes[w_i][2].strip()]
                         else:
-                            heb_span_jobs.append((line_idx, span_idx, scrop))
+                            fb_parts = [word_decodes[w_i][0].strip() for w_i in wis if word_decodes[w_i][0].strip()]
+                            fb_confs = [word_decodes[w_i][1] for w_i in wis if word_decodes[w_i][0].strip()]
+                        fb_txt = " ".join(fb_parts)
+                        fb_conf = float(sum(fb_confs) / max(1, len(fb_confs))) if fb_confs else 0.0
+                        fallbacks.append((slang, fb_txt, fb_conf))
+
+                        if len(wis) == 1:
+                            # Reuse already-decoded 1-word span directly (avoids redundant 3rd neural pass)
+                            plan.append((slang, fb_txt, fb_conf))
+                        else:
+                            scrop = crop.crop((max(0, sx1 - pad), 0, min(lw, sx2 + pad), lh))
+                            plan.append((slang, None, 0.0))
+                            if slang == "en":
+                                en_span_jobs.append((line_idx, span_idx, scrop))
+                            else:
+                                heb_span_jobs.append((line_idx, span_idx, scrop))
                     mixed_line_plans[line_idx] = plan
+                    mixed_line_fallbacks[line_idx] = fallbacks
                 else:
                     if e_scores[line_idx] > h_scores[line_idx]:
                         final_texts[line_idx] = en_texts[line_idx]
@@ -1621,7 +1834,11 @@ def recognize_lines_bilingual(
                 )
                 for (line_idx, span_idx, _), stxt, sconf in zip(heb_span_jobs, hs_texts, hs_confs):
                     slang = mixed_line_plans[line_idx][span_idx][0]
-                    mixed_line_plans[line_idx][span_idx] = (slang, stxt, sconf)
+                    if (stxt or "").strip():
+                        mixed_line_plans[line_idx][span_idx] = (slang, stxt, sconf)
+                    else:
+                        fb_l, fb_t, fb_c = mixed_line_fallbacks[line_idx][span_idx]
+                        mixed_line_plans[line_idx][span_idx] = (fb_l, fb_t, fb_c)
 
             if en_span_jobs and not _cancelled():
                 en_kw_spans = dict(english_read_kwargs or {})
@@ -1639,12 +1856,20 @@ def recognize_lines_bilingual(
                 for (line_idx, span_idx, _), stxt, sconf in zip(en_span_jobs, es_texts, es_confs):
                     ct, cc = _clean_english_output(stxt, sconf)
                     slang = mixed_line_plans[line_idx][span_idx][0]
-                    mixed_line_plans[line_idx][span_idx] = (slang, ct, cc)
+                    if ct.strip():
+                        mixed_line_plans[line_idx][span_idx] = (slang, ct, cc)
+                    else:
+                        fb_l, fb_t, fb_c = mixed_line_fallbacks[line_idx][span_idx]
+                        mixed_line_plans[line_idx][span_idx] = (fb_l, fb_t, fb_c)
 
             for line_idx, plan in mixed_line_plans.items():
                 span_results = [(slang, stxt or "") for slang, stxt, _ in plan]
                 span_confs = [sconf for _, stxt, sconf in plan if (stxt or "").strip()]
-                combined_text = _reassemble_bidi_spans(span_results, base_dir=base_dir)
+                combined_text = _reassemble_bidi_spans(
+                    span_results,
+                    base_dir=base_dir,
+                    page_dir_hint=page_dir_hint,
+                )
                 if combined_text:
                     final_texts[line_idx] = combined_text
                     final_confs[line_idx] = float(sum(span_confs) / max(1, len(span_confs)))

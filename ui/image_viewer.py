@@ -285,10 +285,12 @@ class DocumentViewer(QGraphicsView):
     def _default_box_style(self, idx: int):
         meta = self.box_metadata[idx] if 0 <= idx < len(self.box_metadata) else {}
         if self._is_low_conf_meta(meta):
-            pen = QPen(QColor(217, 119, 6, 225), 2, Qt.PenStyle.DashLine)
-            brush = QBrush(QColor(245, 158, 11, 32))
+            pen = QPen(QColor(217, 85, 6, 240), 2, Qt.PenStyle.DashLine)
+            pen.setCosmetic(True)
+            brush = QBrush(QColor(245, 130, 11, 30))
             return pen, brush
-        pen = QPen(QColor(59, 130, 246, 140), 1)
+        pen = QPen(QColor(37, 99, 235, 185), 2)
+        pen.setCosmetic(True)
         brush = QBrush(QColor(59, 130, 246, 20))
         return pen, brush
 
@@ -339,8 +341,10 @@ class DocumentViewer(QGraphicsView):
         self._selected_line_idx = line_index if 0 <= line_index < len(self.rect_items) else -1
         for idx, item in enumerate(self.rect_items):
             if idx == line_index:
-                item.setPen(QPen(QColor(234, 179, 8, 255), 3))
-                item.setBrush(QBrush(QColor(234, 179, 8, 75)))
+                sel_pen = QPen(QColor(234, 88, 12, 255), 3)
+                sel_pen.setCosmetic(True)
+                item.setPen(sel_pen)
+                item.setBrush(QBrush(QColor(251, 146, 60, 68)))
                 self.centerOn(item)
             else:
                 pen, brush = self._default_box_style(idx)
@@ -352,6 +356,7 @@ class DocumentViewer(QGraphicsView):
             self._clear_sel_rect()
             self._sel_origin = self.mapToScene(event.pos())
             pen = QPen(QColor(16, 185, 129, 255), 3, Qt.PenStyle.DashLine)
+            pen.setCosmetic(True)
             brush = QBrush(QColor(16, 185, 129, 45))
             self._sel_rect_item = self.scene.addRect(QRectF(self._sel_origin, self._sel_origin), pen, brush)
             event.accept()
