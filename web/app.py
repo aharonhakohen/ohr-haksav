@@ -1063,7 +1063,7 @@ async def scan_stream(
     split_spread: bool = Form(False),
     auto_orient: bool = Form(True),
     auto_crop_desk: bool = Form(True),
-    prefer_digital_pdf: bool = Form(False),
+    prefer_digital_pdf: bool = Form(True),
     ocr_language: str = Form("he+en"),
     user_rules: str = Form("[]"),
 ) -> StreamingResponse:

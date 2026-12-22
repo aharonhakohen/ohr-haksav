@@ -1588,6 +1588,16 @@ class LearningEngine:
                     return True
                 return self._is_common_hebrew(word)
 
+            # Track built-in cursive/default keys that were NOT explicitly learned by the user
+            learned_raws = {
+                rule["raw_text"]
+                for rule in replacements
+                if rule.get("source") == "learned"
+            }
+            cursive_only_keys = (
+                set(BUILTIN_CURSIVE_FIXES.keys()) | {raw for raw, _ in DEFAULT_CORRECTIONS}
+            ) - learned_raws
+
             applier = CompiledRuleApplier(
                 rule_map=rule_map,
                 known_targets=known_targets,
@@ -1596,6 +1606,7 @@ class LearningEngine:
                 disabled_contextual_acronyms=disabled_raws & set(_CONTEXTUAL_ACRONYM_TARGETS.keys()),
                 lexicon_freq_fn=self._get_hebrew_word_freq,
                 extra_swaps=self.get_learned_cursive_swaps(min_count=2),
+                cursive_only_keys=cursive_only_keys,
             )
             self._applier_cache = applier
             self._applier_cache_version = self._cache_version
@@ -1605,15 +1616,18 @@ class LearningEngine:
         self,
         text: str,
         line_lang: str = "he",
+        allow_cursive_swaps: bool = True,
     ) -> Tuple[str, List[Tuple[str, str]]]:
         """
         Applies active learned corrections to raw OCR text using the cached
         CompiledRuleApplier (zero per-line SQLite queries or regex recompilation).
         Supports `line_lang='he'`, `'mixed'`, and `'en'` (English lines apply only
         English/Latin user rules and never fire Hebrew rules or cursive swaps).
+        When `allow_cursive_swaps=False` (printed/sefer/digital PDF lines), skips
+        handwriting-only cursive swaps and built-in cursive defaults while keeping explicit user rules.
         Returns (processed_text, applied_rules_list).
         """
         if not text:
             return "", []
         applier = self._get_compiled_applier()
-        return applier.apply(text, line_lang=line_lang)
+        return applier.apply(text, line_lang=line_lang, allow_cursive_swaps=allow_cursive_swaps)

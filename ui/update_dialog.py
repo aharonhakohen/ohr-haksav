@@ -1033,7 +1033,20 @@ class UpdateDialog(QDialog):
             return False
         local_eng = get_current_engine_version()
         remote_eng = str(self.latest_data.get("engineVersion", "")).strip()
-        return bool(local_eng and remote_eng and local_eng == remote_eng)
+        if not (local_eng and remote_eng and local_eng == remote_eng):
+            return False
+        # Require compiled runtimes and bundled offline models (which are excluded from code-only
+        # OhrHaKsav_Patch_v*.zip archives) to physically exist locally before allowing a delta patch.
+        try:
+            import onnxruntime  # noqa: F401
+            from core.bilingual_ocr import english_model_exists
+            from core.printed_ocr import printed_model_exists, sefer_model_exists
+
+            if not (printed_model_exists() and sefer_model_exists() and english_model_exists()):
+                return False
+        except Exception:
+            return False
+        return True
 
     def _handle_install_now(self):
         if self.download_worker and self.download_worker.isRunning():

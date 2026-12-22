@@ -1,5 +1,38 @@
 # Release Notes — Ohr HaKsav (אור הכתב)
 
+## [v1.7.0] — 2026-12-22
+
+### Explanatory Title:
+**Much Faster Page Scanning, Automatic Printed & Niqqud Text Recognition in Auto Mode, Accurate Mixed Hebrew/English Lines & Default Digital PDF Extraction**
+
+### Summary in Plain English:
+Version `v1.7.0` solves three major pain points reported in daily Torah note scanning: **(1) slow scan times**, **(2) printed/typed text failing to transcribe unless you manually switched presets**, and **(3) poor accuracy on lines combining Hebrew and English**. Previously, scanning a printed page in default **Auto (Hebrew & English)** mode ran both handwriting engines and word-by-word beam search for ~50 seconds and failed to trigger the printed OCR engine because random vowel-containing English guesses were scored as "plausible." Now, Ohr HaKsav detects printed Hebrew, English, mixed handouts, pointed (*niqqud*) text, and Rashi/sefer print upfront in ~50 milliseconds—finishing a full printed page in ~2 seconds—and extracts embedded Unicode text from digital Word/Google Docs/Sefaria PDFs instantaneously by default (`<0.1s`, automatically falling back to visual OCR on scanned pages). Handwritten phone photos also scan over **2× faster** with zero fake English words (like `"worker"` on `"שיעור ט"`), pointed Hebrew keeps every vowel and dagesh on its proper letter, and mixed Hebrew + English handwritten lines split and transcribe cleanly in natural reading order.
+
+> **Upgrade Note:** Because `v1.7.0` bumps `engineVersion` to **`1.7`** (and adds local runtime/model verification to the updater), **all Desktop users upgrading from `v1.6.x` should install `OhrHaKsav_Setup_v1.7.0.exe`** (the in-app updater will automatically select the full installer rather than a code-only patch so every PC is guaranteed to have `onnxruntime`, both offline printed/sefer ONNX models, and `pillow-heif` iPhone `.heic` support). Your profiles, mistake memory bank, and settings in `%APPDATA%` are preserved automatically.
+
+### What Changed & How to Use It:
+1. **Much Faster Scanning & Background Startup Pre-Warming (`ui/main_window.py`, `core/ocr_engine.py`, `core/bilingual_ocr.py`)**:
+   - **No More 17-Second First-Scan Pause**: When you open the Desktop app, `ModelPreWarmWorker` now pre-loads Mishkefet (Hebrew), the Printed ONNX engine, and TrOCR (English) quietly in the background so your first scan starts right away.
+   - **2.5× Faster High-Res Photo Cleaning**: 12MP+ phone camera photos (`3072×4080`) are now processed internally at `2400px` (`MAX_OCR_WORK_SIDE`) with proportional red-margin detection and exact inverse coordinate mapping back to your full-resolution viewer boxes.
+   - **Fast Standard Decoding & Smart Hebrew Fast-Skip**: Standard mode now uses fast greedy English decoding (`num_beams=1`; **High-Accuracy Mode** uses `num_beams=3` + Hebrew `beam=10` WordLM) with aspect-ratio-capped token limits, and recognizes Torah gematria headers (`שיעור ט`, `דף כד`, `פרק טו`) and common cursive forms so pure-Hebrew lines skip redundant English passes (cutting warm camera-photo scans from ~25–30s down to ~12s and eliminating fake English hallucinations).
+2. **Instant Digital PDF Extraction On by Default (`core/ocr_engine.py`, `ui/main_window.py`, `web/app.py`, `web/templates/index.html`)**:
+   - **Fast-Extract Text from Digital PDFs** is now **enabled by default** on both Desktop and Web Studio. Born-digital PDFs exported from Word, Google Docs, or Sefaria open in under `0.1` seconds with 100% exact Unicode text and clickable line boxes, while scanned/image-only PDF pages automatically fall back to visual OCR. (Uncheck **Scan & OCR → Fast-Extract Text from Digital PDFs** anytime if you want to force visual re-OCR.)
+3. **Automatic Printed & Sefer Recognition in Default `Auto` Mode (`core/ocr_engine.py`, `core/rule_engine.py`, `core/learning_engine.py`)**:
+   - You no longer need to switch **Style** away from **Auto** for printed pages: right after line segmentation, Ohr HaKsav probes a 4-line sample with strict dictionary validation and zero script-mashing checks, automatically routing printed Hebrew, printed English, mixed handouts, and classic sefarim (including upside-down 180° scans) directly to the offline ONNX printed/sefer reader (~2s per page instead of ~50s!).
+   - Hybrid worksheets containing both printed prompts and handwritten answers still upgrade individual printed lines cleanly, and printed/sefer lines automatically skip handwriting-only cursive letter swaps (`ביון → כיון`) while still applying your explicit personal rules.
+4. **Exact Niqqud Vowel Placement & Printed Mixed-Line BiDi Fixes (`core/printed_ocr.py`, `core/bilingual_ocr.py`)**:
+   - Fixes an off-by-one combining-mark bug where HeOCR's character-reversed CTC output shifted *niqqud*, *dagesh*, and *shin/sin* dots one letter to the left (e.g., `בְּרֵאשִׁית` and `תֹהוּ וָבֹהוּ` now keep every vowel on its exact base letter).
+   - `HebrewLexicon` now strips vowel marks (while keeping *maqaf* `־` intact to validate compound words like `עַל־פְּנֵי`).
+   - Fixes Samekh-vs-`o` homoglyphs at word edges and before geresh (`'oות → תוס'`, `קוoפ → פסוק`), keeps compound RTL runs with adjacent parenthesized Hebrew (`רש"י (ד"ה מאימתי)`) and Hebrew-flanked numbers (`פרק 2 הלכה`) in proper order inside English sentences, restores dotted initialisms inside RTL parentheses (`(B.K.)`, `(e.g.)`), and masks out stray Hebrew letters when **Force English Only** is selected.
+5. **Accurate Mixed Hebrew + English Handwritten Lines (`core/bilingual_ocr.py`)**:
+   - `split_line_into_word_crops()` now measures the actual vertical ink body height (`core_h`, preserving top crossbars like `T` and `ת`) and uses halo-free dilation normalization + bimodal gap detection so connected cursive and mixed lines split cleanly into words instead of collapsing into 1 block.
+   - Filters out rare 3-letter Wikipedia noise strings (`count < 45`) so Mishkefet's overconfident scores on English cursive never turn words like `"See"`, `"on"`, or `"daf"` into fake Hebrew or flip English-framed sentences backwards, while catching numeric/year placeholders (`1950`, `1960s`, `000`, `#`) that TrOCR emits over inline Hebrew words.
+6. **Desktop iPhone `.heic` Support & Self-Healing Updater (`ui/main_window.py`, `ui/update_dialog.py`, `build_exe.py`)**:
+   - Desktop **Attach Pages** and drag-and-drop now accept iPhone `.heic` and `.heif` photos directly.
+   - `_can_use_delta_patch()` now verifies that `onnxruntime` and all bundled offline models physically exist locally before allowing a lightweight code-only patch, preventing incomplete installations.
+
+---
+
 ## [v1.6.11] — 2026-12-20
 
 ### Explanatory Title:

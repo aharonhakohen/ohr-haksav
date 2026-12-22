@@ -708,12 +708,12 @@
     const preset = optPreset ? optPreset.value : "auto";
     const beam = optBeam && optBeam.checked;
     if (preset === "sefer_rashi_niqqud" || preset === "typed_print" || preset === "typed_he" || preset === "typed_en") {
-      return 12;
+      return 6;
     }
-    let base = 45;
-    if (lang === "he") base = 30;
-    else if (lang === "en") base = 60;
-    else base = 95;
+    let base = 24;
+    if (lang === "he") base = 15;
+    else if (lang === "en") base = 24;
+    else base = 28;
     if (beam) base *= 1.8;
     return base;
   }
