@@ -579,6 +579,7 @@ class CompiledRuleApplier:
         disabled_contextual_acronyms: Optional[Iterable[str]] = None,
         lexicon_freq_fn: Optional[Callable[[str], int]] = None,
         extra_swaps: Optional[Dict[str, Tuple[str, ...]]] = None,
+        cursive_only_keys: Optional[Iterable[str]] = None,
     ):
         self.rule_map = dict(rule_map)
         self.known_targets = set(known_targets)
@@ -587,10 +588,21 @@ class CompiledRuleApplier:
         self.disabled_contextual_acronyms: Set[str] = set(disabled_contextual_acronyms or ())
         self.lexicon_freq_fn = lexicon_freq_fn
         self.extra_swaps = extra_swaps
+        if cursive_only_keys is None:
+            self._cursive_only_keys: Set[str] = {
+                k for k, v in BUILTIN_CURSIVE_FIXES.items() if self.rule_map.get(k) == v
+            }
+        else:
+            self._cursive_only_keys = set(cursive_only_keys)
 
         # Separate English/Latin user rules so pure-English lines can apply user rules
         # without ever firing Hebrew rules or Hebrew cursive swaps!
         self._he_pattern = self._compile_map(self.rule_map)
+        printed_he_map = {
+            k: v for k, v in self.rule_map.items() if k not in self._cursive_only_keys
+        }
+        self._printed_he_map = printed_he_map
+        self._printed_he_pattern = self._compile_map(printed_he_map)
         en_map = {k: v for k, v in self.rule_map.items() if _LATIN_RE.search(k)}
         self._en_map = en_map
         self._en_pattern = self._compile_map(en_map)
@@ -606,7 +618,12 @@ class CompiledRuleApplier:
             rf"(?<![{WORD_BOUNDARY_CHARS}])(?:" + alt + rf")(?![{WORD_BOUNDARY_CHARS}])"
         )
 
-    def apply(self, text: str, line_lang: str = "he") -> Tuple[str, List[Tuple[str, str]]]:
+    def apply(
+        self,
+        text: str,
+        line_lang: str = "he",
+        allow_cursive_swaps: bool = True,
+    ) -> Tuple[str, List[Tuple[str, str]]]:
         if not text:
             return "", []
 
@@ -625,17 +642,19 @@ class CompiledRuleApplier:
             return result, applied
 
         # Step 1: Single-pass longest-first exact replacements
-        if self._he_pattern is not None:
+        active_pat = self._he_pattern if allow_cursive_swaps else self._printed_he_pattern
+        active_map = self.rule_map if allow_cursive_swaps else self._printed_he_map
+        if active_pat is not None:
             def _repl_cb(m: re.Match) -> str:
                 matched = m.group(0)
-                target = self.rule_map[matched]
+                target = active_map[matched]
                 applied.append((matched, target))
                 return target
 
-            result = self._he_pattern.sub(_repl_cb, result)
+            result = active_pat.sub(_repl_cb, result)
 
         # Step 2: Context-gated Torah acronym expansion (per-acronym disable aware; never corrupts ראש השנה / פני האדם)
-        if self.enable_contextual_acronyms and _HEBREW_RE.search(result):
+        if allow_cursive_swaps and self.enable_contextual_acronyms and _HEBREW_RE.search(result):
             for pat, repl, raw_tok, corr_tok in CONTEXTUAL_TORAH_PATTERNS:
                 if raw_tok in self.disabled_contextual_acronyms:
                     continue
@@ -646,7 +665,7 @@ class CompiledRuleApplier:
                         applied.append((raw_tok, corr_tok))
 
         # Step 3: Smart cursive-confusion resolution for remaining unknown Hebrew words (len >= 4)
-        if _HEBREW_RE.search(result):
+        if allow_cursive_swaps and _HEBREW_RE.search(result):
             def _cursive_cb(m: re.Match) -> str:
                 tok = m.group(0)
                 fixed = resolve_cursive_swap(

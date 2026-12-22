@@ -31,6 +31,12 @@ from PIL import Image
 
 from core.english_vocab import COMMON_ENGLISH_WORDS as _COMMON_ENGLISH_WORDS
 from core.resources import get_app_data_dir
+from core.rule_engine import (
+    BUILTIN_CURSIVE_FIXES as _BUILTIN_CURSIVE_FIXES,
+    DEFAULT_CORRECTIONS as _DEFAULT_CORRECTIONS,
+    SAFE_COMMON_HEBREW as _SAFE_COMMON_HEBREW,
+    TORAH_ARAMAIC_DOMAIN_VOCAB as _TORAH_ARAMAIC_DOMAIN_VOCAB,
+)
 
 # Valid OCR language modes
 VALID_LANGUAGE_MODES = ("he", "he+en", "en")
@@ -40,12 +46,38 @@ ENHANCED_ENGLISH_MODEL_ID = "microsoft/trocr-base-handwritten"
 ENHANCED_ENGLISH_MODEL_DIRNAME = "trocr-base-handwritten"
 
 _HEBREW_CHAR_RE = re.compile(r"[\u0590-\u05FF]")
+_HEBREW_LETTER_ONLY_RE = re.compile(r"[\u05D0-\u05EA]")
+# Strip combining cantillation & vowel marks while preserving Maqaf (\u05BE), Paseq (\u05C0), and Sof Pasuq (\u05C3)
+_HEBREW_NIQQUD_RE = re.compile(r"[\u0591-\u05BD\u05BF\u05C1\u05C2\u05C4\u05C5\u05C7]")
 _LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
 _ALNUM_EN_RE = re.compile(r"[A-Za-z0-9]")
 _HEBREW_PREFIXES = ("ב", "ה", "ו", "כ", "ל", "מ", "ש")
 _HEBREW_FINALS = frozenset("ךםןףץ")
 _GERSHAYIM_VALID_RE = re.compile(r'^[\u05D0-\u05EA]{1,5}"[\u05D0-\u05EA]$')
 _GERESH_VALID_RE = re.compile(r"^[\u05D0-\u05EA]{2,6}'$")
+
+# Genuine Torah / Aramaic domain words valid in both handwritten notes and printed sefarim
+_DOMAIN_VALID_HEBREW = frozenset(
+    w.replace("״", '"').replace("׳", "'")
+    for w in (*_TORAH_ARAMAIC_DOMAIN_VOCAB, *_SAFE_COMMON_HEBREW)
+    if w
+)
+
+# Known cursive-only raw OCR forms recognized when gating Stage 1 Hebrew skip_english (never counted as valid print)
+_KNOWN_CURSIVE_RAW_HEBREW = frozenset(
+    {
+        *(k.replace("״", '"').replace("׳", "'") for k in _BUILTIN_CURSIVE_FIXES.keys()),
+        *(k.replace("״", '"').replace("׳", "'") for k, _ in _DEFAULT_CORRECTIONS),
+        "שיעורא", "שיעורב", "שיעורג", "שיעורד", "שיעורה", "שיעורו", "שיעורז", "שיעורח", "שיעורט", "שיעורי",
+    }
+)
+
+# Hebrew section/header nouns after which 1-2 letter gematria numerals (e.g. 'שיעור ט', 'פרק יב', 'דף ב') are valid
+_HEBREW_GEMATRIA_PRECEDERS = frozenset({
+    "שיעור", "פרק", "דף", "סימן", "סי'", "סעיף", "סעי'", "אות", "הלכה", "חלק",
+    "עמוד", "עמ'", "משנה", "פסוק", "שאלה", "תשובה", "כלל", "סדר", "שער", "מאמר",
+})
+_HEBREW_2LETTER_GEMATRIA_RE = re.compile(r"^(?:טו|טז|[יכלמנסעפצ][א-ט]|ק[א-ט]?|ר[א-ט]?|ש[א-ט]?|ת[א-ט]?)$")
 
 # Curated valid 2-letter Hebrew / Aramaic / Torah words
 _VALID_2_LETTER_HEBREW = frozenset({
@@ -424,21 +456,26 @@ class HebrewLexicon:
         return False
 
     def word_freq(self, word: str) -> int:
-        """Returns corpus count from hebrew_words.json (0 if unknown or illegal final-letter form)."""
+        """Returns corpus count from hebrew_words.json (0 if unknown or illegal final-letter form). Strips niqqud."""
         self._ensure_loaded()
         if not word or not self._counts:
             return 0
-        letters_only = "".join(_HEBREW_CHAR_RE.findall(word))
+        unpointed = _HEBREW_NIQQUD_RE.sub("", word)
+        letters_only = "".join(_HEBREW_LETTER_ONLY_RE.findall(unpointed))
         if len(letters_only) < 2 or any(ch in _HEBREW_FINALS for ch in letters_only[:-1]):
             return 0
-        return int(self._counts.get(letters_only, 0))
+        freq = int(self._counts.get(letters_only, 0))
+        if freq == 0 and letters_only in _DOMAIN_VALID_HEBREW:
+            return 35
+        return freq
 
     def is_common_word(self, word: str, min_count: int = 20) -> bool:
         """Returns True if `word` is a genuinely common Hebrew word (used by cursive-swap safety guard)."""
         self._ensure_loaded()
         if not word or not self._counts:
             return False
-        letters_only = "".join(_HEBREW_CHAR_RE.findall(word))
+        unpointed = _HEBREW_NIQQUD_RE.sub("", word)
+        letters_only = "".join(_HEBREW_LETTER_ONLY_RE.findall(unpointed))
         if len(letters_only) < 2:
             return False
         if any(ch in _HEBREW_FINALS for ch in letters_only[:-1]):
@@ -451,11 +488,17 @@ class HebrewLexicon:
         return False
 
     def is_valid_word(self, token: str) -> bool:
-        """Checks if a Hebrew token (or stripped prefix / valid Torah abbreviation) is a known Hebrew word."""
+        """Checks if a Hebrew token (pointed or unpointed, prefixed, maqaf-joined, or Torah abbreviation) is valid."""
         self._ensure_loaded()
-        clean = token.strip(".,:;!?()[]{}-–—/\\|")
+        unpointed = _HEBREW_NIQQUD_RE.sub("", token or "")
+        clean = unpointed.strip(".,:;!?()[]{}-–—/\\|\u05c3\u05c0")
         if not clean:
             return False
+
+        # Support maqaf-joined Hebrew compounds common in pointed Chumash/sefarim (e.g. 'עַל־פְּנֵי', 'כָּל־הָאָרֶץ')
+        if "\u05be" in clean:
+            parts = [p for p in clean.split("\u05be") if p]
+            return bool(parts) and all(self.is_valid_word(p) for p in parts)
 
         # Normalize Unicode Hebrew geresh/gershayim to ASCII ' / "
         norm_clean = clean.replace("״", '"').replace("׳", "'")
@@ -465,9 +508,21 @@ class HebrewLexicon:
             return True
         if norm_clean in _KNOWN_YIDDISH_WORDS:
             return True
-        letters_only = "".join(_HEBREW_CHAR_RE.findall(norm_clean))
+        if norm_clean in _DOMAIN_VALID_HEBREW:
+            return True
+        # List-numbered single-letter Hebrew markers (e.g. 'א.', 'ב)') when raw token carried trailing '.' or ')'
+        raw_unpointed = unpointed.strip()
+        if (
+            len(norm_clean) == 1
+            and _HEBREW_LETTER_ONLY_RE.fullmatch(norm_clean)
+            and len(raw_unpointed) >= 2
+            and raw_unpointed[-1] in ".)]"
+        ):
+            return True
+
+        letters_only = "".join(_HEBREW_LETTER_ONLY_RE.findall(norm_clean))
         if len(letters_only) < 2:
-            # Never treat bare 1-letter tokens (or isolated final forms) as valid Hebrew words
+            # Never treat bare 1-letter tokens (or isolated final forms) as standalone valid words without context
             return False
 
         # Reject any illegal mid-word final letter form (ך, ם, ן, ף, ץ)
@@ -501,10 +556,16 @@ class HebrewLexicon:
         if len(letters_only) == 2:
             return self._is_valid_two_letter(letters_only)
 
-        # Words of length >= 3 — fail closed if lexicon failed to load so gibberish isn't accepted
+        if letters_only in _DOMAIN_VALID_HEBREW:
+            return True
+
+        # Words of length >= 3 — fail closed if lexicon failed to load so gibberish isn't accepted.
+        # Unprefixed 3-letter words require count >= 45 (or domain vocab) so rare 3-letter Wikipedia
+        # acronyms/typos ('ששט', 'אוס', 'לסל') emitted on English cursive never score as valid Hebrew.
         if not self._counts:
             return False
-        if self._counts.get(letters_only, 0) >= 3:
+        min_direct_count = 45 if len(letters_only) == 3 else 5
+        if self._counts.get(letters_only, 0) >= min_direct_count:
             return True
         # Check stripping common single-letter Hebrew prefixes (ב, ה, ו, כ, ל, מ, ש)
         if letters_only[0] in _HEBREW_PREFIXES:
@@ -512,14 +573,14 @@ class HebrewLexicon:
             if len(stem) == 2:
                 if self._is_valid_two_letter(stem):
                     return True
-            elif self._counts.get(stem, 0) >= 5:
+            elif stem in _DOMAIN_VALID_HEBREW or self._counts.get(stem, 0) >= (35 if len(stem) == 3 else 8):
                 return True
         if len(letters_only) >= 4 and letters_only[0] == "ו" and letters_only[1] in _HEBREW_PREFIXES:
             stem2 = letters_only[2:]
             if len(stem2) == 2:
                 if self._is_valid_two_letter(stem2):
                     return True
-            elif self._counts.get(stem2, 0) >= 5:
+            elif stem2 in _DOMAIN_VALID_HEBREW or self._counts.get(stem2, 0) >= 5:
                 return True
         return False
 
@@ -839,6 +900,11 @@ class EnglishRecognizer:
                 progress_callback(total_imgs, total_imgs)
             return (texts, confs) if return_confidence else texts
 
+        # Group crops by aspect ratio so narrow single-word/short crops finish quickly without
+        # running max_new_tokens=192 autoregressive decoder steps on CPU.
+        active_indices.sort(
+            key=lambda idx: images[idx].size[0] / max(1.0, float(images[idx].size[1]))
+        )
         processed_done = total_imgs - len(active_indices)
         with torch.no_grad():
             for start in range(0, len(active_indices), batch_size):
@@ -846,9 +912,12 @@ class EnglishRecognizer:
                     break
                 chunk_indices = active_indices[start : start + batch_size]
                 chunk = [images[i] for i in chunk_indices]
+                max_aspect = max(im.size[0] / max(1.0, float(im.size[1])) for im in chunk)
+                adaptive_cap = max(20, min(96, int(round(max_aspect * 4.5)) + 14))
+                eff_max_tokens = min(int(max_new_tokens), adaptive_cap) if int(max_new_tokens) > 32 else int(max_new_tokens)
                 batch_px = torch.stack([_preprocess_trocr_image(im) for im in chunk]).to(self.device)
                 gen_kwargs: Dict[str, Any] = {
-                    "max_new_tokens": max_new_tokens,
+                    "max_new_tokens": eff_max_tokens,
                     "use_cache": True,
                     "output_scores": True,
                     "return_dict_in_generate": True,
@@ -908,7 +977,29 @@ class EnglishRecognizer:
         return texts
 
 
-def score_hebrew_hypothesis(text: str, confidence: float, lexicon: HebrewLexicon) -> Tuple[float, float]:
+def _is_contextual_gematria_numeral(tok: str, prev_tok: Optional[str]) -> bool:
+    """True if `tok` is a 1- or 2-letter Hebrew gematria numeral following a section noun (e.g. 'שיעור ט', 'דף כד')."""
+    if not prev_tok:
+        return False
+    prev_clean = _HEBREW_NIQQUD_RE.sub("", prev_tok).strip(".,:;!?()[]{}-–—/\\|").replace("״", '"').replace("׳", "'")
+    if prev_clean not in _HEBREW_GEMATRIA_PRECEDERS and (
+        len(prev_clean) < 3 or prev_clean[0] not in _HEBREW_PREFIXES or prev_clean[1:] not in _HEBREW_GEMATRIA_PRECEDERS
+    ):
+        return False
+    cur_clean = _HEBREW_NIQQUD_RE.sub("", tok).strip(".,:;!?()[]{}-–—/\\|").replace("״", '"').replace("׳", "'").rstrip("'")
+    if len(cur_clean) == 1 and _HEBREW_LETTER_ONLY_RE.fullmatch(cur_clean) and cur_clean not in _HEBREW_FINALS:
+        return True
+    if len(cur_clean) == 2 and _HEBREW_2LETTER_GEMATRIA_RE.fullmatch(cur_clean):
+        return True
+    return False
+
+
+def score_hebrew_hypothesis(
+    text: str,
+    confidence: float,
+    lexicon: HebrewLexicon,
+    allow_cursive_raw: bool = False,
+) -> Tuple[float, float]:
     """
     Scores a Mishkefet Hebrew reading by combining acoustic confidence and Hebrew lexicon validity.
     Returns (composite_score, valid_word_ratio).
@@ -918,12 +1009,23 @@ def score_hebrew_hypothesis(text: str, confidence: float, lexicon: HebrewLexicon
         return 0.0, 0.0
 
     tokens = [tok for tok in re.split(r"\s+", stripped) if tok]
-    heb_tokens = [tok for tok in tokens if _HEBREW_CHAR_RE.search(tok)]
+    heb_tokens: List[Tuple[str, Optional[str]]] = []
+    for idx, tok in enumerate(tokens):
+        if _HEBREW_CHAR_RE.search(tok):
+            prev_t = tokens[idx - 1] if idx > 0 else None
+            heb_tokens.append((tok, prev_t))
     if not heb_tokens:
         # Pure digits/punctuation — neutral
         return confidence * 0.65, 0.5
 
-    valid = sum(1 for tok in heb_tokens if lexicon.is_valid_word(tok))
+    valid = 0
+    for tok, prev_t in heb_tokens:
+        if lexicon.is_valid_word(tok) or _is_contextual_gematria_numeral(tok, prev_t):
+            valid += 1
+        elif allow_cursive_raw:
+            norm_t = _HEBREW_NIQQUD_RE.sub("", tok).strip(".,:;!?()[]{}-–—/\\|").replace("״", '"').replace("׳", "'")
+            if norm_t in _KNOWN_CURSIVE_RAW_HEBREW:
+                valid += 1
     valid_ratio = valid / float(len(heb_tokens))
     # Composite score heavily rewards real Hebrew words so gibberish Hebrew from English input scores low
     score = 0.55 * confidence + 0.45 * valid_ratio
@@ -1158,8 +1260,9 @@ def score_english_hypothesis(text: str, confidence: float) -> Tuple[float, float
 def split_line_into_word_crops(line_img: Image.Image) -> List[Tuple[int, int, Image.Image]]:
     """
     Splits a single line image horizontally into word/span crops using vertical ink projection valleys.
-    Strips faint horizontal ruled lines via horizontal morphological opening before projecting
-    over the core vertical band [15%..85%] with a smoothed valley threshold.
+    Uses halo-free morphological background normalization, active ink body height (`core_h`) estimation
+    (immune to tall segmentation padding), and bimodal gap thresholding that preserves inter-word spaces
+    on both connected cursive handwriting and wide-spaced block letters.
     Returns a list of (x1, x2, crop_img) sorted left-to-right (ascending x1).
     """
     rgb = line_img.convert("RGB")
@@ -1168,12 +1271,15 @@ def split_line_into_word_crops(line_img: Image.Image) -> List[Tuple[int, int, Im
     if w < 40 or h < 10:
         return [(0, w, rgb)]
 
-    # Flatten lighting gently and binarize ink
-    blur = cv2.GaussianBlur(gray, (0, 0), sigmaX=max(h / 6.0, 3.0))
-    flat = np.clip(gray.astype(np.float32) / np.maximum(blur.astype(np.float32), 1.0) * 200.0, 0, 255).astype(np.uint8)
+    # 1. Halo-free illumination flattening: dilate out dark pen strokes before blurring so
+    #    bright halos never narrow inter-word valleys.
+    k_bg = max(7, min(25, int(round(min(h, w) * 0.35)) | 1))
+    dil_bg = cv2.dilate(gray, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_bg, k_bg)))
+    bg = cv2.GaussianBlur(dil_bg.astype(np.float32), (0, 0), sigmaX=max(3.0, k_bg * 0.6))
+    flat = np.clip(gray.astype(np.float32) / np.maximum(bg, 20.0) * 245.0, 0.0, 255.0).astype(np.uint8)
     _, binary = cv2.threshold(flat, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
 
-    # Strip faint thin horizontal ruled lines inside the line crop via horizontal morphological open
+    # 2. Strip faint thin horizontal ruled lines inside the line crop via horizontal morphological open
     rule_len = max(25, int(round(min(w * 0.45, h * 1.8))))
     if rule_len < w:
         h_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (rule_len, 1))
@@ -1189,18 +1295,26 @@ def split_line_into_word_crops(line_img: Image.Image) -> List[Tuple[int, int, Im
             if np.any(thin_rules):
                 binary = cv2.subtract(binary, cv2.dilate(thin_rules, np.ones((3, 1), np.uint8)))
 
-    # Project over the core vertical band [15%..85%] with light horizontal smoothing
-    y1_band = int(round(h * 0.15))
-    y2_band = max(y1_band + 1, int(round(h * 0.85)))
+    # 3. Measure true active ink vertical body (`core_h`) from `ys_ink.min()` (preserving top crossbars
+    #    of 'T', 'F', '7', 'ד', 'ר', 'ת') down to p97 (ignoring extreme outlier descender flourishes).
+    ys_ink = np.where(binary > 0)[0]
+    if ys_ink.size < 16:
+        return [(0, w, rgb)]
+    y_top = int(ys_ink.min())
+    y_bot = int(round(float(np.percentile(ys_ink, 97))))
+    core_h = float(np.clip(y_bot - y_top + 1, max(12.0, h * 0.26), float(h)))
+
+    y1_band = max(0, y_top)
+    y2_band = min(h, max(y1_band + 4, y_bot + 1))
     band = binary[y1_band:y2_band, :]
     col_ink = (band > 0).sum(axis=0).astype(np.float32)
     if w >= 5:
         col_ink_smooth = np.convolve(
-            col_ink, np.array([0.25, 0.5, 0.25], dtype=np.float32), mode="same"
+            col_ink, np.array([0.20, 0.60, 0.20], dtype=np.float32), mode="same"
         )
     else:
         col_ink_smooth = col_ink
-    valley_thresh = max(1, int(0.04 * h))
+    valley_thresh = max(1, int(round(0.045 * core_h)))
     is_space = col_ink_smooth <= float(valley_thresh)
 
     # Measure ink-occupied spans
@@ -1220,13 +1334,18 @@ def split_line_into_word_crops(line_img: Image.Image) -> List[Tuple[int, int, Im
     if len(raw_spans) <= 1:
         return [(0, w, rgb)]
 
-    # Inter-word gap threshold: typically ~0.24 * line_height (adaptive to font/handwriting size)
+    # Inter-word gap threshold calibrated to `core_h` (not padded box `h`), raising above intra-word
+    # letter kerning ONLY when gaps are genuinely bimodal (small letter gaps + much wider word gaps).
     gaps = [raw_spans[i + 1][0] - raw_spans[i][1] for i in range(len(raw_spans) - 1)]
-    min_word_gap = max(6, int(round(h * 0.24)))
-    if gaps:
-        # If there are distinct large gaps, also ensure we don't split inside letters
-        med_gap = float(np.median(gaps))
-        min_word_gap = max(min_word_gap, int(round(med_gap * 1.45)))
+    min_word_gap = max(6, int(round(core_h * 0.23)))
+    if len(gaps) >= 4:
+        p25_gap = float(np.percentile(gaps, 25))
+        max_gap = float(max(gaps))
+        if p25_gap <= core_h * 0.26 and max_gap >= max(p25_gap * 2.3, min_word_gap + 4):
+            min_word_gap = max(
+                min_word_gap,
+                min(int(round(core_h * 0.40)), int(round(p25_gap * 1.65))),
+            )
 
     merged: List[Tuple[int, int]] = [raw_spans[0]]
     for x1, x2 in raw_spans[1:]:
@@ -1241,7 +1360,7 @@ def split_line_into_word_crops(line_img: Image.Image) -> List[Tuple[int, int, Im
     if len(merged) <= 1:
         return [(0, w, rgb)]
 
-    pad = max(3, int(round(h * 0.08)))
+    pad = max(3, int(round(core_h * 0.10)))
     crops: List[Tuple[int, int, Image.Image]] = []
     for x1, x2 in merged:
         cx1 = max(0, x1 - pad)
@@ -1378,40 +1497,96 @@ def _is_pure_digit_or_punct(text: str) -> bool:
     return not _HEBREW_CHAR_RE.search(stripped) and not _LATIN_CHAR_RE.search(stripped)
 
 
-def _has_strong_inline_hebrew_signal(text: str, conf: float, lexicon: HebrewLexicon) -> bool:
-    """True when a Mishkefet line reading contains at least one strong real Hebrew word or Torah
-    abbreviation so Stage 1 English Fast-Path does not erase embedded Hebrew terms (e.g. שמע, כהן, קרבן)."""
-    if not text or conf < 0.42:
+def _has_trocr_hebrew_placeholder_hallucination(en_text: str) -> bool:
+    """Detects common numeric/year/hash placeholder tokens TrOCR emits when trying to decode Hebrew words
+    inside an English sentence (e.g. 'See the Gemara on 1950 24a' or 'in # 2')."""
+    if not en_text:
         return False
+    if "#" in en_text:
+        return True
+    for raw_tok in re.split(r"\s+", en_text.strip()):
+        clean = raw_tok.strip(".,:;!?()[]{}\"'/-–—")
+        if re.fullmatch(r"(?:1[789]\d{2}|20\d{2})s?|0{2,}|\d{5,}", clean):
+            return True
+    return False
+
+
+def _has_strong_inline_hebrew_signal(
+    text: str,
+    conf: float,
+    lexicon: HebrewLexicon,
+    en_text: str = "",
+) -> bool:
+    """True when a Mishkefet line reading contains at least one strong real Hebrew word or Torah
+    abbreviation so Stage 1 English Fast-Path does not erase embedded Hebrew terms (e.g. שמע, כהן, קרבן, גמרא)."""
+    if not text or conf < 0.28:
+        return False
+    has_placeholder = _has_trocr_hebrew_placeholder_hallucination(en_text)
+    two_letter_hits = 0
     for raw_tok in re.split(r"\s+", text.strip()):
-        clean = raw_tok.strip(".,:;!?()[]{}-–—/\\|")
+        clean = _HEBREW_NIQQUD_RE.sub("", raw_tok).strip(".,:;!?()[]{}-–—/\\|")
         if not clean:
             continue
         norm = clean.replace("״", '"').replace("׳", "'")
         if norm in _KNOWN_HEBREW_ABBREVIATIONS:
             return True
-        letters_only = "".join(_HEBREW_CHAR_RE.findall(norm))
+        letters_only = "".join(_HEBREW_LETTER_ONLY_RE.findall(norm))
         if len(letters_only) >= 4:
             if lexicon.is_valid_word(norm) and (
-                lexicon.word_freq(letters_only) >= 15
+                lexicon.word_freq(letters_only) >= 12
+                or norm in _DOMAIN_VALID_HEBREW
+                or letters_only in _DOMAIN_VALID_HEBREW
                 or lexicon._matches_known_abbrev(norm)
-                or (letters_only[0] in _HEBREW_PREFIXES and lexicon.word_freq(letters_only[1:]) >= 15)
+                or (letters_only[0] in _HEBREW_PREFIXES and lexicon.word_freq(letters_only[1:]) >= 12)
             ):
                 return True
-        elif len(letters_only) == 3 and lexicon.word_freq(letters_only) >= 120:
-            return True
+        elif len(letters_only) == 3:
+            min_f = 30 if (conf >= 0.40 or has_placeholder) else 80
+            if (
+                letters_only in _DOMAIN_VALID_HEBREW
+                or lexicon.word_freq(letters_only) >= min_f
+                or (
+                    letters_only[0] in _HEBREW_PREFIXES
+                    and letters_only[1:] in _VALID_2_LETTER_HEBREW
+                    and has_placeholder
+                )
+            ):
+                return True
+        elif len(letters_only) == 2 and letters_only in _VALID_2_LETTER_HEBREW:
+            two_letter_hits += 1
+            if two_letter_hits >= 2 and (conf >= 0.42 or has_placeholder):
+                return True
     return False
 
 
 def _has_strong_inline_english_signal(text: str, conf: float) -> bool:
-    """True when a TrOCR line reading contains at least one confident real English word (len >= 4)
-    so Stage 1 Hebrew Fast-Path does not erase embedded English terms."""
-    if not text or conf < 0.52:
+    """True when a TrOCR line reading contains confident real English words, daf citations, or dotted
+    abbreviations so Stage 1 Hebrew Fast-Path does not erase embedded English terms."""
+    if not text or conf < 0.48:
         return False
+    short_known_hits = 0
     for raw_tok in re.split(r"\s+", text.strip()):
-        clean = raw_tok.strip(".,:;!?()[]{}\"'/-–—")
-        if len(clean) >= 4 and clean.isascii() and clean.isalpha() and _is_known_english_word(clean):
+        clean_dots = raw_tok.strip(",:;!?()[]{}\"'/-–—")
+        if not clean_dots:
+            continue
+        if "." in clean_dots and (
+            clean_dots.lower() in _COMMON_ENGLISH_ABBREVS
+            or re.fullmatch(r"(?:[A-Za-z]\.){2,4}", clean_dots)
+        ) and conf >= 0.50:
             return True
+        clean = clean_dots.strip(".")
+        if not clean or not clean.isascii():
+            continue
+        # Daf citations like '24a', '18b'
+        if re.fullmatch(r"\d{1,3}[abAB]", clean) and conf >= 0.52:
+            return True
+        if clean.isalpha() and _is_known_english_word(clean):
+            if len(clean) >= 4:
+                return True
+            if len(clean) == 3 and conf >= 0.60:
+                short_known_hits += 1
+                if short_known_hits >= 2:
+                    return True
     return False
 
 
@@ -1560,15 +1735,24 @@ def recognize_lines_bilingual(
     h_valids: List[float] = []
     skip_english: List[bool] = []
     for idx in range(total):
-        hs, hv = score_hebrew_hypothesis(heb_texts[idx], heb_confs[idx], lexicon)
+        h_txt_i = heb_texts[idx]
+        h_conf_i = heb_confs[idx]
+        hs, hv = score_hebrew_hypothesis(h_txt_i, h_conf_i, lexicon)
+        _, hv_skip = score_hebrew_hypothesis(h_txt_i, h_conf_i, lexicon, allow_cursive_raw=True)
         h_scores.append(hs)
         h_valids.append(hv)
+        heb_letter_count = len(_HEBREW_LETTER_ONLY_RE.findall(h_txt_i))
+        heb_tok_count = sum(1 for t in h_txt_i.split() if _HEBREW_CHAR_RE.search(t))
+        valid_heb_words = int(round(hv_skip * heb_tok_count))
         confident_heb = (
-            heb_confs[idx] >= 0.90
-            and hv >= 0.80
-            and (hv >= 0.99 or heb_confs[idx] >= 0.93)
-            and bool(_HEBREW_CHAR_RE.search(heb_texts[idx]))
-            and not _LATIN_CHAR_RE.search(heb_texts[idx])
+            bool(_HEBREW_CHAR_RE.search(h_txt_i))
+            and not _LATIN_CHAR_RE.search(h_txt_i)
+            and (
+                (h_conf_i >= 0.78 and hv_skip >= 0.99 and heb_letter_count >= 3)
+                or (h_conf_i >= 0.82 and hv_skip >= 0.65 and heb_tok_count >= 2)
+                or (h_conf_i >= 0.78 and hv_skip >= 0.75 and valid_heb_words >= 4)
+                or (h_conf_i >= 0.85 and hv_skip >= 0.42 and valid_heb_words >= 3)
+            )
         )
         skip_english.append(confident_heb)
 
@@ -1625,7 +1809,7 @@ def recognize_lines_bilingual(
                 (h_score >= e_score + 0.14 and h_valid >= 0.45 and e_conf < 0.78)
                 or (h_conf >= 0.82 and h_valid >= 0.70 and h_score > e_score and e_conf < 0.78)
             )
-            and not (h_valid < 0.95 and _has_strong_inline_english_signal(e_txt, e_conf))
+            and not (h_valid < 0.99 and _has_strong_inline_english_signal(e_txt, e_conf))
         ):
             final_texts[idx] = h_txt
             final_confs[idx] = h_conf
@@ -1638,7 +1822,10 @@ def recognize_lines_bilingual(
                 (e_score >= h_score + 0.14 and e_valid >= 0.60 and h_valid < 0.35)
                 or (e_conf >= 0.80 and e_valid >= 0.85 and e_score > h_score)
             )
-            and not (e_conf < 0.92 and _has_strong_inline_hebrew_signal(h_txt, h_conf, lexicon))
+            and not (
+                (e_conf < 0.97 or _has_trocr_hebrew_placeholder_hallucination(e_txt))
+                and _has_strong_inline_hebrew_signal(h_txt, h_conf, lexicon, en_text=e_txt)
+            )
         ):
             final_texts[idx] = e_txt
             final_confs[idx] = e_conf
@@ -1736,27 +1923,84 @@ def recognize_lines_bilingual(
                     if _is_pure_digit_or_punct(wh_t) and _is_pure_digit_or_punct(we_t):
                         raw_word_langs.append("neutral")
                     else:
-                        wh_s, wh_v = score_hebrew_hypothesis(wh_t, wh_c, lexicon)
-                        we_s, _ = score_english_hypothesis(we_t, we_c)
+                        wh_s, wh_v = score_hebrew_hypothesis(wh_t, wh_c, lexicon, allow_cursive_raw=True)
+                        we_s, we_plaus_ratio = score_english_hypothesis(we_t, we_c)
                         we_tokens = [t for t in we_t.split() if t]
                         we_all_known = bool(we_tokens) and all(_is_plausible_english_token(t)[0] for t in we_tokens)
-                        heb_letters_n = len(_HEBREW_CHAR_RE.findall(wh_t))
+                        heb_letters_only = "".join(_HEBREW_LETTER_ONLY_RE.findall(wh_t))
+                        heb_letters_n = len(heb_letters_only)
+                        wh_norm = wh_t.strip().replace("״", '"').replace("׳", "'")
+                        no_heb_digits = not re.search(r"\d", wh_t)
+                        we_is_trocr_placeholder = bool(we_t) and no_heb_digits and _has_trocr_hebrew_placeholder_hallucination(we_t)
+                        we_is_numeric_placeholder = bool(we_t) and no_heb_digits and bool(
+                            re.fullmatch(r"[\d\s.,:/\-+#]+", we_t)
+                        )
+                        wh_is_abbrev = ('"' in wh_norm or "'" in wh_norm) and wh_v >= 0.99
+                        # Require Hebrew hits to be genuinely attested (freq >= 60 for 3-letter, >= 10 for 4+ letter, or domain vocab)
+                        wh_is_strong_heb_word = wh_v >= 0.99 and (
+                            wh_is_abbrev
+                            or wh_norm in _DOMAIN_VALID_HEBREW
+                            or heb_letters_only in _DOMAIN_VALID_HEBREW
+                            or (heb_letters_n >= 4 and lexicon.word_freq(heb_letters_only) >= 10)
+                            or (heb_letters_n >= 4 and heb_letters_only[0] in _HEBREW_PREFIXES and lexicon.word_freq(heb_letters_only[1:]) >= 15)
+                            or (heb_letters_n == 3 and lexicon.word_freq(heb_letters_only) >= 60)
+                        )
 
-                        # Prevent short English words ('the', 'say', 'to', 'if', 'of', 'in') from turning into
-                        # 2-letter Wikipedia Hebrew hits ('וט', 'אל', 'אם', 'שח').
-                        if we_all_known and we_c >= 0.50 and heb_letters_n <= 2 and wh_c < we_c + 0.20:
+                        # 1. TrOCR frequently emits years/zeros/hashes ('1950', '1960s', '000', '#') or pure digits ('10')
+                        #    on Hebrew ink; since Mishkefet reads real numbers as digits, digit-free Hebrew ink wins!
+                        if we_is_trocr_placeholder and wh_c >= 0.38 and heb_letters_n >= 2:
+                            raw_word_langs.append("he")
+                        elif we_is_numeric_placeholder and wh_v >= 0.99 and wh_c >= 0.48 and heb_letters_n >= 2:
+                            raw_word_langs.append("he")
+                        # 2. Protect valid Hebrew geresh/gershayim abbreviations (ב"ה, א"כ, רש"י, תוס', גמ', ה')
+                        elif wh_is_abbrev and wh_c >= 0.56 and (not we_all_known or we_c < 0.58):
+                            raw_word_langs.append("he")
+                        # 3. Confident known English dictionary words ('see', 'the', 'daf', 'from', 'lain', 'night')
+                        #    must NEVER be overridden by overconfident Mishkefet CTC scores on English strokes!
+                        elif we_all_known and we_c >= 0.56:
                             raw_word_langs.append("en")
-                        # Guard genuine 3+ letter Hebrew Torah words ('שמע', 'פסוק', 'חכמים', 'כהן', 'קרבן')
-                        # from OOV or low/mid-confidence TrOCR guesses (e.g. 'Philipp' or 'if').
+                        # 4. Known English words (down to 0.24 single-word crop conf) or plausible English words (>=0.50,
+                        #    e.g. 'daff' for 'daf') beat unattested/weak Hebrew fragments ('ששט', 'אוס', 'לסל', 'ס').
+                        elif not wh_is_strong_heb_word and (
+                            (we_all_known and we_c >= 0.24)
+                            or (we_plaus_ratio >= 0.99 and we_c >= 0.50 and len(re.sub(r"[^A-Za-z]", "", we_t)) >= 3)
+                        ):
+                            raw_word_langs.append("en")
+                        # 5. Protect curated 2-letter Hebrew words ('על', 'של', 'דף', 'רב') against unknown/weak TrOCR guesses
                         elif (
                             wh_v >= 0.99
+                            and heb_letters_n == 2
+                            and wh_c >= 0.68
+                            and (we_c < 0.48 or (not we_all_known and we_c < 0.78))
+                        ):
+                            raw_word_langs.append("he")
+                        # 6. Guard genuine 3+ letter Hebrew Torah words ('שמע', 'פסוק', 'חכמים', 'הרגל', 'גמרא')
+                        #    from OOV or low-confidence (<0.56) TrOCR guesses (e.g. 'Philipp', 'Add', or 'if' at 0.48).
+                        elif (
+                            wh_is_strong_heb_word
                             and heb_letters_n >= 3
-                            and wh_c >= 0.64
-                            and (we_c < 0.55 or (not we_all_known and we_c < 0.82) or wh_c >= we_c + 0.08)
+                            and wh_c >= 0.56
+                            and (we_c < 0.56 or (not we_all_known and we_c < 0.84))
                         ):
                             raw_word_langs.append("he")
                         else:
                             raw_word_langs.append("en" if we_s > wh_s else "he")
+
+                # Neighbor-context rescue: if a short known English word sits between two 'en' words AND
+                # Mishkefet did NOT read a valid Hebrew word (wh_v == 0), keep it 'en' so the English span stays unified.
+                for wi in range(1, len(raw_word_langs) - 1):
+                    if raw_word_langs[wi] == "he":
+                        wh_t_i, wh_c_i, we_t_i, we_c_i = word_decodes[wi]
+                        _, wh_v_i = score_hebrew_hypothesis(wh_t_i, wh_c_i, lexicon, allow_cursive_raw=True)
+                        if (
+                            wh_v_i == 0.0
+                            and raw_word_langs[wi - 1] == "en"
+                            and raw_word_langs[wi + 1] == "en"
+                            and we_c_i >= 0.30
+                            and bool(we_t_i)
+                            and all(_is_plausible_english_token(t)[0] for t in we_t_i.split() if t)
+                        ):
+                            raw_word_langs[wi] = "en"
 
                 # Resolve neutral digit tokens to inherit neighbor script
                 word_langs: List[str] = list(raw_word_langs)

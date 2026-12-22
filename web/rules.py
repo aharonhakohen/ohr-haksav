@@ -114,6 +114,13 @@ class StatelessLearningEngine:
                 if _HEBREW_RE.search(hw) and len(hw) >= 4:
                     known_targets.add(hw)
 
+        user_active_raws = {
+            rule["raw_text"] for rule in self.user_rules if rule.get("is_active", True)
+        }
+        cursive_only_keys = (
+            set(BUILTIN_CURSIVE_FIXES.keys()) | {raw for raw, _ in DEFAULT_CORRECTIONS}
+        ) - user_active_raws
+
         self.rule_map = rule_map
         self.known_targets = known_targets
         self.disabled_raws = disabled_raws
@@ -123,6 +130,7 @@ class StatelessLearningEngine:
             is_common_hebrew_fn=(lambda w: w in self.disabled_raws) if self.disabled_raws else None,
             enable_contextual_acronyms=True,
             disabled_contextual_acronyms=self.disabled_raws & _CONTEXTUAL_ACRONYM_RAWS,
+            cursive_only_keys=cursive_only_keys,
         )
 
     def get_profile_vocabulary_words(self, min_freq: int = 1) -> Dict[str, int]:
@@ -150,11 +158,20 @@ class StatelessLearningEngine:
             is_common_hebrew_fn=(lambda w: w in self.disabled_raws) if self.disabled_raws else None,
         )
 
-    def apply_corrections(self, text: str, line_lang: str = "he") -> Tuple[str, List[Tuple[str, str]]]:
+    def apply_corrections(
+        self,
+        text: str,
+        line_lang: str = "he",
+        allow_cursive_swaps: bool = True,
+    ) -> Tuple[str, List[Tuple[str, str]]]:
         """Apply single-pass rule replacements, contextual acronyms, and cursive swap resolution."""
         if not text:
             return "", []
-        return self._applier.apply(text, line_lang=line_lang)
+        return self._applier.apply(
+            text,
+            line_lang=line_lang,
+            allow_cursive_swaps=allow_cursive_swaps,
+        )
 
     def apply_to_document(self, text: str, language_mode: str = "he") -> Tuple[str, List[Tuple[str, str]]]:
         """Apply corrections line-by-line across a full page, respecting pure-English lines."""

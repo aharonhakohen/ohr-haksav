@@ -150,7 +150,7 @@ def create_delta_patch_zip(src_dir: str, out_zip: str):
     skip_dirs = {
         "torch", "torchaudio", "torchvision", "transformers", "huggingface_hub",
         "tokenizers", "hf_xet", "sentencepiece", "safetensors", "onnx", "onnxruntime",
-        "PyQt6", "cv2", "fitz", "pymupdf", "model_assets",
+        "PyQt6", "cv2", "fitz", "pymupdf", "model_assets", "pillow_heif",
         "numpy", "PIL", "scipy", "sklearn", "sympy", "mpmath", "llvmlite",
         "cryptography", "lxml", "docx", "pydantic", "pydantic_core",
         "pygments", "networkx", "fontTools", "setuptools", "pkg_resources",
@@ -292,6 +292,9 @@ def build(force_rebuild: bool = False):
             "--hidden-import", "sentencepiece",
             "--hidden-import", "safetensors",
         ]
+        import importlib.util
+        if importlib.util.find_spec("pillow_heif") is not None:
+            cmd.extend(["--hidden-import", "pillow_heif", "--collect-binaries", "pillow_heif"])
         for mod in excluded_modules:
             cmd.extend(["--exclude-module", mod])
         cmd.append(os.path.join(BASE_DIR, "main.py"))

@@ -41,6 +41,7 @@ from PyQt6.QtGui import (
     QShortcut, QFont, QGuiApplication, QCursor
 )
 
+from core.image_loader import open_image_safe
 from core.resources import get_resource_path, get_app_version
 from core.rule_engine import (
     build_word_boundary_pattern as _build_wb_pattern,
@@ -140,7 +141,7 @@ class OCRWorker(QThread):
                 self.cancelled.emit(self.page_idx)
                 return
 
-            with Image.open(self.image_path) as im:
+            with open_image_safe(self.image_path) as im:
                 pil_img = ImageOps.exif_transpose(im).copy()
             if self.rotation % 360 != 0:
                 pil_img = pil_img.rotate(-self.rotation, expand=True)
@@ -155,7 +156,7 @@ class OCRWorker(QThread):
 
             raw_result = None
             if (
-                getattr(self.ocr_engine, "prefer_digital_pdf", False)
+                getattr(self.ocr_engine, "prefer_digital_pdf", True)
                 and self.pdf_source_path
                 and self.pdf_page_index >= 0
                 and (self.rotation % 360 == 0)
@@ -224,7 +225,7 @@ class OCRWorker(QThread):
 def _build_thumbnail_qimage(path: str, max_side: int = 64) -> Optional[QImage]:
     """Builds a thread-safe QImage thumbnail off the GUI thread (never constructs QPixmap)."""
     try:
-        with Image.open(path) as im:
+        with open_image_safe(path) as im:
             im_t = ImageOps.exif_transpose(im).convert("RGBA")
             im_t.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
             w, h = im_t.size
@@ -304,7 +305,7 @@ class PageImportWorker(QThread):
             init_rot = 0
             page_spread = False
             try:
-                with Image.open(path) as im:
+                with open_image_safe(path) as im:
                     im_trans = ImageOps.exif_transpose(im)
                     if im_trans.width > im_trans.height * 1.25 and self.ocr_engine.detect_and_split_two_page_spread(im_trans, force=False) is not None:
                         page_spread = True
@@ -352,7 +353,7 @@ class PagePreviewWorker(QThread):
         try:
             if self.isInterruptionRequested():
                 return
-            with Image.open(self.image_path) as im:
+            with open_image_safe(self.image_path) as im:
                 pil_img = ImageOps.exif_transpose(im).copy()
             if self.isInterruptionRequested():
                 return
@@ -373,7 +374,26 @@ class ModelPreWarmWorker(QThread):
                 return
             log.info("Background model pre-warming started...")
             self.ocr_engine.load_model()
-            log.info("Background model pre-warming complete. Neural OCR model ready.")
+            if self.isInterruptionRequested():
+                return
+            try:
+                from core.printed_ocr import printed_model_exists
+
+                if printed_model_exists(getattr(self.ocr_engine, "model_dir", None)):
+                    self.ocr_engine.load_printed_model()
+            except Exception as pe:
+                log.debug(f"Printed OCR pre-warm skipped: {pe}")
+            if self.isInterruptionRequested():
+                return
+            try:
+                from core.bilingual_ocr import english_model_exists
+
+                lang_mode = getattr(self.ocr_engine, "language_mode", "he+en")
+                if lang_mode in ("he+en", "en") and english_model_exists(getattr(self.ocr_engine, "model_dir", None)):
+                    self.ocr_engine.load_english_model()
+            except Exception as ee:
+                log.debug(f"English OCR pre-warm skipped: {ee}")
+            log.info("Background model pre-warming complete. Neural OCR engines ready.")
         except Exception as e:
             log.debug(f"Pre-warm skipped: {e}")
 
@@ -405,7 +425,7 @@ class RegionOCRWorker(QThread):
             if self.cancel_event.is_set() or self.isInterruptionRequested():
                 self.cancelled.emit()
                 return
-            with Image.open(self.image_path) as im:
+            with open_image_safe(self.image_path) as im:
                 pil_img = ImageOps.exif_transpose(im).copy()
             if self.rotation % 360 != 0:
                 pil_img = pil_img.rotate(-self.rotation, expand=True)
@@ -654,7 +674,7 @@ class MainWindow(QMainWindow):
         self._saved_auto_crop_desk = True
         self._saved_handwriting_preset = "auto"
         self._saved_use_local_vlm = False
-        self._saved_prefer_digital_pdf = False
+        self._saved_prefer_digital_pdf = True
         self._load_ui_settings()
 
         self.active_worker: Optional[OCRWorker] = None
@@ -1574,7 +1594,7 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
-        valid_exts = (".jpg", ".jpeg", ".png", ".webp", ".tiff", ".bmp", ".pdf")
+        valid_exts = (".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".tiff", ".bmp", ".pdf")
         paths = []
         for url in event.mimeData().urls():
             p = url.toLocalFile()
@@ -1594,7 +1614,7 @@ class MainWindow(QMainWindow):
             self,
             t("sidebar_add_tooltip"),
             "",
-            "Torah Notebook Documents (*.pdf *.png *.jpg *.jpeg *.bmp *.tiff *.webp);;PDF Documents (*.pdf);;Images (*.png *.jpg *.jpeg);;All Files (*)",
+            "Torah Notebook Documents (*.pdf *.png *.jpg *.jpeg *.heic *.heif *.bmp *.tiff *.webp);;PDF Documents (*.pdf);;Images (*.png *.jpg *.jpeg *.heic *.heif *.webp);;All Files (*)",
         )
         if files:
             self.add_images(files)
@@ -1882,7 +1902,7 @@ class MainWindow(QMainWindow):
         if self.viewer.current_pil_img is not None and 0 <= self.current_page_idx < len(self.pages) and self.pages[self.current_page_idx] is pdata:
             w, h = self.viewer.current_pil_img.size
             return (h, w) if (pdata.get("rotation", 0) % 180 != 0) else (w, h)
-        with Image.open(pdata["path"]) as im:
+        with open_image_safe(pdata["path"]) as im:
             im_t = ImageOps.exif_transpose(im)
             w, h = im_t.size
         return (h, w) if (pdata.get("rotation", 0) % 180 != 0) else (w, h)
@@ -2260,7 +2280,7 @@ class MainWindow(QMainWindow):
             if resolved_idx == self.current_page_idx:
                 if rot_delta:
                     try:
-                        with Image.open(p["path"]) as im:
+                        with open_image_safe(p["path"]) as im:
                             pil_img = ImageOps.exif_transpose(im).copy()
                         self.viewer.load_image(pil_img, rotation=p.get("rotation", 0))
                     except Exception:
@@ -3296,7 +3316,7 @@ class MainWindow(QMainWindow):
                 self._saved_auto_crop_desk = bool(cfg.get("auto_crop_desk", True))
                 self._saved_handwriting_preset = str(cfg.get("handwriting_preset", "auto") or "auto")
                 self._saved_use_local_vlm = bool(cfg.get("use_local_vlm", False))
-                self._saved_prefer_digital_pdf = bool(cfg.get("prefer_digital_pdf", False))
+                self._saved_prefer_digital_pdf = bool(cfg.get("prefer_digital_pdf", True))
         except Exception:
             self.is_dark_theme = False
 
@@ -3829,7 +3849,7 @@ class MainWindow(QMainWindow):
             if ans != QMessageBox.StandardButton.Yes:
                 return
         try:
-            with Image.open(pdata["path"]) as im:
+            with open_image_safe(pdata["path"]) as im:
                 pil_img = ImageOps.exif_transpose(im).copy()
             if pdata.get("rotation", 0) % 360 != 0:
                 pil_img = pil_img.rotate(-pdata["rotation"], expand=True)

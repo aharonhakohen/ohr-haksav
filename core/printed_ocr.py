@@ -38,21 +38,33 @@ SEFER_MODEL_SHA256 = "5575f751902fc9095c83d5ea8aaff2692ae770585e180a789f901690e8
 SEFER_MIN_CONFIDENCE = 0.80
 
 _HEBREW_CHAR_RE = re.compile(r"[\u0590-\u05FF]")
+_HEBREW_LETTER_RE = re.compile(r"[\u05D0-\u05EA]")
 _LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
+_NON_O_LATIN_RE = re.compile(r"[A-NP-Za-np-z]")
 _HEB_FLANKED_O_RE = re.compile(r"(?<=[\u0590-\u05FF])[oO](?=[\u0590-\u05FF])")
 
 # Symmetric bracket mirroring for RTL visual-to-logical reversal
 _MIRROR_TABLE = str.maketrans("()[]{}<>", ")(][}{><")
 
-# Embedded LTR runs inside a reversed RTL string (Latin/digits joined by spaces or inline punctuation)
+# Embedded LTR runs inside a reversed RTL string (Latin/digits joined by spaces or inline punctuation,
+# plus reversed trailing periods on dotted initialisms like `.K.B` -> `B.K.` or paren-wrapped `(.fc)` -> `(cf.)`)
 _LTR_RUN_CORE = r"[A-Za-z0-9]"
 _LTR_RUN_MID = r"[A-Za-z0-9\s.,:;/'\"\-–—+&%$#@!?=]"
-_EMBEDDED_LTR_RE = re.compile(rf"{_LTR_RUN_CORE}(?:{_LTR_RUN_MID}*{_LTR_RUN_CORE})?")
+_LTR_LEADING_ABBREV_DOT = r"(?:\.(?=(?:[A-Za-z]\.)+[A-Za-z])|(?<=[(\[{])\.(?=[A-Za-z]))"
+_EMBEDDED_LTR_RE = re.compile(rf"{_LTR_LEADING_ABBREV_DOT}?{_LTR_RUN_CORE}(?:{_LTR_RUN_MID}*{_LTR_RUN_CORE})?")
 
-# Contiguous Hebrew runs inside an LTR string (Hebrew words joined by spaces, geresh/gershayim, maqaf, dashes)
+# Contiguous Hebrew runs inside an LTR string:
+# - Matches compound RTL runs with adjacent parenthesized Hebrew (e.g. visual `(יתמיאמ ה"ד) י"שר` -> `רש"י (ד"ה מאימתי)`)
+# - Matches Hebrew runs containing Hebrew-flanked numbers (e.g. visual `הכלה 2 קרפ` -> `פרק 2 הלכה`)
+# - Leaves single English-flanked parens around Hebrew (e.g. `See Rashi (קיזמה ה"ד) on`) as LTR parens
 _HEB_CHAR = r"[\u0590-\u05FF]"
 _HEB_MID = r"[\u0590-\u05FF\s\"'׳״־\-–—,;:]"
-_EMBEDDED_HEB_RE = re.compile(rf"{_HEB_CHAR}(?:{_HEB_MID}*{_HEB_CHAR})?")
+_HEB_SPAN = rf"{_HEB_CHAR}(?:{_HEB_MID}*{_HEB_CHAR})?"
+_HEB_PAREN = rf"\(\s*{_HEB_SPAN}\s*\)"
+_HEB_ATOM = rf"(?:{_HEB_PAREN}(?=\s+{_HEB_CHAR})|{_HEB_SPAN}(?:\s+{_HEB_PAREN})?)"
+_EMBEDDED_HEB_COMPOUND_RE = re.compile(
+    rf"{_HEB_ATOM}(?:(?:\s+\d+\s+|\s+){_HEB_ATOM})*"
+)
 
 
 def resolve_printed_model_path(base_model_dir: Optional[str] = None) -> str:
@@ -142,13 +154,38 @@ def _reverse_preserving_combining(text: str) -> str:
     return "".join(clusters)
 
 
-def _repair_mixed_script_homoglyphs(text: str) -> str:
-    """Repairs single Latin 'o'/'O' glyphs misread for Hebrew samekh ('ס') when flanked by Hebrew letters."""
+def _reverse_rtl_segment(text: str, niqqud_before_base: bool = False) -> str:
+    """Reverses a visual RTL segment into logical order.
+
+    - `niqqud_before_base=True`: Used for HeOCR ONNX models, whose CTC targets are plain character-reversed
+      (`logical[::-1]`), meaning combining marks appear *before* their base letter in visual output and plain
+      `[::-1]` restores exact `[base, ...niqqud]` logical clusters.
+    - `niqqud_before_base=False`: Used for visual-order text where combining marks already follow their base char.
+    """
     if not text:
         return text
-    if _HEBREW_CHAR_RE.search(text) and ("o" in text or "O" in text):
-        return _HEB_FLANKED_O_RE.sub("ס", text)
-    return text
+    if niqqud_before_base:
+        return text[::-1]
+    return _reverse_preserving_combining(text)
+
+
+def _repair_mixed_script_homoglyphs(text: str) -> str:
+    """Repairs Latin 'o'/'O' glyphs misread for Hebrew samekh ('ס') inside Hebrew tokens (including word edges/geresh)."""
+    if not text:
+        return text
+    if not (_HEBREW_LETTER_RE.search(text) and ("o" in text or "O" in text)):
+        return text
+    repaired = _HEB_FLANKED_O_RE.sub("ס", text)
+    if "o" not in repaired and "O" not in repaired:
+        return repaired
+
+    def _fix_tok(m: re.Match[str]) -> str:
+        tok = m.group(0)
+        if ("o" in tok or "O" in tok) and _HEBREW_LETTER_RE.search(tok) and not _NON_O_LATIN_RE.search(tok):
+            return tok.replace("o", "ס").replace("O", "ס")
+        return tok
+
+    return re.sub(r"\S+", _fix_tok, repaired)
 
 
 def _detect_visual_base_is_rtl(visual_text: str, base_dir: str = "auto") -> bool:
@@ -193,31 +230,56 @@ def _reverse_ltr_embedded_run(match: re.Match[str]) -> str:
     return match.group(0)[::-1]
 
 
-def _reverse_hebrew_spans_in_ltr(text: str) -> str:
-    """Reverses each contiguous Hebrew span inside an LTR line, handling trailing geresh abbreviations."""
+def _reverse_hebrew_spans_in_ltr(text: str, niqqud_before_base: bool = False) -> str:
+    """Reverses each contiguous Hebrew/compound-RTL span inside an LTR line, handling geresh, adjacent RTL parens, and flanked numbers."""
     parts: List[str] = []
     pos = 0
-    for m in _EMBEDDED_HEB_RE.finditer(text):
+    for m in _EMBEDDED_HEB_COMPOUND_RE.finditer(text):
         start, end = m.start(), m.end()
         span = m.group(0)
+        has_rtl_parens = "(" in span or ")" in span
         # Check for a visual-left Hebrew geresh (e.g. visual `'סות` -> logical `תוס'`) when not paired with a closing quote
         if start > pos and text[start - 1] in ("'", "׳"):
             has_closing_quote = end < len(text) and text[end] in ("'", "׳")
             if not has_closing_quote:
                 preceded_by_boundary = (start - 1 == 0) or text[start - 2] in " \t([{-–—,"
                 if preceded_by_boundary:
-                    parts.append(text[pos : start - 1])
-                    parts.append(_reverse_preserving_combining(text[start - 1] + span))
-                    pos = end
-                    continue
+                    span = text[start - 1] + span
+                    start -= 1
         parts.append(text[pos:start])
-        parts.append(_reverse_preserving_combining(span))
+        rev_span = _reverse_rtl_segment(span, niqqud_before_base=niqqud_before_base)
+        if has_rtl_parens:
+            rev_span = rev_span.translate(_MIRROR_TABLE)
+        if re.search(r"\d{2,}", rev_span):
+            rev_span = re.sub(r"\d{2,}", lambda dm: dm.group(0)[::-1], rev_span)
+        parts.append(rev_span)
         pos = end
     parts.append(text[pos:])
     return "".join(parts)
 
 
-def visual_to_logical_bidi(visual_text: str, base_dir: str = "auto") -> str:
+def _repair_allcaps_merged_pronoun(text: str) -> str:
+    """Repairs ALL-CAPS English CTC merges after 'I ' (e.g. 'YES, IREAD ALL' -> 'YES, I READ ALL')
+    strictly when the merged token is NOT a known English word (preserving IRON, IDEA, ICON, ITEM, INTO)."""
+    if not text or "I" not in text:
+        return text
+    from core.bilingual_ocr import _is_known_english_word
+
+    def _cb(m: re.Match[str]) -> str:
+        full = m.group(0)
+        rest = m.group(1)
+        if not _is_known_english_word(full) and _is_known_english_word(rest):
+            return f"I {rest}"
+        return full
+
+    return re.sub(r"\bI([A-Z]{2,12})\b", _cb, text)
+
+
+def visual_to_logical_bidi(
+    visual_text: str,
+    base_dir: str = "auto",
+    niqqud_before_base: bool = False,
+) -> str:
     """Converts a visual left-to-right OCR line into logical Unicode BiDi text."""
     cleaned = _repair_mixed_script_homoglyphs((visual_text or "").strip())
     if not cleaned:
@@ -225,17 +287,23 @@ def visual_to_logical_bidi(visual_text: str, base_dir: str = "auto") -> str:
 
     is_rtl = _detect_visual_base_is_rtl(cleaned, base_dir=base_dir)
     if is_rtl:
-        # 1. Reverse whole line (preserving combining niqqud clusters!) and mirror brackets for RTL base order
-        rev = _reverse_preserving_combining(cleaned).translate(_MIRROR_TABLE)
+        # 1. Reverse whole line (preserving or restoring combining niqqud clusters) and mirror brackets for RTL base order
+        rev = _reverse_rtl_segment(cleaned, niqqud_before_base=niqqud_before_base).translate(_MIRROR_TABLE)
         # 2. Restore embedded LTR (English / numeric / date / citation) runs forward
         if re.search(r"[A-Za-z0-9]", rev):
             rev = _EMBEDDED_LTR_RE.sub(_reverse_ltr_embedded_run, rev)
-        return re.sub(r" {2,}", " ", rev).strip()
+        return _repair_allcaps_merged_pronoun(re.sub(r" {2,}", " ", rev).strip())
 
     # LTR base order: keep outer sequence left-to-right and reverse embedded Hebrew spans only
     if _HEBREW_CHAR_RE.search(cleaned):
-        return re.sub(r" {2,}", " ", _reverse_hebrew_spans_in_ltr(cleaned)).strip()
-    return re.sub(r" {2,}", " ", cleaned).strip()
+        return _repair_allcaps_merged_pronoun(
+            re.sub(
+                r" {2,}",
+                " ",
+                _reverse_hebrew_spans_in_ltr(cleaned, niqqud_before_base=niqqud_before_base),
+            ).strip()
+        )
+    return _repair_allcaps_merged_pronoun(re.sub(r" {2,}", " ", cleaned).strip())
 
 
 def detect_line_language(text: str) -> str:
@@ -299,6 +367,7 @@ class PrintedRecognizer:
         self._session = None
         self._input_name: str = "image"
         self._alphabet: List[str] = []
+        self._hebrew_ctc_ids: List[int] = []
         self._target_height: int = 48
         self._min_confidence: float = PRINTED_MIN_CONFIDENCE
         self._is_loaded: bool = False
@@ -346,6 +415,9 @@ class PrintedRecognizer:
             self._session = sess
             self._input_name = sess.get_inputs()[0].name
             self._alphabet = [str(ch) for ch in alphabet]
+            self._hebrew_ctc_ids = [
+                i + 1 for i, ch in enumerate(self._alphabet) if _HEBREW_CHAR_RE.search(ch)
+            ]
             try:
                 self._target_height = max(16, int(meta.get("heocr.crnn.height", 48)))
             except (TypeError, ValueError):
@@ -356,9 +428,15 @@ class PrintedRecognizer:
                 self._min_confidence = PRINTED_MIN_CONFIDENCE
             self._is_loaded = True
 
-    def _ctc_greedy_decode(self, logits: np.ndarray) -> Tuple[str, float]:
-        """CTC greedy decode with blank=0; returns (visual_text, mean_emission_confidence)."""
-        shifted = logits - logits.max(axis=-1, keepdims=True)
+    def _ctc_greedy_decode(self, logits: np.ndarray, language_mode: str = "he+en") -> Tuple[str, float]:
+        """CTC greedy decode with blank=0; masks Hebrew glyphs when `language_mode == 'en'`."""
+        work_logits = logits
+        if language_mode == "en" and self._hebrew_ctc_ids:
+            work_logits = np.array(logits, copy=True)
+            valid_ids = [idx for idx in self._hebrew_ctc_ids if idx < work_logits.shape[-1]]
+            if valid_ids:
+                work_logits[..., valid_ids] = -1e4
+        shifted = work_logits - work_logits.max(axis=-1, keepdims=True)
         probs = np.exp(shifted)
         probs /= np.maximum(probs.sum(axis=-1, keepdims=True), 1e-12)
         ids = probs.argmax(axis=-1)
@@ -414,8 +492,12 @@ class PrintedRecognizer:
                 break
             tensor = preprocess_printed_line(crop, target_height=self._target_height)
             logits = self._session.run(None, {self._input_name: tensor})[0][0]
-            visual_txt, conf = self._ctc_greedy_decode(logits)
-            logical_txt = visual_to_logical_bidi(visual_txt, base_dir=eff_base_dir)
+            visual_txt, conf = self._ctc_greedy_decode(logits, language_mode=language_mode)
+            logical_txt = visual_to_logical_bidi(
+                visual_txt,
+                base_dir=eff_base_dir,
+                niqqud_before_base=True,
+            )
             line_lang = detect_line_language(logical_txt)
             texts.append(logical_txt)
             confs.append(conf)
